@@ -5,7 +5,7 @@ Native console for a home gateway and home server, written in Rust. One program,
 - **Window app** (default feature `gui`): egui/eframe desktop console. Talks to an OpenWrt router over its ubus JSON-RPC web interface, or shows sample data.
 - **Router agent** (`--serve`, built with `--no-default-features`): small program that runs *on* the router, reads its own system files and serves a web console plus a JSON API on port 4180.
 
-All data in the window app is a made-up sample home (`src/sim.rs`) until a router is connected (Settings → OpenWrt router).
+The window app shows only real data from a connected router. The made-up sample home (`src/sim.rs`) appears only when switched on (Settings → General, or `--sample`); never show it otherwise.
 
 ## Layout
 

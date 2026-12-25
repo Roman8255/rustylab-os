@@ -53,6 +53,8 @@ pub fn show(ui: &mut Ui, _sim: &mut Sim, st: &mut State) {
             });
             ui.add_space(4.0);
             ui.checkbox(&mut st.live, crate::i18n::tr("Live refresh"));
+            ui.checkbox(&mut st.sample, crate::i18n::tr("Show sample data"));
+            muted(ui, "A made-up home for looking around. When off, only your router's data is shown.");
         });
         ui.add_space(12.0);
         focus(ui, st, 2);
@@ -83,9 +85,12 @@ pub fn show(ui: &mut Ui, _sim: &mut Sim, st: &mut State) {
                 ui.label(rt(&st.ow_status, 12.5, p.ink2));
             });
             ui.add_space(4.0);
-            muted(ui, "When connected: uptime, memory, load, DHCP clients and WAN speed are real. Other numbers stay sample data.");
+            if st.sample {
+                muted(ui, "When connected: uptime, memory, load, DHCP clients and WAN speed are real. Other numbers stay sample data.");
+            }
         });
         ui.add_space(12.0);
+        focus(ui, st, 6);
         card(ui, |ui| {
             use crate::connect::Kind;
             title(ui, "Other router (read only)");
@@ -120,7 +125,7 @@ pub fn show(ui: &mut Ui, _sim: &mut Sim, st: &mut State) {
             ui.horizontal(|ui| {
                 if button(ui, "Connect", true).clicked() { st.rt_connect = Some(true); }
                 if button(ui, "Disconnect", false).clicked() { st.rt_connect = Some(false); }
-                let ok = st.rt.as_ref().map(|(_, live)| live.status.is_some() && live.error.is_none());
+                let ok = st.rt.as_ref().filter(|(k, _)| k.is_some()).map(|(_, live)| live.status.is_some() && live.error.is_none());
                 dot(ui, match ok { Some(true) => p.ok, Some(false) => p.bad, None => p.offline });
             });
         });
@@ -133,39 +138,43 @@ pub fn show(ui: &mut Ui, _sim: &mut Sim, st: &mut State) {
                 ui.checkbox(&mut st.notify[i], crate::i18n::tr(n));
             }
         });
-        ui.add_space(12.0);
-        focus(ui, st, 4);
-        card(ui, |ui| {
-            ui.horizontal(|ui| {
-                title(ui, "AI access tokens");
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if button(ui, "Create token", true).clicked() {
-                        let n = st.tokens.len() + 1;
-                        st.tokens.push((format!("New token {n}"), "read-only · 7 days".into()));
-                        st.notify_toast(now, crate::i18n::tr("Token created (sample only — no real key is generated)"));
-                    }
-                });
-            });
-            ui.add_space(6.0);
-            muted(ui, "Short-lived tokens let assistants read the dashboard. Shown here as sample data.");
-            ui.add_space(6.0);
-            let mut remove = None;
-            for (i, (n, d)) in st.tokens.iter().enumerate() {
+        // the tokens are only made-up ones
+        if st.sample {
+            ui.add_space(12.0);
+            focus(ui, st, 4);
+            card(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(rt(n, 13.0, p.ink).strong());
-                    ui.label(rt(d, 12.5, p.ink3));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| { if link(ui, "Revoke").clicked() { remove = Some(i); } });
+                    title(ui, "AI access tokens");
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if button(ui, "Create token", true).clicked() {
+                            let n = st.tokens.len() + 1;
+                            st.tokens.push((format!("New token {n}"), "read-only · 7 days".into()));
+                            st.notify_toast(now, crate::i18n::tr("Token created (sample only — no real key is generated)"));
+                        }
+                    });
                 });
-            }
-            if let Some(i) = remove { st.tokens.remove(i); }
-        });
+                ui.add_space(6.0);
+                muted(ui, "Short-lived tokens let assistants read the dashboard. Shown here as sample data.");
+                ui.add_space(6.0);
+                let mut remove = None;
+                for (i, (n, d)) in st.tokens.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        ui.label(rt(n, 13.0, p.ink).strong());
+                        ui.label(rt(d, 12.5, p.ink3));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| { if link(ui, "Revoke").clicked() { remove = Some(i); } });
+                    });
+                }
+                if let Some(i) = remove { st.tokens.remove(i); }
+            });
+        }
         ui.add_space(12.0);
         focus(ui, st, 5);
         card(ui, |ui| {
             title(ui, "About");
             ui.add_space(4.0);
             kv(ui, "Version", val(ui, env!("CARGO_PKG_VERSION")));
-            kv(ui, "Data", val(ui, "Sample network (simulated)"));
+            let data = if st.sample { "Sample network (simulated)" } else if st.rt.is_some() { "Your router" } else { "No router connected" };
+            kv(ui, "Data", val(ui, data));
         });
     });
 }

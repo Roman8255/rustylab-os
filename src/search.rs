@@ -34,6 +34,7 @@ pub const SETTINGS: &[(&str, &str, &str, usize)] = &[
     ("Language", "Appearance", "translation english slovak czech german locale", 0),
     ("Gateway name", "General", "title hostname label", 1),
     ("Live refresh", "General", "pause resume realtime update", 1),
+    ("Show sample data", "General", "demo made-up example offline", 1),
     ("Router address", "OpenWrt router", "url host ip ubus connect", 2),
     ("Router user", "OpenWrt router", "login username root", 2),
     ("Router password", "OpenWrt router", "login secret", 2),
@@ -172,7 +173,10 @@ pub fn show(ctx: &egui::Context, sim: &mut Sim, st: &mut State) {
     let dark = ctx.style().visuals.dark_mode;
     let p = theme::pal_for(dark);
     let screen = ctx.screen_rect();
-    let list = results(sim, &st.search);
+    let mut list = results(sim, &st.search);
+    if !st.sample {
+        list.retain(|i| !matches!(i.group, "Devices" | "Containers"));
+    }
     if st.search_sel >= list.len() {
         st.search_sel = list.len().saturating_sub(1);
     }

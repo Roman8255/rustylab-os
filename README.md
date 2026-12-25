@@ -56,7 +56,8 @@ Run `rustylab-os --serve` on a Mac or Linux computer to try it locally (`--liste
 ## Run
 
 ```sh
-cargo run --release                       # sample data
+cargo run --release                       # asks you to connect a router
+cargo run --release -- --sample           # made-up sample home (also a switch in Settings)
 cargo run --release -- --openwrt-url http://192.168.1.1 --openwrt-user root --openwrt-pass '…'
 cargo run --release -- --screenshot shot.png   # draw ~120 frames, save a PNG, exit
 ```

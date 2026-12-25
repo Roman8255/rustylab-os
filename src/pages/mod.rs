@@ -17,11 +17,19 @@ use crate::{Module, State};
 
 pub fn show(ui: &mut egui::Ui, sim: &mut Sim, st: &mut State) {
     let tab = st.tab[st.module.idx()];
-    if st.rt.is_some() && !matches!(st.module, Module::Overview | Module::Settings) {
+    if st.module == Module::Settings {
+        return settings::show(ui, sim, st);
+    }
+    // real data only, unless the sample home was asked for
+    if !st.sample {
+        return router::real(ui, sim, st);
+    }
+    let other = matches!(st.rt, Some((Some(_), _)));
+    if other && st.module != Module::Overview {
         ui.label(crate::widgets::rt("Sample data, not from your router", 12.5, crate::theme::pal(ui).warn));
     }
     match st.module {
-        Module::Overview if st.rt.is_some() => router::show(ui, st),
+        Module::Overview if other => router::show(ui, sim, st),
         Module::Overview => overview::show(ui, sim, st),
         Module::Topology => topology::show(ui, sim, st, tab),
         Module::Clients => clients::show(ui, sim, st, tab),
