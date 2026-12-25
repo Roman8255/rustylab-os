@@ -99,13 +99,22 @@ fn welcome(ui: &mut Ui, st: &mut State) {
             ui.add_space(4.0);
             muted(ui, "Connect your router to see its data.");
             ui.add_space(18.0);
-            if button(ui, "Connect OpenWrt router", true).clicked() {
-                open_settings(st, 2);
-            }
-            ui.add_space(6.0);
-            if button(ui, "Connect another router", false).clicked() {
-                open_settings(st, 6);
-            }
+            // side by side and centred: a row does not centre itself, so measure it first
+            let labels = ["Connect OpenWrt router", "Connect another router"];
+            let width: f32 = labels
+                .iter()
+                .map(|l| ui.painter().layout_no_wrap(crate::i18n::tr(l), egui::FontId::proportional(13.0), p.ink).size().x + 2.0 * ui.spacing().button_padding.x)
+                .sum::<f32>()
+                + ui.spacing().item_spacing.x;
+            ui.horizontal(|ui| {
+                ui.add_space(((ui.available_width() - width) / 2.0).max(0.0));
+                if button(ui, labels[0], true).clicked() {
+                    open_settings(st, 2);
+                }
+                if button(ui, labels[1], false).clicked() {
+                    open_settings(st, 6);
+                }
+            });
             ui.add_space(22.0);
             muted(ui, "Just looking around? The app can show a made-up home instead.");
             ui.add_space(6.0);
