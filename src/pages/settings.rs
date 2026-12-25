@@ -86,6 +86,45 @@ pub fn show(ui: &mut Ui, _sim: &mut Sim, st: &mut State) {
             muted(ui, "When connected: uptime, memory, load, DHCP clients and WAN speed are real. Other numbers stay sample data.");
         });
         ui.add_space(12.0);
+        card(ui, |ui| {
+            use crate::connect::Kind;
+            title(ui, "Other router (read only)");
+            ui.add_space(4.0);
+            muted(ui, "Experimental: not yet tried on real hardware. It only reads and changes nothing on the router.");
+            ui.add_space(8.0);
+            seg(ui, &mut st.rt_kind, &["UPnP", "TP-Link", "Huawei", "SNMP"], false);
+            let kind = Kind::ALL[st.rt_kind.min(Kind::ALL.len() - 1)];
+            muted(ui, match kind {
+                Kind::Upnp => "For many home routers with UPnP switched on. No password needed.",
+                Kind::TpLink => "For TP-Link Archer routers. Reading may sign you out of the router's web page.",
+                Kind::Huawei => "For Huawei LTE and 5G routers (HiLink).",
+                Kind::Snmp => "For routers with SNMP v2c switched on. The community is sent unencrypted.",
+            });
+            ui.add_space(6.0);
+            egui::Grid::new("other-router").num_columns(2).spacing([14.0, 8.0]).show(ui, |ui| {
+                ui.label(rt("Address", 13.0, p.ink2));
+                ui.add(egui::TextEdit::singleline(&mut st.rt_host).desired_width(280.0));
+                ui.end_row();
+                if matches!(kind, Kind::TpLink | Kind::Huawei) {
+                    ui.label(rt("User", 13.0, p.ink2));
+                    ui.add(egui::TextEdit::singleline(&mut st.rt_user).desired_width(280.0));
+                    ui.end_row();
+                }
+                if kind != Kind::Upnp {
+                    ui.label(rt(if kind == Kind::Snmp { "Community" } else { "Password" }, 13.0, p.ink2));
+                    ui.add(egui::TextEdit::singleline(&mut st.rt_pass).password(true).desired_width(280.0));
+                    ui.end_row();
+                }
+            });
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if button(ui, "Connect", true).clicked() { st.rt_connect = Some(true); }
+                if button(ui, "Disconnect", false).clicked() { st.rt_connect = Some(false); }
+                let ok = st.rt.as_ref().map(|(_, live)| live.status.is_some() && live.error.is_none());
+                dot(ui, match ok { Some(true) => p.ok, Some(false) => p.bad, None => p.offline });
+            });
+        });
+        ui.add_space(12.0);
         focus(ui, st, 3);
         card(ui, |ui| {
             title(ui, "Notifications");

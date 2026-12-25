@@ -4,13 +4,13 @@
 //! does not report stays `None`: it must never be shown as a real zero.
 //! Try one against a real router with `--probe <kind> <address> [--user name]`,
 //! password in `RUSTYLAB_ROUTER_PASS`.
-// Not wired into the window yet.
-#![allow(dead_code)]
-
 pub mod huawei;
 pub mod snmp;
 pub mod tplink;
 pub mod upnp;
+// the agent has no window to poll for
+#[cfg(feature = "gui")]
+pub mod worker;
 
 #[derive(Clone, Default)]
 pub struct Config {

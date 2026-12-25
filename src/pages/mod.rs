@@ -6,6 +6,7 @@ pub mod hardware;
 pub mod overview;
 pub mod policy;
 pub mod proxy;
+pub mod router;
 pub mod settings;
 pub mod speed;
 pub mod timeline;
@@ -16,7 +17,11 @@ use crate::{Module, State};
 
 pub fn show(ui: &mut egui::Ui, sim: &mut Sim, st: &mut State) {
     let tab = st.tab[st.module.idx()];
+    if st.rt.is_some() && !matches!(st.module, Module::Overview | Module::Settings) {
+        ui.label(crate::widgets::rt("Sample data, not from your router", 12.5, crate::theme::pal(ui).warn));
+    }
     match st.module {
+        Module::Overview if st.rt.is_some() => router::show(ui, st),
         Module::Overview => overview::show(ui, sim, st),
         Module::Topology => topology::show(ui, sim, st, tab),
         Module::Clients => clients::show(ui, sim, st, tab),

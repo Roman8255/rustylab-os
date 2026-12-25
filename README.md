@@ -15,6 +15,24 @@ colours and sample data here are original.
 - **Speed test**, **Containers** (start / stop / restart), **Shared storage** (disks, shares, file browser), **Console** quick actions, **Settings** (light / dark theme, notifications, tokens).
 - **OpenWrt link** – connect to a real OpenWrt router (Settings → OpenWrt router). Uptime, load, memory, DHCP clients and the WAN speed chart then come from the router. Everything else stays sample data.
 
+## Other routers (experimental)
+
+Settings → *Other router (read only)* reads from routers that are not OpenWrt. None of these has been
+tried on real hardware yet; a value the router does not send is shown as missing.
+
+| Kind | For | Reads |
+|---|---|---|
+| UPnP | many home routers with UPnP on | internet IP, traffic counters, connection uptime |
+| TP-Link | Archer web login (no HTTPS-only models) | model, internet IP, clients |
+| Huawei | HiLink LTE / 5G routers | model, uptime, internet IP, traffic, clients |
+| SNMP | SNMP v2c enabled | description, uptime, WAN counters, ARP clients |
+
+The same can be tried without the window:
+
+```sh
+RUSTYLAB_ROUTER_PASS=... cargo run -- --probe <upnp|tplink|huawei|snmp> 192.168.1.1
+```
+
 ## Two ways to run it
 
 | | Where | What you get |
