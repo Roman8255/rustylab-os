@@ -1,0 +1,305 @@
+//! The "Packets" tab: list, detail tree and hex view.
+use super::{source_bar, txt, Selected, TrafficState, ROW_H};
+use crate::i18n::{tr, trf};
+use crate::theme::{pal, Pal};
+use crate::traffic::filter::Filter;
+use crate::traffic::{Layer, Packet, Proto};
+use crate::widgets::*;
+use crate::State;
+use egui::{pos2, vec2, Align, Align2, Color32, FontId, Frame, Layout, Margin, Rect, ScrollArea, Sense, TextEdit, Ui};
+
+impl TrafficState {
+    /// Re-reads the filter text and brings `shown` up to date. Returns how many
+    /// rows left the top of the list because the store dropped their packets.
+    fn refresh_shown(&mut self) -> usize {
+        if self.filter_text != self.applied_text {
+            self.applied_text = self.filter_text.clone();
+            match Filter::parse(&self.filter_text) {
+                Ok(f) => {
+                    self.filter = f;
+                    self.filter_error = None;
+                    self.shown.clear();
+                    self.scanned = 0;
+                    self.jump = true;
+                }
+                Err(e) => self.filter_error = Some(e),
+            }
+        }
+        let packets = self.store.packets();
+        let first = packets.front().map_or(u64::MAX, |p| p.seq);
+        let gone = self.shown.partition_point(|&s| s < first);
+        self.shown.drain(..gone);
+        let start = packets.partition_point(|p| p.seq < self.scanned);
+        for p in packets.iter().skip(start) {
+            if self.filter.matches(p) {
+                self.shown.push(p.seq);
+            }
+        }
+        self.scanned = packets.back().map_or(self.scanned, |p| p.seq + 1);
+        gone
+    }
+
+    fn packet(&self, seq: u64) -> Option<&Packet> {
+        let packets = self.store.packets();
+        packets.get(packets.partition_point(|p| p.seq < seq)).filter(|p| p.seq == seq)
+    }
+}
+
+pub(super) fn packets(ui: &mut Ui, st: &mut State, real: bool) {
+    Frame::new().inner_margin(Margin { left: 28, right: 28, top: 14, bottom: 12 }).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        let p = pal(ui);
+        source_bar(ui, st, real);
+        let t = &mut st.traffic;
+        let gone = t.refresh_shown();
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            // fields as tall as the button beside them
+            ui.spacing_mut().interact_size.y = 32.0;
+            ui.add(TextEdit::singleline(&mut t.filter_text).hint_text(tr("Display filter, e.g. dns or port 443")).desired_width((ui.available_width() - 420.0).clamp(220.0, 460.0)).min_size(vec2(0.0, 32.0)).vertical_align(egui::Align::Center));
+            ui.add(TextEdit::singleline(&mut t.save_path).hint_text(tr("Save to file, e.g. ~/capture.pcap")).desired_width(220.0).min_size(vec2(0.0, 32.0)).vertical_align(egui::Align::Center));
+            if button(ui, "Save as .pcap", false).clicked() {
+                t.save_file();
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label(txt(trf("{} of {} packets", &[&t.shown.len().to_string(), &t.store.packets().len().to_string()]), 12.0, p.ink3));
+            if t.store.dropped() > 0 {
+                ui.label(txt(trf("{} older packets dropped", &[&t.store.dropped().to_string()]), 12.0, p.ink3));
+            }
+            if let Some(e) = &t.filter_error {
+                ui.label(txt(trf("Filter not applied: {}", &[&tr(e)]), 12.0, p.bad));
+            }
+            if let Some(n) = &t.note {
+                ui.label(txt(n.text.clone(), 12.0, if n.bad { p.bad } else { p.ok }));
+            }
+            if (t.selected.is_some() || !t.at_end) && !t.shown.is_empty() && link(ui, "Jump to newest").clicked() {
+                t.selected = None;
+                t.mark = None;
+                t.jump = true;
+            }
+        });
+        let avail = ui.available_height().max(160.0);
+        let table_h = if t.selected.is_some() { (avail * 0.48).max(110.0) } else { avail };
+        ui.allocate_ui(vec2(ui.available_width(), table_h), |ui| {
+            ui.set_min_height(table_h);
+            table(ui, t, gone, table_h, p);
+        });
+        if t.selected.is_some() {
+            hline(ui);
+            details(ui, t);
+        }
+    });
+}
+
+/// Column widths; "Info" takes what is left.
+fn columns(width: f32) -> [f32; 7] {
+    let addr = ((width - 700.0) * 0.25 + 116.0).clamp(116.0, 210.0);
+    let fixed = [56.0, 76.0, addr, addr, 70.0, 56.0];
+    let used: f32 = fixed.iter().sum();
+    [fixed[0], fixed[1], fixed[2], fixed[3], fixed[4], fixed[5], (width - used).max(120.0)]
+}
+
+fn row_texts(ui: &Ui, rect: Rect, texts: [(&str, Color32); 7], size: f32) {
+    let widths = columns(rect.width());
+    let mut x = rect.left();
+    for (w, (s, color)) in widths.iter().zip(texts) {
+        let clip = Rect::from_min_size(pos2(x, rect.top()), vec2(w - 8.0, rect.height())).intersect(ui.clip_rect());
+        ui.painter().with_clip_rect(clip).text(pos2(x + 4.0, rect.center().y), Align2::LEFT_CENTER, s, FontId::proportional(size), color);
+        x += w;
+    }
+}
+
+fn proto_color(p: &Pal, proto: Proto) -> Color32 {
+    match proto {
+        Proto::Dns | Proto::Mdns => p.blue,
+        Proto::Tls | Proto::Quic | Proto::Http => p.ok,
+        Proto::Arp | Proto::Dhcp | Proto::Icmp | Proto::Icmpv6 => p.warn,
+        _ => p.ink2,
+    }
+}
+
+fn table(ui: &mut Ui, t: &mut TrafficState, gone: usize, height: f32, p: &'static Pal) {
+    let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::hover());
+    let names = ["No.", "Time", "Source", "Destination", "Protocol", "Length", "Info"].map(tr);
+    let mut h = [("", p.ink3); 7];
+    for (slot, n) in h.iter_mut().zip(&names) {
+        slot.0 = n;
+    }
+    row_texts(ui, head, h, 12.0);
+    hline(ui);
+    if t.shown.is_empty() {
+        ui.add_space(10.0);
+        muted(ui, if t.store.packets().is_empty() { "No packets yet." } else { "No packet matches the filter." });
+        t.at_end = true;
+        return;
+    }
+    let view_h = (height - ROW_H - 8.0).max(ROW_H);
+    let n = t.shown.len();
+    let follow = t.selected.is_none();
+    let mut area = ScrollArea::vertical().id_salt("packets").auto_shrink([false, false]).max_height(view_h).stick_to_bottom(follow);
+    ui.spacing_mut().item_spacing.y = 0.0;
+    if t.jump {
+        t.jump = false;
+        area = area.vertical_scroll_offset((n as f32 * ROW_H - view_h).max(0.0));
+    } else if gone > 0 && !(follow && t.at_end) {
+        // keep the rows under the pointer while old packets leave the list
+        area = area.vertical_scroll_offset((t.scroll_y - gone as f32 * ROW_H).max(0.0));
+    }
+    let start = t.start_us.unwrap_or(0);
+    let mut clicked = None;
+    let out = area.show_rows(ui, ROW_H, n, |ui, range| {
+        for i in range {
+            let Some(pk) = t.shown.get(i).and_then(|&s| t.packet(s)) else { continue };
+            let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
+            let on = t.selected.as_ref().is_some_and(|s| s.packet.seq == pk.seq);
+            if on || resp.hovered() {
+                ui.painter().rect_filled(rect, 5.0, if on { p.selected } else { p.hover });
+            }
+            let time = format!("{:.6}", pk.raw.ts_us.saturating_sub(start) as f64 / 1e6);
+            let (no, src, dst, len) = (pk.seq.to_string(), pk.d.src(), pk.d.dst(), pk.raw.orig_len.to_string());
+            row_texts(ui, rect, [(&no, p.ink3), (&time, p.ink2), (&src, p.ink), (&dst, p.ink), (pk.d.proto.label(), proto_color(p, pk.d.proto)), (&len, p.ink2), (&pk.d.info, p.ink2)], 12.5);
+            if resp.clicked() {
+                clicked = Some((on, pk.seq));
+            }
+        }
+    });
+    t.scroll_y = out.state.offset.y;
+    t.at_end = out.state.offset.y + out.inner_rect.height() >= out.content_size.y - ROW_H;
+    if let Some((was_on, seq)) = clicked {
+        t.selected = if was_on { None } else { t.packet(seq).map(Selected::new) };
+        t.mark = None;
+    }
+}
+
+fn details(ui: &mut Ui, t: &mut TrafficState) {
+    let p = pal(ui);
+    let Some(sel) = &t.selected else { return };
+    let pk = &sel.packet;
+    let mut mark = t.mark;
+    let mut close = false;
+    ui.horizontal(|ui| {
+        ui.label(txt(trf("Packet {}", &[&pk.seq.to_string()]), 13.0, p.ink).strong());
+        ui.label(txt(trf("{} bytes on the wire, {} captured", &[&pk.raw.orig_len.to_string(), &pk.raw.data.len().to_string()]), 12.0, p.ink3));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            close = link(ui, "Close").clicked();
+        });
+    });
+    let size = vec2(ui.available_width(), ui.available_height().max(90.0));
+    let glyph = ui.fonts(|f| f.glyph_width(&FontId::monospace(11.5), '0'));
+    // offset, gap, hex, gap, ASCII
+    let hex_width = |per: usize| glyph * (4 + 2 + per * 3 + 1 + per) as f32 + 14.0;
+    let side = size.x >= hex_width(16) + 280.0;
+    let (tree_size, hex_size) = if side {
+        let hw = hex_width(16);
+        (vec2(size.x - hw - 14.0, size.y), vec2(hw, size.y))
+    } else {
+        (vec2(size.x, size.y * 0.5 - 4.0), vec2(size.x, size.y * 0.5 - 4.0))
+    };
+    let per_line = if hex_size.x >= hex_width(16) { 16 } else { 8 };
+    let layout = if side { Layout::left_to_right(Align::Min) } else { Layout::top_down(Align::Min) };
+    ui.allocate_ui_with_layout(size, layout, |ui| {
+        ui.allocate_ui_with_layout(tree_size, Layout::top_down(Align::Min), |ui| {
+            ui.set_min_size(tree_size);
+            tree(ui, &sel.layers, &mut mark);
+        });
+        if side {
+            ui.add_space(6.0);
+        }
+        ui.allocate_ui_with_layout(hex_size, Layout::top_down(Align::Min), |ui| {
+            ui.set_min_size(hex_size);
+            hex(ui, &pk.raw.data, mark, per_line);
+        });
+    });
+    t.mark = mark;
+    if close {
+        t.selected = None;
+        t.mark = None;
+    }
+}
+
+fn tree(ui: &mut Ui, layers: &[Layer], mark: &mut Option<(usize, usize)>) {
+    let p = pal(ui);
+    ScrollArea::both().id_salt("layers").auto_shrink([false, false]).max_height(ui.available_height()).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 2.0;
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+        for (i, layer) in layers.iter().enumerate() {
+            let head = egui::CollapsingHeader::new(txt(layer.name, 12.5, p.ink).strong()).id_salt(("layer", i)).default_open(true).show(ui, |ui| {
+                for f in &layer.fields {
+                    let on = *mark == Some(f.range);
+                    if ui.selectable_label(on, txt(format!("{}: {}", f.name, f.value), 12.0, p.ink2)).clicked() {
+                        *mark = Some(f.range);
+                    }
+                }
+            });
+            if head.header_response.clicked() {
+                *mark = Some(layer.range);
+            }
+        }
+        if layers.is_empty() {
+            muted(ui, "Nothing in this frame could be decoded.");
+        }
+    });
+}
+
+/// One line of the hex view: offset, bytes, ASCII, with the marked bytes highlighted.
+fn hex_line(data: &[u8], line: usize, per_line: usize, mark: Option<(usize, usize)>, p: &Pal) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    let font = FontId::monospace(11.5);
+    let start = line * per_line;
+    let marked = |i: usize| mark.is_some_and(|(a, b)| i >= a && i < b);
+    let mut add = |s: &str, color: Color32, hot: bool| {
+        let background = if hot { p.blue_soft } else { Color32::TRANSPARENT };
+        job.append(s, 0.0, egui::TextFormat { font_id: font.clone(), color: if hot { p.blue } else { color }, background, ..Default::default() });
+    };
+    add(&format!("{start:04x}  "), p.ink3, false);
+    for k in 0..per_line {
+        let i = start + k;
+        match data.get(i) {
+            Some(b) => {
+                add(&format!("{b:02x}"), p.ink, marked(i));
+                add(" ", p.ink, marked(i) && marked(i + 1) && k + 1 < per_line);
+            }
+            None => add("   ", p.ink, false),
+        }
+    }
+    add(" ", p.ink, false);
+    for (k, &b) in data.iter().skip(start).take(per_line).enumerate() {
+        let c = if (0x20..0x7f).contains(&b) { b as char } else { '.' };
+        add(c.encode_utf8(&mut [0; 4]), p.ink2, marked(start + k));
+    }
+    job
+}
+
+fn hex(ui: &mut Ui, data: &[u8], mark: Option<(usize, usize)>, per_line: usize) {
+    let p = pal(ui);
+    ScrollArea::both().id_salt("hex").auto_shrink([false, false]).max_height(ui.available_height()).show_rows(ui, 15.0, data.len().div_ceil(per_line), |ui, range| {
+        for line in range {
+            ui.add(egui::Label::new(hex_line(data, line, per_line, mark, p)).extend());
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selecting_a_stored_packet_reads_its_layers() {
+        let mut t = TrafficState::default();
+        for raw in crate::traffic::sample::packets(1_000_000_000, 1_001_000_000) {
+            t.push(raw);
+        }
+        let selected = t.packet(1).map(Selected::new).expect("first packet");
+        assert_eq!(selected.layers.first().map(|l| l.name), Some("Ethernet"));
+        assert_eq!(selected.layers, crate::traffic::dissect::layers(&selected.packet.raw.data));
+    }
+
+    #[test]
+    fn hex_line_shows_offset_and_ascii() {
+        let data: Vec<u8> = (b'a'..b'a' + 20).collect();
+        let line = hex_line(&data, 1, 16, Some((16, 18)), &crate::theme::LIGHT);
+        assert!(line.text.starts_with("0010  71 72 "));
+        assert!(line.text.ends_with("qrst"));
+    }
+}

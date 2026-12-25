@@ -41,6 +41,7 @@ open => öffnen
 close => schließen
 Switch light / dark theme => Helles / dunkles Design umschalten
 Pause / resume live refresh => Live-Aktualisierung pausieren / fortsetzen
+# traffic: decode
 # --- Übersicht ---
 Live internet throughput => Internet-Durchsatz live
 24-hour total => Gesamt in 24 Stunden
@@ -115,6 +116,7 @@ Shown by manual alias, then registry name, then device number. => Angezeigt wird
 Name => Name
 Address => Adresse
 Battery => Akku
+# traffic: streams
 # --- Hardware ---
 Physical ports => Physische Ports
 Port => Port
@@ -155,6 +157,7 @@ Filter connections => Verbindungen filtern
 Host => Host
 Chain => Kette
 Rate => Rate
+# traffic: insight
 # --- Regeln ---
 Rows are the source zone, columns the destination. Click a cell to allow or block. => Zeilen sind die Quellzone, Spalten das Ziel. Klicken Sie auf eine Zelle, um zu erlauben oder zu blockieren.
 Internal => Intern
@@ -210,6 +213,7 @@ Files => Dateien
 read-only => schreibgeschützt
 read / write => lesen / schreiben
 Uploads never overwrite existing files => Uploads überschreiben nie vorhandene Dateien
+# traffic: capture
 # --- Konsole ---
 Quick actions and shortcuts. Disruptive actions ask for confirmation first. => Schnellaktionen und Kurzbefehle. Aktionen mit Auswirkung aufs Netz fragen zuerst nach Bestätigung.
 Restart gateway => Gateway neu starten

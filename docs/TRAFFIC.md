@@ -45,7 +45,10 @@ nf_conntrack ──> conntrack::parse ──> Flow ──> Connections
 
 * Capture is off until started by hand, lives only in memory, and stops by itself after
   10 minutes. Kept: at most 5000 packets / 8 MB of frame data. With the store full
-  the agent used about 19 MB of memory (measured on macOS with sample traffic, not on a router).
+  the agent used about 8 MB of memory, about 16 MB after the whole list, the pcap and many packet
+  details had been asked for (measured on macOS with sample traffic, not on a router).
+* A kept packet holds its bytes and a summary. The layer tree of the detail view is read from the
+  bytes again when somebody asks for it.
 * The interface comes from `--lan` (default `br-lan`), never from the network. No
   free-form tcpdump expressions are accepted. The agent's own port is left out.
 * Captures contain other people's traffic. Tell the people who use your network.

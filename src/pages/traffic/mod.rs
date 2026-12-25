@@ -1,16 +1,23 @@
 //! Traffic inspector page: tabs "Packets", "Connections", "Statistics".
+//! This file holds the state, the data sources and what the tabs share.
+mod connections;
+mod packets;
+mod stats;
+
 use super::body;
 use crate::i18n::{tr, trf};
-use crate::icons;
 use crate::sim::Sim;
-use crate::theme::{pal, Pal};
+use crate::theme::pal;
 use crate::traffic::filter::Filter;
 use crate::traffic::flows::{self, DeviceActivity, Store};
 use crate::traffic::remote::{Remote, RemoteCmd, RemoteMsg};
-use crate::traffic::{conntrack, pcap, sample, Flow, Packet, Proto};
+use crate::traffic::{conntrack, dissect, pcap, sample, Flow, Layer, Packet};
 use crate::widgets::*;
 use crate::State;
-use egui::{pos2, vec2, Align, Align2, Color32, FontId, Frame, Layout, Margin, Rect, RichText, ScrollArea, Sense, Stroke, TextEdit, Ui};
+use connections::connections;
+use egui::{vec2, Align, Color32, Layout, RichText, TextEdit, Ui};
+use packets::packets;
+use stats::statistics;
 use std::collections::HashSet;
 use std::io::{Read, Write};
 use std::net::IpAddr;
@@ -22,8 +29,6 @@ const FILE_PACKETS: usize = 5000;
 /// Larger files are refused: the whole file is read into memory.
 const FILE_BYTES: u64 = 64 << 20;
 const ROW_H: f32 = 22.0;
-/// Flows listed per device before "Show all".
-const FLOWS_SHOWN: usize = 6;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 enum Source {
@@ -75,7 +80,7 @@ pub struct TrafficState {
     /// First sequence number not yet checked against the filter.
     scanned: u64,
     /// A copy, so the details stay when the store drops the packet.
-    selected: Option<Packet>,
+    selected: Option<Selected>,
     /// Highlighted bytes of the selected packet.
     mark: Option<(usize, usize)>,
     scroll_y: f32,
@@ -84,6 +89,18 @@ pub struct TrafficState {
     /// Devices whose flow list is shown in full.
     expanded: HashSet<IpAddr>,
     flow_cache: Option<FlowCache>,
+}
+
+/// The packet shown in detail. Stored packets have no layers, so they are read once here.
+struct Selected {
+    packet: Packet,
+    layers: Vec<Layer>,
+}
+
+impl Selected {
+    fn new(packet: &Packet) -> Selected {
+        Selected { layers: dissect::layers(&packet.raw.data), packet: packet.clone() }
+    }
 }
 
 struct FlowCache {
@@ -268,40 +285,6 @@ impl TrafficState {
         });
     }
 
-    /// Re-reads the filter text and brings `shown` up to date. Returns how many
-    /// rows left the top of the list because the store dropped their packets.
-    fn refresh_shown(&mut self) -> usize {
-        if self.filter_text != self.applied_text {
-            self.applied_text = self.filter_text.clone();
-            match Filter::parse(&self.filter_text) {
-                Ok(f) => {
-                    self.filter = f;
-                    self.filter_error = None;
-                    self.shown.clear();
-                    self.scanned = 0;
-                    self.jump = true;
-                }
-                Err(e) => self.filter_error = Some(e),
-            }
-        }
-        let packets = self.store.packets();
-        let first = packets.front().map_or(u64::MAX, |p| p.seq);
-        let gone = self.shown.partition_point(|&s| s < first);
-        self.shown.drain(..gone);
-        let start = packets.partition_point(|p| p.seq < self.scanned);
-        for p in packets.iter().skip(start) {
-            if self.filter.matches(p) {
-                self.shown.push(p.seq);
-            }
-        }
-        self.scanned = packets.back().map_or(self.scanned, |p| p.seq + 1);
-        gone
-    }
-
-    fn packet(&self, seq: u64) -> Option<&Packet> {
-        let packets = self.store.packets();
-        packets.get(packets.partition_point(|p| p.seq < seq)).filter(|p| p.seq == seq)
-    }
 
     /// Conversations to show on the Connections and Statistics tabs, and where they come from.
     fn update_flows(&mut self, sim: &Sim) -> bool {
@@ -498,240 +481,6 @@ fn agent_bar(ui: &mut Ui, t: &mut TrafficState, router_url: &str) {
     muted(ui, "Captures contain other people's traffic. Tell the people who use your network.");
 }
 
-fn packets(ui: &mut Ui, st: &mut State, real: bool) {
-    Frame::new().inner_margin(Margin { left: 28, right: 28, top: 14, bottom: 12 }).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        let p = pal(ui);
-        source_bar(ui, st, real);
-        let t = &mut st.traffic;
-        let gone = t.refresh_shown();
-        ui.add_space(4.0);
-        ui.horizontal_wrapped(|ui| {
-            // fields as tall as the button beside them
-            ui.spacing_mut().interact_size.y = 32.0;
-            ui.add(TextEdit::singleline(&mut t.filter_text).hint_text(tr("Display filter, e.g. dns or port 443")).desired_width((ui.available_width() - 420.0).clamp(220.0, 460.0)).min_size(vec2(0.0, 32.0)).vertical_align(egui::Align::Center));
-            ui.add(TextEdit::singleline(&mut t.save_path).hint_text(tr("Save to file, e.g. ~/capture.pcap")).desired_width(220.0).min_size(vec2(0.0, 32.0)).vertical_align(egui::Align::Center));
-            if button(ui, "Save as .pcap", false).clicked() {
-                t.save_file();
-            }
-        });
-        ui.horizontal_wrapped(|ui| {
-            ui.label(txt(trf("{} of {} packets", &[&t.shown.len().to_string(), &t.store.packets().len().to_string()]), 12.0, p.ink3));
-            if t.store.dropped() > 0 {
-                ui.label(txt(trf("{} older packets dropped", &[&t.store.dropped().to_string()]), 12.0, p.ink3));
-            }
-            if let Some(e) = &t.filter_error {
-                ui.label(txt(trf("Filter not applied: {}", &[&tr(e)]), 12.0, p.bad));
-            }
-            if let Some(n) = &t.note {
-                ui.label(txt(n.text.clone(), 12.0, if n.bad { p.bad } else { p.ok }));
-            }
-            if (t.selected.is_some() || !t.at_end) && !t.shown.is_empty() && link(ui, "Jump to newest").clicked() {
-                t.selected = None;
-                t.mark = None;
-                t.jump = true;
-            }
-        });
-        let avail = ui.available_height().max(160.0);
-        let table_h = if t.selected.is_some() { (avail * 0.48).max(110.0) } else { avail };
-        ui.allocate_ui(vec2(ui.available_width(), table_h), |ui| {
-            ui.set_min_height(table_h);
-            table(ui, t, gone, table_h, p);
-        });
-        if t.selected.is_some() {
-            hline(ui);
-            details(ui, t);
-        }
-    });
-}
-
-/// Column widths; "Info" takes what is left.
-fn columns(width: f32) -> [f32; 7] {
-    let addr = ((width - 700.0) * 0.25 + 116.0).clamp(116.0, 210.0);
-    let fixed = [56.0, 76.0, addr, addr, 70.0, 56.0];
-    let used: f32 = fixed.iter().sum();
-    [fixed[0], fixed[1], fixed[2], fixed[3], fixed[4], fixed[5], (width - used).max(120.0)]
-}
-
-fn row_texts(ui: &Ui, rect: Rect, texts: [(&str, Color32); 7], size: f32) {
-    let widths = columns(rect.width());
-    let mut x = rect.left();
-    for (w, (s, color)) in widths.iter().zip(texts) {
-        let clip = Rect::from_min_size(pos2(x, rect.top()), vec2(w - 8.0, rect.height())).intersect(ui.clip_rect());
-        ui.painter().with_clip_rect(clip).text(pos2(x + 4.0, rect.center().y), Align2::LEFT_CENTER, s, FontId::proportional(size), color);
-        x += w;
-    }
-}
-
-fn proto_color(p: &Pal, proto: Proto) -> Color32 {
-    match proto {
-        Proto::Dns | Proto::Mdns => p.blue,
-        Proto::Tls | Proto::Quic | Proto::Http => p.ok,
-        Proto::Arp | Proto::Dhcp | Proto::Icmp | Proto::Icmpv6 => p.warn,
-        _ => p.ink2,
-    }
-}
-
-fn table(ui: &mut Ui, t: &mut TrafficState, gone: usize, height: f32, p: &'static Pal) {
-    let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::hover());
-    let names = ["No.", "Time", "Source", "Destination", "Protocol", "Length", "Info"].map(tr);
-    let mut h = [("", p.ink3); 7];
-    for (slot, n) in h.iter_mut().zip(&names) {
-        slot.0 = n;
-    }
-    row_texts(ui, head, h, 12.0);
-    hline(ui);
-    if t.shown.is_empty() {
-        ui.add_space(10.0);
-        muted(ui, if t.store.packets().is_empty() { "No packets yet." } else { "No packet matches the filter." });
-        t.at_end = true;
-        return;
-    }
-    let view_h = (height - ROW_H - 8.0).max(ROW_H);
-    let n = t.shown.len();
-    let follow = t.selected.is_none();
-    let mut area = ScrollArea::vertical().id_salt("packets").auto_shrink([false, false]).max_height(view_h).stick_to_bottom(follow);
-    ui.spacing_mut().item_spacing.y = 0.0;
-    if t.jump {
-        t.jump = false;
-        area = area.vertical_scroll_offset((n as f32 * ROW_H - view_h).max(0.0));
-    } else if gone > 0 && !(follow && t.at_end) {
-        // keep the rows under the pointer while old packets leave the list
-        area = area.vertical_scroll_offset((t.scroll_y - gone as f32 * ROW_H).max(0.0));
-    }
-    let start = t.start_us.unwrap_or(0);
-    let mut clicked = None;
-    let out = area.show_rows(ui, ROW_H, n, |ui, range| {
-        for i in range {
-            let Some(pk) = t.shown.get(i).and_then(|&s| t.packet(s)) else { continue };
-            let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
-            let on = t.selected.as_ref().is_some_and(|s| s.seq == pk.seq);
-            if on || resp.hovered() {
-                ui.painter().rect_filled(rect, 5.0, if on { p.selected } else { p.hover });
-            }
-            let time = format!("{:.6}", pk.raw.ts_us.saturating_sub(start) as f64 / 1e6);
-            let (no, src, dst, len) = (pk.seq.to_string(), pk.d.src(), pk.d.dst(), pk.raw.orig_len.to_string());
-            row_texts(ui, rect, [(&no, p.ink3), (&time, p.ink2), (&src, p.ink), (&dst, p.ink), (pk.d.proto.label(), proto_color(p, pk.d.proto)), (&len, p.ink2), (&pk.d.info, p.ink2)], 12.5);
-            if resp.clicked() {
-                clicked = Some((on, pk.seq));
-            }
-        }
-    });
-    t.scroll_y = out.state.offset.y;
-    t.at_end = out.state.offset.y + out.inner_rect.height() >= out.content_size.y - ROW_H;
-    if let Some((was_on, seq)) = clicked {
-        t.selected = if was_on { None } else { t.packet(seq).cloned() };
-        t.mark = None;
-    }
-}
-
-fn details(ui: &mut Ui, t: &mut TrafficState) {
-    let p = pal(ui);
-    let Some(pk) = &t.selected else { return };
-    let mut mark = t.mark;
-    let mut close = false;
-    ui.horizontal(|ui| {
-        ui.label(txt(trf("Packet {}", &[&pk.seq.to_string()]), 13.0, p.ink).strong());
-        ui.label(txt(trf("{} bytes on the wire, {} captured", &[&pk.raw.orig_len.to_string(), &pk.raw.data.len().to_string()]), 12.0, p.ink3));
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            close = link(ui, "Close").clicked();
-        });
-    });
-    let size = vec2(ui.available_width(), ui.available_height().max(90.0));
-    let glyph = ui.fonts(|f| f.glyph_width(&FontId::monospace(11.5), '0'));
-    // offset, gap, hex, gap, ASCII
-    let hex_width = |per: usize| glyph * (4 + 2 + per * 3 + 1 + per) as f32 + 14.0;
-    let side = size.x >= hex_width(16) + 280.0;
-    let (tree_size, hex_size) = if side {
-        let hw = hex_width(16);
-        (vec2(size.x - hw - 14.0, size.y), vec2(hw, size.y))
-    } else {
-        (vec2(size.x, size.y * 0.5 - 4.0), vec2(size.x, size.y * 0.5 - 4.0))
-    };
-    let per_line = if hex_size.x >= hex_width(16) { 16 } else { 8 };
-    let layout = if side { Layout::left_to_right(Align::Min) } else { Layout::top_down(Align::Min) };
-    ui.allocate_ui_with_layout(size, layout, |ui| {
-        ui.allocate_ui_with_layout(tree_size, Layout::top_down(Align::Min), |ui| {
-            ui.set_min_size(tree_size);
-            tree(ui, pk, &mut mark);
-        });
-        if side {
-            ui.add_space(6.0);
-        }
-        ui.allocate_ui_with_layout(hex_size, Layout::top_down(Align::Min), |ui| {
-            ui.set_min_size(hex_size);
-            hex(ui, &pk.raw.data, mark, per_line);
-        });
-    });
-    t.mark = mark;
-    if close {
-        t.selected = None;
-        t.mark = None;
-    }
-}
-
-fn tree(ui: &mut Ui, pk: &Packet, mark: &mut Option<(usize, usize)>) {
-    let p = pal(ui);
-    ScrollArea::both().id_salt("layers").auto_shrink([false, false]).max_height(ui.available_height()).show(ui, |ui| {
-        ui.spacing_mut().item_spacing.y = 2.0;
-        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-        for (i, layer) in pk.d.layers.iter().enumerate() {
-            let head = egui::CollapsingHeader::new(txt(layer.name, 12.5, p.ink).strong()).id_salt(("layer", i)).default_open(true).show(ui, |ui| {
-                for f in &layer.fields {
-                    let on = *mark == Some(f.range);
-                    if ui.selectable_label(on, txt(format!("{}: {}", f.name, f.value), 12.0, p.ink2)).clicked() {
-                        *mark = Some(f.range);
-                    }
-                }
-            });
-            if head.header_response.clicked() {
-                *mark = Some(layer.range);
-            }
-        }
-        if pk.d.layers.is_empty() {
-            muted(ui, "Nothing in this frame could be decoded.");
-        }
-    });
-}
-
-/// One line of the hex view: offset, bytes, ASCII, with the marked bytes highlighted.
-fn hex_line(data: &[u8], line: usize, per_line: usize, mark: Option<(usize, usize)>, p: &Pal) -> egui::text::LayoutJob {
-    let mut job = egui::text::LayoutJob::default();
-    let font = FontId::monospace(11.5);
-    let start = line * per_line;
-    let marked = |i: usize| mark.is_some_and(|(a, b)| i >= a && i < b);
-    let mut add = |s: &str, color: Color32, hot: bool| {
-        let background = if hot { p.blue_soft } else { Color32::TRANSPARENT };
-        job.append(s, 0.0, egui::TextFormat { font_id: font.clone(), color: if hot { p.blue } else { color }, background, ..Default::default() });
-    };
-    add(&format!("{start:04x}  "), p.ink3, false);
-    for k in 0..per_line {
-        let i = start + k;
-        match data.get(i) {
-            Some(b) => {
-                add(&format!("{b:02x}"), p.ink, marked(i));
-                add(" ", p.ink, marked(i) && marked(i + 1) && k + 1 < per_line);
-            }
-            None => add("   ", p.ink, false),
-        }
-    }
-    add(" ", p.ink, false);
-    for (k, &b) in data.iter().skip(start).take(per_line).enumerate() {
-        let c = if (0x20..0x7f).contains(&b) { b as char } else { '.' };
-        add(c.encode_utf8(&mut [0; 4]), p.ink2, marked(start + k));
-    }
-    job
-}
-
-fn hex(ui: &mut Ui, data: &[u8], mark: Option<(usize, usize)>, per_line: usize) {
-    let p = pal(ui);
-    ScrollArea::both().id_salt("hex").auto_shrink([false, false]).max_height(ui.available_height()).show_rows(ui, 15.0, data.len().div_ceil(per_line), |ui, range| {
-        for line in range {
-            ui.add(egui::Label::new(hex_line(data, line, per_line, mark, p)).extend());
-        }
-    });
-}
-
 /// Says why a flow based tab is empty, with a way to the source bar.
 fn empty_flows(ui: &mut Ui, st: &mut State) {
     card(ui, |ui| {
@@ -759,169 +508,20 @@ fn origin(ui: &mut Ui, source: Source, kernel: bool) {
     }
 }
 
-fn connections(ui: &mut Ui, sim: &Sim, st: &mut State) {
-    let p = pal(ui);
-    let kernel = st.traffic.update_flows(sim);
-    body(ui, |ui| {
-        ui.label(rt("Who talks to whom", 18.0, p.ink).strong());
-        origin(ui, st.traffic.source, kernel);
-        if st.traffic.source != Source::File && sim.real.as_ref().is_some_and(|r| r.snap.conntrack.is_none()) {
-            muted(ui, "The router's connection table could not be read.");
-        }
-        ui.add_space(10.0);
-        let t = &mut st.traffic;
-        let Some(cache) = t.flow_cache.as_ref().filter(|c| !c.devices.is_empty()) else {
-            return empty_flows(ui, st);
-        };
-        let mut toggle = None;
-        for d in &cache.devices {
-            let dev = device_of(sim, t.source, d.ip);
-            card(ui, |ui| {
-                ui.horizontal(|ui| {
-                    if let Some(dev) = dev {
-                        let (r, _) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::hover());
-                        icons::device_glyph(ui.painter(), r, dev.kind, ui.visuals().dark_mode);
-                        ui.label(txt(dev.name, 14.0, p.ink).strong());
-                        ui.label(txt(d.ip.to_string(), 12.0, p.ink3));
-                    } else {
-                        ui.label(txt(d.ip.to_string(), 14.0, p.ink).strong());
-                    }
-                    ui.label(txt(trf("{} connections", &[&d.flows.to_string()]), 12.0, p.ink3));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        rl(ui, format!("↓ {}", fmt_opt(d.down)), 13.0, p.down);
-                        rl(ui, format!("↑ {}", fmt_opt(d.up)), 13.0, p.up);
-                    });
-                });
-                hline(ui);
-                let all = t.expanded.contains(&d.ip);
-                let mine: Vec<&Flow> = cache.flows.iter().filter(|f| f.local == d.ip).collect();
-                let w = ui.available_width() - 4.0 * ui.spacing().item_spacing.x;
-                let num = 96.0;
-                let service = 110.0;
-                let state = 110.0;
-                let host = (w - service - state - 2.0 * num).max(160.0);
-                for f in mine.iter().take(if all { usize::MAX } else { FLOWS_SHOWN }) {
-                    ui.horizontal(|ui| {
-                        label_cell(ui, host, txt(f.name.clone().unwrap_or_else(|| f.remote.to_string()), 12.5, p.ink));
-                        let port = if f.remote_port == 0 { String::new() } else { format!(" {}", f.remote_port) };
-                        let proto = if f.proto == Proto::Other { f.transport.label() } else { f.proto.label() };
-                        label_cell(ui, service, txt(format!("{proto}{port}"), 12.0, p.ink2));
-                        label_cell(ui, state, txt(f.state.clone(), 12.0, p.ink3));
-                        up_down(ui, f.up, f.down, num);
-                    });
-                }
-                if mine.len() > FLOWS_SHOWN {
-                    let label = if all { tr("Show fewer") } else { trf("Show all {}", &[&mine.len().to_string()]) };
-                    if ui.add(egui::Label::new(txt(label, 12.5, p.blue)).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                        toggle = Some(d.ip);
-                    }
-                }
-            });
-            ui.add_space(10.0);
-        }
-        if let Some(ip) = toggle {
-            if !t.expanded.remove(&ip) {
-                t.expanded.insert(ip);
-            }
-        }
-    });
-}
-
-/// A share bar with a name on the left and a value on the right.
-fn share(ui: &mut Ui, name: &str, value: String, frac: f32) {
-    let p = pal(ui);
-    ui.horizontal(|ui| {
-        label_cell(ui, 170.0, txt(name, 13.0, p.ink));
-        let bar = (ui.available_width() - 190.0).max(60.0);
-        cell(ui, bar, |ui| {
-            let (r, _) = ui.allocate_exact_size(vec2(bar, 6.0), Sense::hover());
-            ui.painter().rect_filled(r, 3.0, p.track);
-            if frac > 0.0 {
-                let fill = Rect::from_min_size(r.min, vec2((bar * frac.min(1.0)).max(6.0), 6.0));
-                ui.painter().rect(fill, 3.0, p.blue, Stroke::NONE, egui::StrokeKind::Inside);
-            }
-        });
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.label(txt(value, 12.5, p.ink2));
-        });
-    });
-}
-
-fn statistics(ui: &mut Ui, sim: &Sim, st: &mut State) {
-    let p = pal(ui);
-    let kernel = st.traffic.update_flows(sim);
-    let protocols = st.traffic.store.protocols();
-    body(ui, |ui| {
-        ui.label(rt("What the traffic is made of", 18.0, p.ink).strong());
-        origin(ui, st.traffic.source, kernel);
-        ui.add_space(10.0);
-        let t = &st.traffic;
-        let devices = t.flow_cache.as_ref().map_or(&[][..], |c| &c.devices);
-        if protocols.is_empty() && devices.is_empty() {
-            return empty_flows(ui, st);
-        }
-        card(ui, |ui| {
-            title(ui, "Protocols");
-            ui.add_space(4.0);
-            if protocols.is_empty() {
-                muted(ui, "Protocol shares need captured packets.");
-            }
-            let total: u64 = protocols.iter().map(|x| x.2).sum::<u64>().max(1);
-            for (proto, count, bytes) in &protocols {
-                let frac = *bytes as f32 / total as f32;
-                share(ui, &tr(proto.label()), format!("{:.0} % · {} · {}", frac * 100.0, fmt_bytes(*bytes), trf("{} packets", &[&count.to_string()])), frac);
-            }
-        });
-        ui.add_space(10.0);
-        card(ui, |ui| {
-            title(ui, "Top devices");
-            ui.add_space(4.0);
-            for d in devices.iter().take(8) {
-                let name = device_of(sim, t.source, d.ip).map_or_else(|| d.ip.to_string(), |x| x.name.to_string());
-                ui.horizontal(|ui| {
-                    let w = (ui.available_width() - 250.0).max(160.0);
-                    label_cell(ui, w, txt(name, 13.0, p.ink));
-                    up_down(ui, d.up, d.down, 110.0);
-                });
-            }
-        });
-        ui.add_space(10.0);
-        card(ui, |ui| {
-            title(ui, "Top names");
-            ui.add_space(4.0);
-            let names = top_names(devices);
-            if names.is_empty() {
-                muted(ui, "No host names seen yet.");
-            }
-            let most = names.first().map_or(1, |x| x.1).max(1);
-            for (name, bytes) in names.iter().take(10) {
-                share(ui, name, fmt_bytes(*bytes), *bytes as f32 / most as f32);
-            }
-        });
-    });
-}
-
-/// Host names over all devices, most bytes first.
-fn top_names(devices: &[DeviceActivity]) -> Vec<(String, u64)> {
-    let mut sum = std::collections::BTreeMap::<&str, u64>::new();
-    for (n, b) in devices.iter().flat_map(|d| &d.names) {
-        *sum.entry(n).or_default() += b;
-    }
-    let mut out: Vec<(String, u64)> = sum.into_iter().map(|(n, b)| (n.to_string(), b)).collect();
-    out.sort_by_key(|x| std::cmp::Reverse(x.1));
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::traffic::{Decoded, Field, Layer, RawPacket};
+    use crate::traffic::RawPacket;
     use crate::Module;
+    use egui::Rect;
 
-    fn some_packet() -> Packet {
-        let fields = vec![Field { name: "Source", value: "10.0.0.10".into(), range: (26, 30) }];
-        let layers = vec![Layer { name: "IPv4", range: (14, 34), fields }];
-        Packet { seq: 7, raw: RawPacket { ts_us: 5, orig_len: 90, data: (0..60).collect() }, d: Decoded { info: "test".into(), layers, ..Default::default() } }
+    /// Ethernet and IPv4 from 10.0.0.10, so the tree has something to show.
+    fn some_packet() -> Selected {
+        let mut data = vec![2; 12];
+        data.extend([8, 0, 0x45, 0, 0, 46, 0, 1, 0, 0, 64, 99, 0, 0, 10, 0, 0, 10, 192, 0, 2, 7]);
+        data.resize(60, 0);
+        let d = dissect::dissect(&data);
+        Selected::new(&Packet { seq: 7, raw: RawPacket { ts_us: 5, orig_len: 90, data }, d })
     }
 
     fn draw(ctx: &egui::Context, sim: &mut Sim, st: &mut State, size: egui::Vec2) {
@@ -1020,11 +620,4 @@ mod tests {
         assert_eq!(fmt_opt(Some(1_500_000)), "1.5 MB");
     }
 
-    #[test]
-    fn hex_line_shows_offset_and_ascii() {
-        let data: Vec<u8> = (b'a'..b'a' + 20).collect();
-        let line = hex_line(&data, 1, 16, Some((16, 18)), &crate::theme::LIGHT);
-        assert!(line.text.starts_with("0010  71 72 "));
-        assert!(line.text.ends_with("qrst"));
-    }
 }

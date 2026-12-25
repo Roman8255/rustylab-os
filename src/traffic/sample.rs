@@ -689,8 +689,8 @@ mod tests {
         assert_eq!(pcap::from_bytes(&pcap::to_bytes(&list), usize::MAX).unwrap(), list);
         let mut kinds = HashSet::new();
         for p in &list {
-            let d = check(&p.data);
-            if kinds.insert(shape(&d)) {
+            check(&p.data);
+            if kinds.insert(shape(&p.data)) {
                 truncate(&p.data);
             }
         }

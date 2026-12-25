@@ -10,7 +10,7 @@
 //! cross-site without a permission check that this server never grants. Packet capture is
 //! off until someone starts it, and its interface comes from the command line only.
 use crate::openwrt::{self, ContainerInfo, Lease};
-use crate::traffic::{self, capture, conntrack, filter::Filter, flows, pcap};
+use crate::traffic::{self, capture, conntrack, dissect, filter::Filter, flows, pcap};
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -467,19 +467,17 @@ impl Shared {
         let seq: u64 = number(q, "seq")?.ok_or((400, "seq is missing".to_string()))?;
         let store = self.store();
         let p = store.get(seq).ok_or((404, "that packet is no longer kept".to_string()))?;
+        let (seq, data) = (p.seq, p.raw.data.clone());
+        drop(store);
         let range = |r: (usize, usize)| [r.0, r.1];
-        let layers: Vec<Value> = p
-            .d
-            .layers
+        let layers: Vec<Value> = dissect::layers(&data)
             .iter()
             .map(|l| {
                 let fields: Vec<Value> = l.fields.iter().map(|f| json!({"name": f.name, "value": f.value, "range": range(f.range)})).collect();
                 json!({"name": l.name, "range": range(l.range), "fields": fields})
             })
             .collect();
-        let v = json!({"seq": p.seq, "layers": layers, "hex": hex(&p.raw.data)});
-        drop(store);
-        Ok(Reply::json(v))
+        Ok(Reply::json(json!({"seq": seq, "layers": layers, "hex": hex(&data)})))
     }
 
     fn traffic_pcap(&self, q: &HashMap<String, String>) -> Result<Reply, (u16, String)> {

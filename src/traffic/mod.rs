@@ -74,7 +74,7 @@ pub struct Layer {
     pub fields: Vec<Field>,
 }
 
-/// Everything understood about one frame.
+/// What one frame is. The layer tree is not part of it: see [`dissect::layers`].
 #[derive(Clone, Debug, Default)]
 pub struct Decoded {
     pub src_mac: String,
@@ -87,7 +87,6 @@ pub struct Decoded {
     pub proto: Proto,
     /// One-line description, like Wireshark's "Info" column.
     pub info: String,
-    pub layers: Vec<Layer>,
     /// Name the client asked for: DNS question, TLS SNI or HTTP Host.
     pub server_name: Option<String>,
     /// Address to name pairs learnt from DNS answers.

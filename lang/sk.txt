@@ -41,6 +41,7 @@ open => otvoriť
 close => zavrieť
 Switch light / dark theme => Prepnúť svetlú / tmavú tému
 Pause / resume live refresh => Pozastaviť / obnoviť živú aktualizáciu
+# traffic: decode
 # --- Prehľad ---
 Live internet throughput => Rýchlosť internetu naživo
 24-hour total => Za 24 hodín
@@ -115,6 +116,7 @@ Shown by manual alias, then registry name, then device number. => Zobrazuje sa r
 Name => Názov
 Address => Adresa
 Battery => Batéria
+# traffic: streams
 # --- Hardvér ---
 Physical ports => Fyzické porty
 Port => Port
@@ -155,6 +157,7 @@ Filter connections => Filtrovať spojenia
 Host => Hostiteľ
 Chain => Reťaz
 Rate => Rýchlosť
+# traffic: insight
 # --- Politiky ---
 Rows are the source zone, columns the destination. Click a cell to allow or block. => Riadky sú zdrojová zóna, stĺpce cieľ. Kliknutím na bunku povolíte alebo zablokujete.
 Internal => Vnútorná
@@ -211,6 +214,7 @@ Files => Súbory
 read-only => iba na čítanie
 read / write => čítanie a zápis
 Uploads never overwrite existing files => Nahrávanie nikdy neprepíše existujúce súbory
+# traffic: capture
 # --- Konzola ---
 Quick actions and shortcuts. Disruptive actions ask for confirmation first. => Rýchle akcie a skratky. Akcie s dopadom na sieť si najprv vyžiadajú potvrdenie.
 Restart gateway => Reštartovať bránu
