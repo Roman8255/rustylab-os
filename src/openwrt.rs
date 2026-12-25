@@ -47,8 +47,10 @@ pub struct Snapshot {
     pub paused: Vec<String>,
     /// `None` when Docker was not asked about this time (or is not installed).
     pub containers: Option<Vec<ContainerInfo>>,
-    /// The kernel's connection table; `None` when the router does not let us read it.
+    /// The kernel's connection table; `None` when it was not asked for or could not be read.
     pub conntrack: Option<String>,
+    /// Whether this poll asked for the table (tells "failed" from "not this time").
+    pub conntrack_asked: bool,
 }
 
 /// Things the UI can ask the router to do.
@@ -96,7 +98,8 @@ impl Real {
             snap.containers = self.snap.containers.take();
         }
         // asked for on the same polls, so the last table stands in between
-        if snap.conntrack.is_none() {
+        // A read that failed must not leave the old table on screen as if it were current.
+        if !snap.conntrack_asked {
             snap.conntrack = self.snap.conntrack.take();
         }
         self.last = Some((snap.rx_bytes, snap.tx_bytes, at));
@@ -284,7 +287,7 @@ impl Client {
         // `file.read` silently cuts /proc files at 4096 bytes; command output may be 256 KiB.
         // Asked for as rarely as the containers, the reply can be large.
         let conntrack = if with_docker { self.exec("/bin/cat", &["/proc/net/nf_conntrack"]).ok() } else { None };
-        Ok(Snapshot { hostname, model, release, uptime_s, load1, mem_total, mem_free, leases, rx_bytes, tx_bytes, wan_ip, temp_c, paused, containers, conntrack })
+        Ok(Snapshot { hostname, model, release, uptime_s, load1, mem_total, mem_free, leases, rx_bytes, tx_bytes, wan_ip, temp_c, paused, containers, conntrack, conntrack_asked: with_docker })
     }
 
     fn reload_firewall(&self) -> Result<(), String> {
@@ -617,6 +620,18 @@ mod tests {
         assert_eq!(pause_section("02:4c:ab:00:00:0a"), "rustylab_pause_024CAB00000A");
         let v = json!({"values": {"rustylab_pause_024CAB00000A": {}, "cfg1": {}}});
         assert_eq!(paused_from_sections(&v), vec!["02:4C:AB:00:00:0A".to_string()]);
+    }
+
+    #[test]
+    fn a_failed_table_read_does_not_keep_the_old_table() {
+        let with = |table: Option<&str>, asked| Snapshot { conntrack: table.map(String::from), conntrack_asked: asked, ..Default::default() };
+        let mut r = Real::new(with(Some("a"), true));
+        r.update(with(None, false), Instant::now());
+        assert_eq!(r.snap.conntrack.as_deref(), Some("a"));
+        r.update(with(None, true), Instant::now());
+        assert_eq!(r.snap.conntrack, None);
+        r.update(with(None, false), Instant::now());
+        assert_eq!(r.snap.conntrack, None);
     }
 
     #[test]
