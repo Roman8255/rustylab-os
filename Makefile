@@ -1,0 +1,36 @@
+# Short names for the scripts in scripts/. Run `make help`.
+.PHONY: help run demo build build-app build-agent test test-docker start-agent stop-agent start-mock stop-mock status screenshot docker-test docker-shot docker-agent package-router clean
+
+help:
+	@echo "make run             window app"
+	@echo "make demo            window app + pretend router (everything works without hardware)"
+	@echo "make build           build window app and router agent"
+	@echo "make test            all tests"
+	@echo "make test-docker     all tests inside Docker"
+	@echo "make start-agent     router agent web console in the background (http://127.0.0.1:4180)"
+	@echo "make stop-agent      stop it"
+	@echo "make start-mock      pretend OpenWrt router (port 8080)"
+	@echo "make stop-mock       stop it"
+	@echo "make status          what is running"
+	@echo "make screenshot      save shots/now.png"
+	@echo "make package-router  static agent for a router -> dist/rustylab-os (Docker)"
+	@echo "make clean           stop everything and remove build output"
+
+run:            ; @scripts/run.sh
+demo:           ; @scripts/demo.sh
+build:          ; @scripts/build.sh all
+build-app:      ; @scripts/build.sh app
+build-agent:    ; @scripts/build.sh agent
+test:           ; @scripts/test.sh
+test-docker:    ; @scripts/test.sh --docker
+start-agent:    ; @scripts/start-agent.sh
+stop-agent:     ; @scripts/stop-agent.sh
+start-mock:     ; @scripts/start-mock-router.sh
+stop-mock:      ; @scripts/stop-mock-router.sh
+status:         ; @scripts/status.sh
+screenshot:     ; @scripts/screenshot.sh
+docker-test:    ; @scripts/docker.sh test
+docker-shot:    ; @scripts/docker.sh shot
+docker-agent:   ; @scripts/docker.sh agent
+package-router: ; @scripts/package-router.sh
+clean:          ; @scripts/clean.sh

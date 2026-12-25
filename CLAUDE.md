@@ -33,6 +33,8 @@ cargo run -- --screenshot shots/now.png     # draw ~120 frames, save PNG, exit
 cargo run -- --mock-openwrt 8080            # pretend router (user root, password rustylab)
 ```
 
+Shortcuts for all of this live in `scripts/` (shared helpers in `scripts/common.sh`) and in the `Makefile` (`make help`). Background programs keep pid files and logs in `.run/`. Keep scripts POSIX `sh`; a new task gets a script plus a Makefile line plus a README row.
+
 Use a separate `--target-dir` for the agent build: both builds write `rustylab-os`, and the default one must stay the window app.
 
 ## Rules for changes

@@ -3,3 +3,5 @@ shots
 out
 .git
 target-agent
+.run
+dist

@@ -63,6 +63,25 @@ docker compose --profile shot run --rm app-shot     # app in a virtual screen, p
 A real OpenWrt system image is also wired up (`--profile real`, see `docker-compose.yml`).
 It downloads packages, so it needs internet access.
 
+## Scripts
+
+Everything above has a short script in `scripts/` (and a `make` name — run `make help`).
+
+| Script | What it does |
+|---|---|
+| `scripts/run.sh [options]` | Start the window app |
+| `scripts/demo.sh` | Window app + pretend router; the pretend router stops when you close the window |
+| `scripts/build.sh [app\|agent\|all]` | Build the window app and/or the small router agent |
+| `scripts/test.sh [--docker]` | All tests (window app and agent), optionally inside Docker |
+| `scripts/start-agent.sh [listen] [password]` / `stop-agent.sh` | Router agent in the background (default `127.0.0.1:4180`; a network address needs a password) |
+| `scripts/start-mock-router.sh [port]` / `stop-mock-router.sh` | Pretend OpenWrt router in the background (root / rustylab) |
+| `scripts/status.sh` | What is running (pid files and logs live in `.run/`) |
+| `scripts/screenshot.sh [file] [options]` | Save a picture of the window |
+| `scripts/docker.sh test\|shot\|agent\|mock\|real\|down` | Docker shortcuts |
+| `scripts/package-router.sh [target]` | Build the static router binary in Docker → `dist/rustylab-os` |
+| `scripts/deploy-router.sh root@host 'password'` | Copy the agent to an OpenWrt router and start it |
+| `scripts/clean.sh` | Stop everything and remove build output |
+
 ## License
 
 MIT, see `LICENSE`. Security notes: `SECURITY.md`. Contributor / AI-assistant notes: `CLAUDE.md`.
