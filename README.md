@@ -10,6 +10,7 @@ colours and sample data here are original.
 
 - **Overview** – gateway summary, live two-way internet speed chart (upload blue and up, download green and down), busiest clients, wireless health, coverage, top traffic.
 - **Topology & floor plan**, **Network clients** (filter, detail, pause, speed limit), **Bluetooth**.
+- **Traffic inspector** – what is happening on the network: packet list with a display filter, protocol layers and hex, `.pcap` open/save, connections per device, statistics. Live packets come from the router agent (needs `tcpdump` on the router). Design and limits: [docs/TRAFFIC.md](docs/TRAFFIC.md).
 - **Hardware & radio** – ports, temperature and load charts, radios per access point.
 - **Time machine**, **Proxy & routing** (mode, groups, live connections), **Security & policy** (zone matrix, rules, device limits).
 - **Speed test**, **Containers** (start / stop / restart), **Shared storage** (disks, shares, file browser), **Console** quick actions, **Settings** (light / dark theme, notifications, tokens).
@@ -33,6 +34,7 @@ docker build -f docker/router.Dockerfile -o dist .        # static agent for an 
 The agent refuses to listen on the network without a password. Every request is checked,
 commands only accept validated values, and POSTs must be JSON. The web console is lighter than
 the window app (overview, clients with pause, containers, quick actions).
+For live packet capture install `tcpdump` on the router (`opkg install tcpdump`); `--lan` picks the interface (default `br-lan`).
 Run `rustylab-os --serve` on a Mac or Linux computer to try it locally (`--listen`, `--password`, `--wan`).
 
 ## Run

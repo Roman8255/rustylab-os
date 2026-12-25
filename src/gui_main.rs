@@ -14,17 +14,17 @@ use theme::pal;
 use widgets::*;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Module { Overview, Topology, Clients, Hardware, Timeline, Proxy, Policy, Speed, Docker, Drive, Console, Settings }
+pub enum Module { Overview, Topology, Clients, Traffic, Hardware, Timeline, Proxy, Policy, Speed, Docker, Drive, Console, Settings }
 
 impl Module {
-    pub const ALL: [Module; 12] = [
-        Module::Overview, Module::Topology, Module::Clients, Module::Hardware, Module::Timeline, Module::Proxy,
+    pub const ALL: [Module; 13] = [
+        Module::Overview, Module::Topology, Module::Clients, Module::Traffic, Module::Hardware, Module::Timeline, Module::Proxy,
         Module::Policy, Module::Speed, Module::Docker, Module::Drive, Module::Console, Module::Settings,
     ];
     pub fn idx(self) -> usize { Module::ALL.iter().position(|m| *m == self).unwrap() }
     pub fn name(self) -> &'static str {
         match self {
-            Module::Overview => "Overview", Module::Topology => "Topology & floor plan", Module::Clients => "Network clients",
+            Module::Overview => "Overview", Module::Topology => "Topology & floor plan", Module::Clients => "Network clients", Module::Traffic => "Traffic inspector",
             Module::Hardware => "Hardware & radio", Module::Timeline => "Time machine", Module::Proxy => "Proxy & routing",
             Module::Policy => "Security & policy", Module::Speed => "Speed test", Module::Docker => "Containers",
             Module::Drive => "Shared storage", Module::Console => "Console", Module::Settings => "Gateway settings",
@@ -35,6 +35,7 @@ impl Module {
             Module::Overview => &["Overview"],
             Module::Topology => &["Topology", "Floor plan"],
             Module::Clients => &["Network clients", "Bluetooth"],
+            Module::Traffic => &["Packets", "Connections", "Statistics"],
             Module::Hardware => &["Ports & hardware", "Radio & channels"],
             Module::Timeline => &["Time machine"],
             Module::Proxy => &["Global flow", "Routing policy", "Live connections"],
@@ -48,7 +49,7 @@ impl Module {
     }
     pub fn icon(self) -> Icon {
         match self {
-            Module::Overview => Icon::Home, Module::Topology => Icon::Topology, Module::Clients => Icon::Laptop,
+            Module::Overview => Icon::Home, Module::Topology => Icon::Topology, Module::Clients => Icon::Laptop, Module::Traffic => Icon::Traffic,
             Module::Hardware => Icon::Cpu, Module::Timeline => Icon::Clock, Module::Proxy => Icon::Globe,
             Module::Policy => Icon::Shield, Module::Speed => Icon::Gauge, Module::Docker => Icon::Box,
             Module::Drive => Icon::Disk, Module::Console => Icon::Grid, Module::Settings => Icon::Gear,
@@ -61,7 +62,7 @@ pub enum SpeedPhase { Idle, Running(f64), Done }
 
 pub struct State {
     pub module: Module,
-    pub tab: [usize; 12],
+    pub tab: [usize; 13],
     pub dark: bool,
     pub theme_pref: usize,
     pub live: bool,
@@ -99,12 +100,13 @@ pub struct State {
     pub ow_ok: Option<bool>,
     pub cmds: Vec<openwrt::Cmd>,
     pub rail_open: bool,
+    pub traffic: pages::traffic::TrafficState,
 }
 
 impl Default for State {
     fn default() -> Self {
         State {
-            module: Module::Overview, tab: [0; 12], dark: false, theme_pref: 1, live: true,
+            module: Module::Overview, tab: [0; 13], dark: false, theme_pref: 1, live: true,
             search_open: false, search: String::new(), search_sel: 0, settings_focus: None, lang: 0, ov_wan: 0, ov_band: 0, cl_filter: 0, cl_query: String::new(),
             cl_sel: None, proxy_chart: 0, dk_sel: 0, dr_path: vec![], speed: SpeedPhase::Idle, speed_mode: 0,
             speed_result: (0.0, 0.0, 0.0), toast: None, confirm: None, tl_pos: 1.0,
@@ -116,7 +118,7 @@ impl Default for State {
             ow_user: std::env::var("RUSTYLAB_OPENWRT_USER").unwrap_or_else(|_| "root".into()),
             ow_pass: std::env::var("RUSTYLAB_OPENWRT_PASS").unwrap_or_default(),
             ow_dev: std::env::var("RUSTYLAB_OPENWRT_WAN").unwrap_or_else(|_| "eth0".into()),
-            ow_status: "Not connected. Showing sample data.".into(), ow_connect: None, ow_ok: None, cmds: Vec::new(), rail_open: false,
+            ow_status: "Not connected. Showing sample data.".into(), ow_connect: None, ow_ok: None, cmds: Vec::new(), rail_open: false, traffic: Default::default(),
         }
     }
 }
@@ -152,6 +154,19 @@ impl App {
         if let Some(i) = std::env::args().position(|a| a == "--open-search") {
             st.search_open = true;
             st.search = std::env::args().nth(i + 1).filter(|q| !q.starts_with("--")).unwrap_or_default();
+        }
+        // e.g. `--page traffic 1`: open a page and tab (used for screenshots)
+        if let Some(i) = std::env::args().position(|a| a == "--page") {
+            let want = std::env::args().nth(i + 1).unwrap_or_default().to_lowercase();
+            if let Some(m) = Module::ALL.into_iter().find(|m| format!("{m:?}").to_lowercase() == want) {
+                let tab = std::env::args().nth(i + 2).and_then(|t| t.parse::<usize>().ok()).unwrap_or(0);
+                st.go(m, tab.min(m.tabs().len() - 1));
+            }
+        }
+        if std::env::args().any(|a| a == "--dark") {
+            st.dark = true;
+            st.theme_pref = 2;
+            theme::apply(&cc.egui_ctx, true);
         }
         if std::env::var("RUSTYLAB_OPENWRT_URL").is_ok() { st.ow_connect = Some(true); }
         App { sim: Sim::new(), st, last: std::time::Instant::now(), frame: 0, shot, shot_requested: false, worker: None }
@@ -286,7 +301,7 @@ impl App {
         y += 46.0;
         for (i, m) in Module::ALL.iter().enumerate() {
             if *m == Module::Settings { continue; }
-            if i == 5 {
+            if i == 6 {
                 y += 4.0;
                 ui.painter().line_segment([pos2(r.left() + 16.0, y), pos2(r.right() - 16.0, y)], Stroke::new(1.0, p.hairline));
                 y += 8.0;
@@ -295,7 +310,7 @@ impl App {
             if row(ui, &mut self.st, m.name(), m.icon(), m.name(), on, y) {
                 self.st.module = *m;
             }
-            y += 40.0;
+            y += 38.0;
         }
         let on = self.st.module == Module::Settings;
         if row(ui, &mut self.st, "settings_btn", Icon::Gear, "Gateway settings", on, r.bottom() - 54.0) {
@@ -347,6 +362,8 @@ impl eframe::App for App {
         self.last = std::time::Instant::now();
         if self.st.live { self.sim.time += dt; }
         self.router_link(ctx);
+        // drains the agent link and feeds sample traffic even while another page is open
+        self.st.traffic.poll(&self.sim, self.st.live);
         // speed test progress
         if let SpeedPhase::Running(start) = self.st.speed {
             if ctx.input(|i| i.time) - start > 6.0 {
@@ -409,7 +426,7 @@ fn main() -> eframe::Result {
         if let Some(v) = flag(name) { std::env::set_var(var, v); }
     }
     let shot = args.iter().position(|a| a == "--screenshot").and_then(|i| args.get(i + 1)).map(std::path::PathBuf::from);
-    let mut vb = egui::ViewportBuilder::default().with_inner_size([1280.0, 820.0]).with_min_inner_size([980.0, 620.0]).with_title("RustyLab OS");
+    let mut vb = egui::ViewportBuilder::default().with_inner_size([1280.0, 820.0]).with_min_inner_size([980.0, 640.0]).with_title("RustyLab OS");
     // dock, taskbar and title bar
     // macOS icons keep a transparent margin around the tile, others fill the square
     #[cfg(target_os = "macos")]

@@ -10,6 +10,7 @@ pub mod settings;
 pub mod speed;
 pub mod timeline;
 pub mod topology;
+pub mod traffic;
 
 use crate::sim::Sim;
 use crate::{Module, State};
@@ -20,6 +21,7 @@ pub fn show(ui: &mut egui::Ui, sim: &mut Sim, st: &mut State) {
         Module::Overview => overview::show(ui, sim, st),
         Module::Topology => topology::show(ui, sim, st, tab),
         Module::Clients => clients::show(ui, sim, st, tab),
+        Module::Traffic => traffic::show(ui, sim, st, tab),
         Module::Hardware => hardware::show(ui, sim, st, tab),
         Module::Timeline => timeline::show(ui, sim, st),
         Module::Proxy => proxy::show(ui, sim, st, tab),

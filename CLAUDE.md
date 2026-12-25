@@ -13,11 +13,12 @@ All data in the window app is a made-up sample home (`src/sim.rs`) until a route
 |---|---|
 | `src/main.rs` | Entry point. Declares `openwrt` and `server` (always built) and pulls in `gui_main.rs` when feature `gui` is on. |
 | `src/gui_main.rs` | The window app: app state, shell (top bar, rail), `--screenshot` option, tests that draw every page. Included with `include!`, so `crate::` paths work. |
-| `src/pages/*.rs` | One file per page (overview, clients, hardware, topology, timeline, proxy, policy, speed, docker, drive, console, settings). |
+| `src/pages/*.rs` | One file per page (overview, clients, hardware, topology, traffic, timeline, proxy, policy, speed, docker, drive, console, settings). |
 | `src/widgets.rs`, `icons.rs`, `theme.rs` | Shared widgets, painted icons and device glyphs, light/dark palettes. |
 | `src/sim.rs` | Sample data. Curves are pure functions of time (`T0` keeps "seconds ago" positive). |
 | `src/openwrt.rs` | ubus client, background worker, commands, and the stand-in router (`--mock-openwrt`) used by tests and Docker. No window code. |
 | `src/server.rs` | Router agent: Linux file parsers, HTTP server, embedded web page. No window code. |
+| `src/traffic/*.rs` | Traffic inspector core: pcap, dissectors, flows, filter, capture, agent client, sample traffic. No window code; no unchecked indexing on packet bytes (router build aborts on panic). Design: `docs/TRAFFIC.md`. |
 | `src/search.rs` | Command palette (Cmd/Ctrl+K). |
 | `src/i18n.rs`, `lang/*.txt` | Translations, one file per language. |
 | `docker/`, `Dockerfile`, `docker-compose.yml`, `deploy/openwrt/` | Docker test setup, router build, OpenWrt init script and installer. |
