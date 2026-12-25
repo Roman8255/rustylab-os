@@ -1,0 +1,47 @@
+# RustyLab OS
+
+Native console for a home gateway and home server, written in Rust. One program, two ways to run it:
+
+- **Window app** (default feature `gui`): egui/eframe desktop console. Talks to an OpenWrt router over its ubus JSON-RPC web interface, or shows sample data.
+- **Router agent** (`--serve`, built with `--no-default-features`): small program that runs *on* the router, reads its own system files and serves a web console plus a JSON API on port 4180.
+
+All data in the window app is a made-up sample home (`src/sim.rs`) until a router is connected (Settings → OpenWrt router).
+
+## Layout
+
+| Path | What |
+|---|---|
+| `src/main.rs` | Entry point. Declares `openwrt` and `server` (always built) and pulls in `gui_main.rs` when feature `gui` is on. |
+| `src/gui_main.rs` | The window app: app state, shell (top bar, rail), `--screenshot` option, tests that draw every page. Included with `include!`, so `crate::` paths work. |
+| `src/pages/*.rs` | One file per page (overview, clients, hardware, topology, timeline, proxy, policy, speed, docker, drive, console, settings). |
+| `src/widgets.rs`, `icons.rs`, `theme.rs` | Shared widgets, painted icons and device glyphs, light/dark palettes. |
+| `src/sim.rs` | Sample data. Curves are pure functions of time (`T0` keeps "seconds ago" positive). |
+| `src/openwrt.rs` | ubus client, background worker, commands, and the stand-in router (`--mock-openwrt`) used by tests and Docker. No window code. |
+| `src/server.rs` | Router agent: Linux file parsers, HTTP server, embedded web page. No window code. |
+| `src/search.rs` | Command palette (Cmd/Ctrl+K). |
+| `src/i18n.rs`, `lang/*.txt` | Translations, one file per language. |
+| `docker/`, `Dockerfile`, `docker-compose.yml`, `deploy/openwrt/` | Docker test setup, router build, OpenWrt init script and installer. |
+
+## Commands
+
+```sh
+cargo run                                   # window app
+cargo test                                  # all tests (window + agent code)
+cargo test --no-default-features --target-dir target-agent    # agent-only build and tests
+cargo build --profile agent --no-default-features --target-dir target-agent   # small router binary
+cargo run -- --screenshot shots/now.png     # draw ~120 frames, save PNG, exit
+cargo run -- --mock-openwrt 8080            # pretend router (user root, password rustylab)
+```
+
+Use a separate `--target-dir` for the agent build: both builds write `rustylab-os`, and the default one must stay the window app.
+
+## Rules for changes
+
+- UI text is English in the code; the English text is the translation key. Wrap new labels through `rt()` / `i18n::tr()`; for text with values use `i18n::trf("... {} ...", &[..])`. Add every new text to **all** files in `lang/` — the `i18n` tests fail if a language is missing one or a placeholder count differs.
+- Upload is blue and goes up, download is green and goes down, on every speed chart. One 2 px bar per sample, newest on the right. Never show a missing measurement as a real zero.
+- Keep the look: tokens live in `theme.rs` (porcelain light, graphite dark). The bundled fonts have no arrow glyphs — use `rl()` for `↑`/`↓`.
+- Anything that changes the router goes through `openwrt::Cmd` (window app) or `server::Host` (agent). Values are validated (`valid_mac`, `valid_container`), programs start without a shell, nothing from DHCP names or the network is ever put into HTML as markup (the page uses `textContent`).
+- The agent must not listen on the network without a password. Keep it that way.
+- No window types (`egui`, `eframe`) in `openwrt.rs` or `server.rs`: the agent build has to work without them.
+- Sample data only: no real names, addresses or brands. Addresses come from documentation ranges.
+- Add a test for new behaviour. Pages must keep drawing without panics (`every_page_draws`).

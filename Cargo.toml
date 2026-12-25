@@ -1,0 +1,31 @@
+[package]
+name = "rustylab-os"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+default-run = "rustylab-os"
+description = "RustyLab OS - a native desktop console for your home network and server, written in Rust"
+
+[features]
+default = ["gui"]
+# The desktop window. Leave it out (`--no-default-features`) to build the small router agent.
+gui = ["dep:eframe", "dep:egui", "dep:image", "dep:winit"]
+
+[dependencies]
+serde_json = "1"
+ureq = { version = "2", default-features = false, features = ["json"] }
+eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"], optional = true }
+egui = { version = "0.31", optional = true }
+image = { version = "0.25", default-features = false, features = ["png"], optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+winit = { version = "0.30", default-features = false, optional = true }
+
+# Small and static: used for the router agent (`cargo build --profile agent --no-default-features`).
+[profile.agent]
+inherits = "release"
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

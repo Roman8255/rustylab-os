@@ -1,0 +1,52 @@
+# Everything below runs without any real router:
+#   docker compose --profile test run --rm test       run the automated tests
+#   docker compose up mock-openwrt                    a pretend OpenWrt router on :8080
+#   docker compose --profile shot run --rm app-shot   start the app against it, save out/shot.png
+# With a real OpenWrt system image (downloads packages, needs internet):
+#   docker compose --profile real up -d openwrt
+#   docker compose --profile real run --rm app-shot-real
+#   docker compose --profile agent up agent-demo      the router agent (web console) on http://localhost:4180 (password: demo)
+services:
+  agent-demo:
+    build: { context: ., target: runtime }
+    command: ["--serve", "--listen", "0.0.0.0:4180", "--password", "demo"]
+    ports: ["4180:4180"]
+    profiles: ["agent"]
+
+  mock-openwrt:
+    build: { context: ., target: runtime }
+    command: ["--mock-openwrt", "8080"]
+    ports: ["8080:8080"]
+
+  test:
+    build: { context: ., target: test }
+    profiles: ["test"]
+
+  app-shot:
+    build: { context: ., target: runtime }
+    depends_on: [mock-openwrt]
+    environment:
+      RUSTYLAB_OPENWRT_URL: http://mock-openwrt:8080
+      RUSTYLAB_OPENWRT_USER: root
+      RUSTYLAB_OPENWRT_PASS: rustylab
+    entrypoint: ["xvfb-run", "-a", "-s", "-screen 0 1280x820x24", "rustylab-os", "--screenshot", "/out/shot.png"]
+    volumes: ["./out:/out"]
+    profiles: ["shot"]
+
+  openwrt:
+    build: { context: ./docker, dockerfile: openwrt.Dockerfile }
+    privileged: true
+    ports: ["8081:80"]
+    profiles: ["real"]
+
+  app-shot-real:
+    build: { context: ., target: runtime }
+    depends_on: [openwrt]
+    environment:
+      RUSTYLAB_OPENWRT_URL: http://openwrt
+      RUSTYLAB_OPENWRT_USER: root
+      RUSTYLAB_OPENWRT_PASS: rustylab
+      RUSTYLAB_OPENWRT_WAN: eth0
+    entrypoint: ["xvfb-run", "-a", "-s", "-screen 0 1280x820x24", "rustylab-os", "--screenshot", "/out/shot-real.png"]
+    volumes: ["./out:/out"]
+    profiles: ["real"]

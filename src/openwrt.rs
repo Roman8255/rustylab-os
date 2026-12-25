@@ -1,0 +1,669 @@
+//! Talks to a real OpenWrt router through its standard `ubus` JSON-RPC interface
+//! (`uhttpd-mod-ubus` + `rpcd`, plain HTTP on the LAN): reads status and sends commands.
+//! Also contains a tiny stand-in router (`--mock-openwrt <port>`) so everything can be
+//! tested in Docker without hardware.
+use serde_json::{json, Value};
+use std::collections::VecDeque;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::{Duration, Instant};
+
+pub const NULL_SESSION: &str = "00000000000000000000000000000000";
+const PAUSE_PREFIX: &str = "rustylab_pause_";
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Lease {
+    pub hostname: String,
+    pub ip: String,
+    pub mac: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ContainerInfo {
+    pub name: String,
+    pub image: String,
+    pub running: bool,
+    pub port: String,
+    pub status: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Snapshot {
+    pub hostname: String,
+    pub model: String,
+    pub release: String,
+    pub uptime_s: u64,
+    pub load1: f32,
+    pub mem_total: u64,
+    pub mem_free: u64,
+    pub leases: Vec<Lease>,
+    pub rx_bytes: u64,
+    pub tx_bytes: u64,
+    pub wan_ip: Option<String>,
+    pub temp_c: Option<f32>,
+    /// MAC addresses currently blocked by a RustyLab pause rule in the router firewall.
+    pub paused: Vec<String>,
+    /// `None` when Docker was not asked about this time (or is not installed).
+    pub containers: Option<Vec<ContainerInfo>>,
+}
+
+/// Things the UI can ask the router to do.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Cmd {
+    Reboot,
+    ReconnectWan,
+    Exec { label: String, command: String, params: Vec<String> },
+    Pause { mac: String, pause: bool },
+    Docker { name: String, action: String },
+}
+
+pub enum Msg {
+    Snapshot(Result<Snapshot, String>),
+    Done(String, Result<String, String>),
+}
+
+/// What the UI keeps about a connected router.
+pub struct Real {
+    pub snap: Snapshot,
+    /// (upload, download) in Mbps, measured between the last two polls.
+    pub rate: (f32, f32),
+    /// One sample per second, newest last.
+    pub hist: VecDeque<(f32, f32)>,
+    last: Option<(u64, u64, Instant)>,
+    pub last_push: f64,
+}
+
+impl Real {
+    pub fn new(snap: Snapshot) -> Self {
+        let mut r = Real { snap: Snapshot::default(), rate: (0.0, 0.0), hist: VecDeque::new(), last: None, last_push: 0.0 };
+        r.update(snap, Instant::now());
+        r
+    }
+
+    pub fn update(&mut self, mut snap: Snapshot, at: Instant) {
+        if let Some((rx, tx, t0)) = self.last {
+            let dt = at.duration_since(t0).as_secs_f32();
+            if dt > 0.2 {
+                self.rate = rate_mbps(tx, snap.tx_bytes, dt, rx, snap.rx_bytes);
+            }
+        }
+        // keep the last container list when this poll did not ask for one
+        if snap.containers.is_none() {
+            snap.containers = self.snap.containers.take();
+        }
+        self.last = Some((snap.rx_bytes, snap.tx_bytes, at));
+        self.snap = snap;
+    }
+
+    pub fn push_sample(&mut self) {
+        self.hist.push_back(self.rate);
+        while self.hist.len() > 1200 {
+            self.hist.pop_front();
+        }
+    }
+
+    pub fn mem_used_frac(&self) -> f32 {
+        if self.snap.mem_total == 0 {
+            0.0
+        } else {
+            1.0 - self.snap.mem_free as f32 / self.snap.mem_total as f32
+        }
+    }
+}
+
+/// (upload, download) in Mbps from two byte-counter readings. A counter reset gives zero.
+pub fn rate_mbps(tx0: u64, tx1: u64, dt: f32, rx0: u64, rx1: u64) -> (f32, f32) {
+    let f = |a: u64, b: u64| if b >= a { (b - a) as f32 * 8.0 / dt / 1.0e6 } else { 0.0 };
+    (f(tx0, tx1), f(rx0, rx1))
+}
+
+pub fn parse_board(v: &Value) -> (String, String, String) {
+    let s = |p: &str| v.pointer(p).and_then(|x| x.as_str()).unwrap_or("").to_string();
+    (s("/hostname"), s("/model"), s("/release/description"))
+}
+
+pub fn parse_info(v: &Value) -> (u64, f32, u64, u64) {
+    let up = v.get("uptime").and_then(|x| x.as_u64()).unwrap_or(0);
+    // ubus reports the load scaled by 65536
+    let load = v.pointer("/load/0").and_then(|x| x.as_f64()).unwrap_or(0.0) as f32 / 65536.0;
+    let tot = v.pointer("/memory/total").and_then(|x| x.as_u64()).unwrap_or(0);
+    let free = v
+        .pointer("/memory/available")
+        .and_then(|x| x.as_u64())
+        .or_else(|| v.pointer("/memory/free").and_then(|x| x.as_u64()))
+        .unwrap_or(0);
+    (up, load, tot, free)
+}
+
+/// `/tmp/dhcp.leases`: `expiry mac ip hostname clientid` per line.
+pub fn parse_leases(text: &str) -> Vec<Lease> {
+    text.lines()
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split_whitespace().collect();
+            if f.len() < 4 {
+                return None;
+            }
+            let name = if f[3] == "*" { f[2].to_string() } else { f[3].to_string() };
+            Some(Lease { hostname: name, ip: f[2].to_string(), mac: f[1].to_uppercase() })
+        })
+        .collect()
+}
+
+pub fn parse_counters(v: &Value) -> (u64, u64) {
+    let g = |k: &str| v.pointer(&format!("/statistics/{k}")).and_then(|x| x.as_u64()).unwrap_or(0);
+    (g("rx_bytes"), g("tx_bytes"))
+}
+
+pub fn parse_wan_ip(v: &Value) -> Option<String> {
+    v.pointer("/ipv4-address/0/address").and_then(|x| x.as_str()).map(|s| s.to_string())
+}
+
+/// Kernel thermal files hold milli-degrees.
+pub fn parse_temp(text: &str) -> Option<f32> {
+    text.trim().parse::<f32>().ok().map(|m| if m > 1000.0 { m / 1000.0 } else { m })
+}
+
+/// Output of `docker ps -a --format '{{.Names}}|{{.Image}}|{{.State}}|{{.Ports}}|{{.Status}}'`.
+pub fn parse_docker_ps(text: &str) -> Vec<ContainerInfo> {
+    text.lines()
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split('|').collect();
+            if f.len() < 5 || f[0].is_empty() {
+                return None;
+            }
+            // first published port, e.g. "0.0.0.0:8123->8123/tcp" gives 8123
+            let port = f[3].split(',').next().unwrap_or("").split("->").next().unwrap_or("").rsplit(':').next().unwrap_or("").trim().to_string();
+            Some(ContainerInfo { name: f[0].into(), image: f[1].into(), running: f[2] == "running", port, status: f[4].into() })
+        })
+        .collect()
+}
+
+pub fn mac_key(mac: &str) -> String {
+    mac.chars().filter(|c| c.is_ascii_hexdigit()).collect::<String>().to_uppercase()
+}
+
+pub fn pause_section(mac: &str) -> String {
+    format!("{PAUSE_PREFIX}{}", mac_key(mac))
+}
+
+/// Section names such as `rustylab_pause_024CAB00000A` back to `02:4C:AB:00:00:0A`.
+pub fn paused_from_sections(v: &Value) -> Vec<String> {
+    let Some(map) = v.get("values").and_then(|x| x.as_object()) else { return vec![] };
+    map.keys()
+        .filter_map(|k| k.strip_prefix(PAUSE_PREFIX))
+        .filter(|h| h.len() == 12)
+        .map(|h| (0..6).map(|i| &h[i * 2..i * 2 + 2]).collect::<Vec<_>>().join(":"))
+        .collect()
+}
+
+pub struct Client {
+    base: String,
+    sid: String,
+    agent: ureq::Agent,
+    wan_dev: String,
+    user: String,
+    pass: String,
+}
+
+impl Client {
+    pub fn new(url: &str, user: &str, pass: &str, wan_dev: &str) -> Self {
+        let url = url.trim().trim_end_matches('/');
+        let url = if url.starts_with("http") { url.to_string() } else { format!("http://{url}") };
+        let base = if url.ends_with("/ubus") { url } else { format!("{url}/ubus") };
+        let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(8)).build();
+        Client { base, sid: NULL_SESSION.into(), agent, wan_dev: wan_dev.into(), user: user.into(), pass: pass.into() }
+    }
+
+    fn call(&self, obj: &str, method: &str, args: Value) -> Result<Value, String> {
+        let body = json!({"jsonrpc": "2.0", "id": 1, "method": "call", "params": [self.sid, obj, method, args]});
+        let resp: Value = self
+            .agent
+            .post(&self.base)
+            .send_json(body)
+            .map_err(|e| format!("cannot reach router: {e}"))?
+            .into_json()
+            .map_err(|e| e.to_string())?;
+        if let Some(e) = resp.get("error") {
+            return Err(format!("router refused: {}", e.get("message").and_then(|m| m.as_str()).unwrap_or("error")));
+        }
+        let r = resp.get("result").and_then(|r| r.as_array()).ok_or("bad reply")?;
+        match r.first().and_then(|c| c.as_i64()) {
+            Some(0) => Ok(r.get(1).cloned().unwrap_or(Value::Null)),
+            Some(6) => Err("access denied (wrong password or missing permission)".into()),
+            Some(4) => Err("not available on this router".into()),
+            Some(c) => Err(format!("ubus error code {c}")),
+            None => Err("bad reply".into()),
+        }
+    }
+
+    pub fn login(&mut self) -> Result<(), String> {
+        self.sid = NULL_SESSION.into();
+        let v = self.call("session", "login", json!({"username": self.user, "password": self.pass}))?;
+        self.sid = v.get("ubus_rpc_session").and_then(|s| s.as_str()).ok_or("login failed")?.to_string();
+        Ok(())
+    }
+
+    /// Run a program on the router. Fails when it exits with a non-zero code.
+    pub fn exec(&self, command: &str, params: &[&str]) -> Result<String, String> {
+        let v = self.call("file", "exec", json!({"command": command, "params": params}))?;
+        let code = v.get("code").and_then(|c| c.as_i64()).unwrap_or(0);
+        let out = v.get("stdout").and_then(|s| s.as_str()).unwrap_or("").to_string();
+        if code != 0 {
+            let err = v.get("stderr").and_then(|s| s.as_str()).unwrap_or("").trim().to_string();
+            return Err(if err.is_empty() { format!("{command} exited with code {code}") } else { err });
+        }
+        Ok(out)
+    }
+
+    pub fn docker_ps(&self) -> Result<Vec<ContainerInfo>, String> {
+        let out = self.exec("/usr/bin/docker", &["ps", "-a", "--format", "{{.Names}}|{{.Image}}|{{.State}}|{{.Ports}}|{{.Status}}"])?;
+        Ok(parse_docker_ps(&out))
+    }
+
+    pub fn snapshot(&self, with_docker: bool) -> Result<Snapshot, String> {
+        let (hostname, model, release) = parse_board(&self.call("system", "board", json!({}))?);
+        let (uptime_s, load1, mem_total, mem_free) = parse_info(&self.call("system", "info", json!({}))?);
+        let read = |path: &str| self.call("file", "read", json!({"path": path})).ok().and_then(|v| v.get("data").and_then(|d| d.as_str()).map(|s| s.to_string()));
+        let leases = read("/tmp/dhcp.leases").map(|t| parse_leases(&t)).unwrap_or_default();
+        let temp_c = read("/sys/class/thermal/thermal_zone0/temp").and_then(|t| parse_temp(&t));
+        let (rx_bytes, tx_bytes) = self
+            .call("network.device", "status", json!({"name": self.wan_dev}))
+            .map(|v| parse_counters(&v))
+            .unwrap_or((0, 0));
+        let wan_ip = self.call("network.interface.wan", "status", json!({})).ok().and_then(|v| parse_wan_ip(&v));
+        let paused = self.call("uci", "get", json!({"config": "firewall"})).map(|v| paused_from_sections(&v)).unwrap_or_default();
+        let containers = if with_docker { self.docker_ps().ok() } else { None };
+        Ok(Snapshot { hostname, model, release, uptime_s, load1, mem_total, mem_free, leases, rx_bytes, tx_bytes, wan_ip, temp_c, paused, containers })
+    }
+
+    fn reload_firewall(&self) -> Result<(), String> {
+        self.call("uci", "commit", json!({"config": "firewall"}))?;
+        self.exec("/etc/init.d/firewall", &["reload"]).map(|_| ())
+    }
+
+    /// Block or unblock one device's internet access with a named firewall rule.
+    pub fn set_paused(&self, mac: &str, pause: bool) -> Result<String, String> {
+        let section = pause_section(mac);
+        if pause {
+            let vals = json!({"name": section, "src": "lan", "dest": "wan", "src_mac": mac.to_uppercase(), "target": "REJECT"});
+            self.call("uci", "add", json!({"config": "firewall", "type": "rule", "name": section, "values": vals}))?;
+        } else {
+            self.call("uci", "delete", json!({"config": "firewall", "section": section}))?;
+        }
+        self.reload_firewall()?;
+        Ok(if pause { "internet blocked".into() } else { "internet restored".into() })
+    }
+
+    pub fn run(&self, cmd: &Cmd) -> Result<String, String> {
+        match cmd {
+            Cmd::Reboot => self.call("system", "reboot", json!({})).map(|_| "rebooting".into()),
+            Cmd::ReconnectWan => {
+                self.call("network.interface.wan", "down", json!({}))?;
+                std::thread::sleep(Duration::from_millis(800));
+                self.call("network.interface.wan", "up", json!({})).map(|_| "uplink redialled".into())
+            }
+            Cmd::Exec { command, params, .. } => {
+                let p: Vec<&str> = params.iter().map(|s| s.as_str()).collect();
+                self.exec(command, &p).map(|_| "done".into())
+            }
+            Cmd::Pause { mac, pause } => self.set_paused(mac, *pause),
+            Cmd::Docker { name, action } => self.exec("/usr/bin/docker", &[action.as_str(), name.as_str()]).map(|_| "done".into()),
+        }
+    }
+}
+
+pub fn cmd_label(cmd: &Cmd) -> String {
+    match cmd {
+        Cmd::Reboot => "Restart gateway".into(),
+        Cmd::ReconnectWan => "Reconnect WAN".into(),
+        Cmd::Exec { label, .. } => label.clone(),
+        Cmd::Pause { mac, pause } => format!("{} {}", if *pause { "Pause" } else { "Resume" }, mac),
+        Cmd::Docker { name, action } => format!("Container {name}: {action}"),
+    }
+}
+
+/// Background poller. Dropping the handle (or calling `stop`) ends the thread.
+pub struct Worker {
+    pub rx: mpsc::Receiver<Msg>,
+    cmd: mpsc::Sender<Cmd>,
+    stop: Arc<AtomicBool>,
+}
+
+impl Worker {
+    pub fn start(url: String, user: String, pass: String, wan_dev: String, repaint: impl Fn() + Send + 'static) -> Worker {
+        let (tx, rx) = mpsc::channel();
+        let (cmd_tx, cmd_rx) = mpsc::channel::<Cmd>();
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = stop.clone();
+        std::thread::spawn(move || {
+            let mut c = Client::new(&url, &user, &pass, &wan_dev);
+            let mut logged = false;
+            let mut n = 0u32;
+            let mut force_docker = true;
+            while !flag.load(Ordering::Relaxed) {
+                let with_docker = force_docker || n % 5 == 0;
+                force_docker = false;
+                n += 1;
+                let res = if logged {
+                    c.snapshot(with_docker)
+                } else {
+                    c.login().and_then(|_| {
+                        logged = true;
+                        c.snapshot(with_docker)
+                    })
+                };
+                if res.is_err() {
+                    logged = false;
+                }
+                if tx.send(Msg::Snapshot(res)).is_err() {
+                    break;
+                }
+                repaint();
+                // wait about a second, but react to commands straight away
+                let until = Instant::now() + Duration::from_secs(1);
+                while Instant::now() < until && !flag.load(Ordering::Relaxed) {
+                    if let Ok(cmd) = cmd_rx.recv_timeout(Duration::from_millis(100)) {
+                        let r = c.run(&cmd);
+                        let _ = tx.send(Msg::Done(cmd_label(&cmd), r));
+                        repaint();
+                        force_docker = true;
+                        break;
+                    }
+                }
+            }
+        });
+        Worker { rx, cmd: cmd_tx, stop }
+    }
+
+    pub fn send(&self, cmd: Cmd) {
+        let _ = self.cmd.send(cmd);
+    }
+
+    pub fn stop(&self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+// ------------------------------------------------------------ stand-in router
+
+pub const MOCK_USER: &str = "root";
+pub const MOCK_PASS: &str = "rustylab";
+
+/// Everything the pretend router remembers, so tests can see what was asked of it.
+#[derive(Default)]
+pub struct MockState {
+    pub rules: Vec<String>,
+    pub containers: Vec<(String, bool)>,
+    pub log: Vec<String>,
+}
+
+fn mock_reply(req: &Value, started: Instant, st: &Mutex<MockState>) -> Value {
+    let p = req.get("params").and_then(|p| p.as_array()).cloned().unwrap_or_default();
+    let sid = p.first().and_then(|x| x.as_str()).unwrap_or("");
+    let (obj, method) = (p.get(1).and_then(|x| x.as_str()).unwrap_or(""), p.get(2).and_then(|x| x.as_str()).unwrap_or(""));
+    let args = p.get(3).cloned().unwrap_or(Value::Null);
+    let secs = started.elapsed().as_secs_f64();
+    let mut s = st.lock().unwrap();
+    let result = match (obj, method) {
+        ("session", "login") => {
+            if args["username"] == MOCK_USER && args["password"] == MOCK_PASS {
+                json!([0, {"ubus_rpc_session": "a1b2c3d4e5f60718293a4b5c6d7e8f90", "timeout": 300}])
+            } else {
+                json!([6])
+            }
+        }
+        _ if sid == NULL_SESSION => json!([6]),
+        ("system", "board") => json!([0, {"hostname": "mock-gateway", "model": "Mock x86 Gateway", "release": {"distribution": "OpenWrt", "version": "23.05.5", "description": "OpenWrt 23.05.5 (mock)"}}]),
+        ("system", "info") => json!([0, {"uptime": 3_650_000 + secs as u64, "load": [(0.42 * 65536.0) as u64, 20000, 15000], "memory": {"total": 16_200_000_000u64, "free": 9_000_000_000u64, "available": 11_000_000_000u64}}]),
+        ("system", "reboot") => {
+            s.log.push("reboot".into());
+            json!([0, {}])
+        }
+        ("file", "read") => match args["path"].as_str().unwrap_or("") {
+            "/tmp/dhcp.leases" => json!([0, {"data": "1767000000 02:4c:ab:00:00:0a 192.168.1.10 studio-mac 01:02\n1767000000 02:4c:ab:00:00:15 192.168.1.21 phone-pro *\n1767000000 02:4c:ab:00:00:0c 192.168.1.12 nas-backup *\n"}]),
+            "/sys/class/thermal/thermal_zone0/temp" => json!([0, {"data": "46000\n"}]),
+            _ => json!([4]),
+        },
+        ("file", "exec") => {
+            let cmd = args["command"].as_str().unwrap_or("").to_string();
+            let params: Vec<String> = args["params"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
+            s.log.push(format!("exec {} {}", cmd, params.join(" ")));
+            if cmd.ends_with("docker") {
+                match params.first().map(|x| x.as_str()) {
+                    Some("ps") => {
+                        let text: String = s.containers.iter().map(|(n, up)| format!("{n}|example/{n}|{}|0.0.0.0:8080->8080/tcp|{}\n", if *up { "running" } else { "exited" }, if *up { "Up 3 hours" } else { "Exited (0) 1 hour ago" })).collect();
+                        json!([0, {"code": 0, "stdout": text}])
+                    }
+                    Some(a @ ("start" | "stop" | "restart")) => {
+                        let name = params.get(1).cloned().unwrap_or_default();
+                        match s.containers.iter_mut().find(|(n, _)| *n == name) {
+                            Some(c) => {
+                                c.1 = a != "stop";
+                                json!([0, {"code": 0, "stdout": name}])
+                            }
+                            None => json!([0, {"code": 1, "stderr": "No such container"}]),
+                        }
+                    }
+                    _ => json!([0, {"code": 1, "stderr": "unsupported"}]),
+                }
+            } else {
+                json!([0, {"code": 0, "stdout": ""}])
+            }
+        }
+        ("network.device", "status") => {
+            // roughly 40 Mbps down and 8 Mbps up with a gentle wobble
+            let wob = 1.0 + 0.3 * (secs * 0.7).sin();
+            let rx = 5_000_000_000u64 + (secs * 5_000_000.0 * wob) as u64;
+            let tx = 900_000_000u64 + (secs * 1_000_000.0 * wob) as u64;
+            json!([0, {"up": true, "statistics": {"rx_bytes": rx, "tx_bytes": tx}}])
+        }
+        ("network.interface.wan", "status") => json!([0, {"up": true, "ipv4-address": [{"address": "203.0.113.77", "mask": 24}]}]),
+        ("network.interface.wan", m @ ("up" | "down")) => {
+            s.log.push(format!("wan {m}"));
+            json!([0, {}])
+        }
+        ("uci", "get") => {
+            let mut values = serde_json::Map::new();
+            for r in &s.rules {
+                values.insert(r.clone(), json!({".type": "rule", "name": r, "target": "REJECT"}));
+            }
+            json!([0, {"values": values}])
+        }
+        ("uci", "add") => {
+            let name = args["name"].as_str().unwrap_or("").to_string();
+            s.log.push(format!("uci add {name}"));
+            if !s.rules.contains(&name) {
+                s.rules.push(name.clone());
+            }
+            json!([0, {"section": name}])
+        }
+        ("uci", "delete") => {
+            let name = args["section"].as_str().unwrap_or("").to_string();
+            s.log.push(format!("uci delete {name}"));
+            s.rules.retain(|r| *r != name);
+            json!([0, {}])
+        }
+        ("uci", "commit") => json!([0, {}]),
+        _ => json!([4]),
+    };
+    json!({"jsonrpc": "2.0", "id": req.get("id").cloned().unwrap_or(Value::Null), "result": result})
+}
+
+fn handle(mut s: TcpStream, started: Instant, st: Arc<Mutex<MockState>>) {
+    let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
+    let mut r = BufReader::new(s.try_clone().unwrap());
+    let mut line = String::new();
+    let mut len = 0usize;
+    if r.read_line(&mut line).is_err() {
+        return;
+    }
+    loop {
+        line.clear();
+        if r.read_line(&mut line).unwrap_or(0) == 0 {
+            return;
+        }
+        let l = line.trim().to_lowercase();
+        if l.is_empty() {
+            break;
+        }
+        if let Some(v) = l.strip_prefix("content-length:") {
+            len = v.trim().parse().unwrap_or(0);
+        }
+    }
+    let mut body = vec![0u8; len];
+    if r.read_exact(&mut body).is_err() {
+        return;
+    }
+    let out = match serde_json::from_slice::<Value>(&body) {
+        Ok(req) => mock_reply(&req, started, &st).to_string(),
+        Err(_) => json!({"error": {"message": "bad json"}}).to_string(),
+    };
+    let _ = write!(
+        s,
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        out.len(),
+        out
+    );
+}
+
+/// Serve a pretend router. Returns the bound address and its memory; keeps serving until the process ends.
+pub fn serve_mock_state(bind: &str) -> std::io::Result<(std::net::SocketAddr, Arc<Mutex<MockState>>)> {
+    let l = TcpListener::bind(bind)?;
+    let addr = l.local_addr()?;
+    let started = Instant::now();
+    let st = Arc::new(Mutex::new(MockState {
+        containers: ["home-assistant", "jellyfin", "adguard"].iter().map(|n| (n.to_string(), true)).collect(),
+        ..Default::default()
+    }));
+    let shared = st.clone();
+    std::thread::spawn(move || {
+        for c in l.incoming().flatten() {
+            let st = shared.clone();
+            std::thread::spawn(move || handle(c, started, st));
+        }
+    });
+    Ok((addr, st))
+}
+
+pub fn serve_mock(bind: &str) -> std::io::Result<std::net::SocketAddr> {
+    serve_mock_state(bind).map(|(a, _)| a)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn logged_in(addr: std::net::SocketAddr) -> Client {
+        let mut c = Client::new(&format!("http://{addr}"), MOCK_USER, MOCK_PASS, "eth0");
+        c.login().expect("login");
+        c
+    }
+
+    #[test]
+    fn parses_dhcp_leases() {
+        let l = parse_leases("1767000000 aa:bb:cc:00:00:01 192.168.1.5 laptop 01:aa\n1767000000 aa:bb:cc:00:00:02 192.168.1.6 * *\nbroken\n");
+        assert_eq!(l.len(), 2);
+        assert_eq!(l[0].hostname, "laptop");
+        assert_eq!(l[1].hostname, "192.168.1.6");
+        assert_eq!(l[0].mac, "AA:BB:CC:00:00:01");
+    }
+
+    #[test]
+    fn parses_system_info_and_counters() {
+        let (up, load, tot, free) = parse_info(&json!({"uptime": 90, "load": [65536, 0, 0], "memory": {"total": 100, "free": 10, "available": 40}}));
+        assert_eq!((up, tot, free), (90, 100, 40));
+        assert!((load - 1.0).abs() < 1e-6);
+        assert_eq!(parse_counters(&json!({"statistics": {"rx_bytes": 7, "tx_bytes": 3}})), (7, 3));
+        assert_eq!(
+            parse_board(&json!({"hostname": "r", "model": "m", "release": {"description": "OpenWrt"}})),
+            ("r".to_string(), "m".to_string(), "OpenWrt".to_string())
+        );
+    }
+
+    #[test]
+    fn parses_wan_temp_docker_and_pause_rules() {
+        assert_eq!(parse_wan_ip(&json!({"ipv4-address": [{"address": "1.2.3.4"}]})).as_deref(), Some("1.2.3.4"));
+        assert_eq!(parse_temp("46000\n"), Some(46.0));
+        assert_eq!(parse_temp("52"), Some(52.0));
+        assert_eq!(parse_temp("n/a"), None);
+        let c = parse_docker_ps("web|nginx|running|0.0.0.0:8123->8123/tcp, :::8123->8123/tcp|Up 2 hours\ndb|pg|exited||Exited (0) 1 hour ago\nbad line\n");
+        assert_eq!(c.len(), 2);
+        assert!(c[0].running && c[0].port == "8123");
+        assert!(!c[1].running && c[1].port.is_empty());
+        assert_eq!(pause_section("02:4c:ab:00:00:0a"), "rustylab_pause_024CAB00000A");
+        let v = json!({"values": {"rustylab_pause_024CAB00000A": {}, "cfg1": {}}});
+        assert_eq!(paused_from_sections(&v), vec!["02:4C:AB:00:00:0A".to_string()]);
+    }
+
+    #[test]
+    fn rate_math_and_counter_reset() {
+        // 1,000,000 bytes in one second is 8 Mbps
+        let (u, d) = rate_mbps(0, 1_000_000, 1.0, 0, 2_000_000);
+        assert!((u - 8.0).abs() < 1e-4 && (d - 16.0).abs() < 1e-4);
+        assert_eq!(rate_mbps(500, 100, 1.0, 500, 100), (0.0, 0.0));
+    }
+
+    #[test]
+    fn talks_to_the_stand_in_router() {
+        let addr = serve_mock("127.0.0.1:0").unwrap();
+        let url = format!("http://{addr}");
+        let c = logged_in(addr);
+        let s = c.snapshot(true).expect("snapshot");
+        assert_eq!(s.hostname, "mock-gateway");
+        assert_eq!(s.leases.len(), 3);
+        assert!(s.uptime_s > 3_000_000);
+        assert!(s.rx_bytes > 0);
+        assert_eq!(s.wan_ip.as_deref(), Some("203.0.113.77"));
+        assert_eq!(s.temp_c, Some(46.0));
+        assert_eq!(s.containers.as_ref().map(|c| c.len()), Some(3));
+        let mut bad = Client::new(&url, "root", "wrong", "eth0");
+        assert!(bad.login().unwrap_err().contains("denied"));
+        // without logging in, data calls are refused
+        assert!(Client::new(&url, "x", "y", "eth0").snapshot(false).is_err());
+    }
+
+    #[test]
+    fn pausing_a_device_adds_and_removes_a_firewall_rule() {
+        let (addr, st) = serve_mock_state("127.0.0.1:0").unwrap();
+        let c = logged_in(addr);
+        c.run(&Cmd::Pause { mac: "02:4C:AB:00:00:0A".into(), pause: true }).unwrap();
+        assert_eq!(st.lock().unwrap().rules, vec!["rustylab_pause_024CAB00000A".to_string()]);
+        assert_eq!(c.snapshot(false).unwrap().paused, vec!["02:4C:AB:00:00:0A".to_string()]);
+        assert!(st.lock().unwrap().log.iter().any(|l| l.contains("firewall reload")));
+        c.run(&Cmd::Pause { mac: "02:4C:AB:00:00:0A".into(), pause: false }).unwrap();
+        assert!(st.lock().unwrap().rules.is_empty());
+    }
+
+    #[test]
+    fn containers_gateway_and_system_commands_reach_the_router() {
+        let (addr, st) = serve_mock_state("127.0.0.1:0").unwrap();
+        let c = logged_in(addr);
+        c.run(&Cmd::Docker { name: "jellyfin".into(), action: "stop".into() }).unwrap();
+        let list = c.docker_ps().unwrap();
+        assert!(!list.iter().find(|x| x.name == "jellyfin").unwrap().running);
+        c.run(&Cmd::Docker { name: "jellyfin".into(), action: "start".into() }).unwrap();
+        assert!(c.docker_ps().unwrap().iter().all(|x| x.running));
+        assert!(c.run(&Cmd::Docker { name: "nope".into(), action: "stop".into() }).is_err());
+        c.run(&Cmd::ReconnectWan).unwrap();
+        c.run(&Cmd::Exec { label: "dns".into(), command: "/etc/init.d/dnsmasq".into(), params: vec!["restart".into()] }).unwrap();
+        c.run(&Cmd::Reboot).unwrap();
+        let log = st.lock().unwrap().log.join("\n");
+        for want in ["wan down", "wan up", "exec /etc/init.d/dnsmasq restart", "reboot"] {
+            assert!(log.contains(want), "missing {want} in {log}");
+        }
+    }
+
+    #[test]
+    fn unreachable_router_is_a_clean_error() {
+        let mut c = Client::new("http://127.0.0.1:9", "root", "x", "eth0");
+        assert!(c.login().unwrap_err().contains("cannot reach"));
+    }
+}
