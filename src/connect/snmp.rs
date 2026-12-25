@@ -7,7 +7,8 @@
 //!
 //! What to expect from the values:
 //! * WAN is the interface of the default route, else the only one named like a WAN
-//!   (`wan`, `ppp`, `pppoe`, `wwan`). If neither is clear, the WAN fields stay `None`.
+//!   (`wan`, `ppp`, `pppoe`, `wwan`). If neither is clear, the WAN fields stay `None`, and
+//!   the client list may then hold WAN neighbours such as the provider's gateway.
 //! * WAN counters are 64-bit where the router has them. Plain 32-bit counters wrap at 4 GiB
 //!   (about half a minute at 1 Gbit/s).
 //! * Uptime is the router's where it offers `hrSystemUptime`, else how long its SNMP service
@@ -335,6 +336,14 @@ impl Session {
     /// One value per asked object, in order. Objects the router does not have are `Missing`.
     fn get(&mut self, oids: &[&[u32]]) -> Result<Vec<Value>, String> {
         let mut reply = self.request(PDU_GET, oids)?;
+        // Some agents fail the whole request over one object they lack: ask one at a time.
+        if reply.error != 0 && oids.len() > 1 {
+            let mut values = Vec::new();
+            for o in oids {
+                values.extend(self.get(&[o])?);
+            }
+            return Ok(values);
+        }
         if reply.error != 0 {
             reply.binds.clear();
         }
@@ -541,6 +550,8 @@ mod tests {
         Noise,
         /// GETNEXT answers with the object it was asked about.
         Stuck,
+        /// A GET for any missing object fails as a whole.
+        Strict,
     }
 
     struct Agent {
@@ -558,9 +569,9 @@ mod tests {
         }
     }
 
-    fn reply(community: &[u8], id: i64, binds: Vec<(Vec<u32>, Vec<u8>)>) -> Vec<u8> {
+    fn reply(community: &[u8], id: i64, error: i64, binds: Vec<(Vec<u32>, Vec<u8>)>) -> Vec<u8> {
         let list: Vec<u8> = binds.iter().flat_map(|(o, v)| tlv(TAG_SEQ, &[oid(o), v.clone()].concat())).collect();
-        let pdu = [int(id), int(0), int(0), tlv(TAG_SEQ, &list)].concat();
+        let pdu = [int(id), int(error), int(0), tlv(TAG_SEQ, &list)].concat();
         tlv(TAG_SEQ, &[int(V2C), tlv(TAG_OCTETS, community), tlv(PDU_RESPONSE, &pdu)].concat())
     }
 
@@ -603,6 +614,7 @@ mod tests {
                     continue;
                 }
                 let mib = m.lock().unwrap();
+                let refused = trouble == Trouble::Strict && kind == PDU_GET && oids.iter().any(|o| !mib.contains_key(o));
                 let binds = oids
                     .into_iter()
                     .map(|o| match kind {
@@ -619,9 +631,10 @@ mod tests {
                     .collect::<Vec<_>>();
                 if trouble == Trouble::Noise {
                     let _ = socket.send_to(b"\x30\x84\xff\xff\xff\xff", from);
-                    let _ = socket.send_to(&reply(&asked, id + 1, Vec::new()), from);
+                    let _ = socket.send_to(&reply(&asked, id + 1, 0, Vec::new()), from);
                 }
-                let _ = socket.send_to(&reply(&asked, id, binds), from);
+                // 2 is noSuchName.
+                let _ = socket.send_to(&reply(&asked, id, if refused { 2 } else { 0 }, binds), from);
             }
         });
         Agent { mib, seen, port, stop, thread: Some(thread) }
@@ -742,6 +755,15 @@ mod tests {
         let mut mib = router();
         mib.insert(HOST_UPTIME.to_vec(), uint(TAG_TICKS, 0));
         assert_eq!(client_of(&agent(mib, "public", Trouble::None), "").poll().unwrap().uptime_s, Some(5));
+    }
+
+    #[test]
+    fn one_refused_object_does_not_hide_the_others() {
+        let mut mib = router();
+        mib.remove(HOST_UPTIME);
+        let status = client_of(&agent(mib, "public", Trouble::Strict), "").poll().unwrap();
+        assert_eq!((status.model.as_deref(), status.uptime_s), (Some("Example Router firmware 1.0"), Some(5)));
+        assert_eq!(status.wan_rx_bytes, Some(u64::MAX - 1));
     }
 
     #[test]
