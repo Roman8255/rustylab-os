@@ -215,6 +215,9 @@ read-only => iba na čítanie
 read / write => čítanie a zápis
 Uploads never overwrite existing files => Nahrávanie nikdy neprepíše existujúce súbory
 # traffic: capture
+Live capture must be classic pcap, not pcapng => Živé zachytávanie musí byť klasický pcap, nie pcapng
+The pcapng file is damaged => Súbor pcapng je poškodený
+Only Ethernet captures can be opened => Otvoriť sa dajú iba záznamy z Ethernetu
 # --- Konzola ---
 Quick actions and shortcuts. Disruptive actions ask for confirmation first. => Rýchle akcie a skratky. Akcie s dopadom na sieť si najprv vyžiadajú potvrdenie.
 Restart gateway => Reštartovať bránu
@@ -363,7 +366,6 @@ Saved {} packets to {} => Uložené pakety: {} do {}
 That file already exists. Choose another name. => Tento súbor už existuje. Zvoľte iný názov.
 Could not save: {} => Nepodarilo sa uložiť: {}
 Not a pcap file: it is too short => Toto nie je súbor pcap: je príliš krátky
-This is a pcapng file. Save it as pcap and open it again => Toto je súbor pcapng. Uložte ho ako pcap a otvorte znova
 Not a pcap file => Toto nie je súbor pcap
 Nothing captured yet. Connect to the router agent and start capturing. => Zatiaľ nič zachytené. Pripojte sa k agentovi na routeri a spustite zachytávanie.
 No connections. Open a .pcap file on the Packets tab. => Žiadne spojenia. Otvorte súbor .pcap na karte Pakety.

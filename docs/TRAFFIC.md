@@ -6,7 +6,7 @@
 
 | Tab | Content |
 |---|---|
-| Packets | Live packet list, display filter, detail tree per protocol layer, hex view. Open and save `.pcap`. |
+| Packets | Live packet list, display filter, detail tree per protocol layer, hex view. Open `.pcap` and `.pcapng`, save `.pcap`. |
 | Connections | Which device talks to which host right now, grouped by device. |
 | Statistics | Protocol shares, top devices, most visited names. |
 
@@ -15,7 +15,7 @@
 | Source | Packets | Connections | Needs |
 |---|---|---|---|
 | Sample | invented, same dissectors | from those packets | nothing |
-| pcap file | yes | from those packets | a `.pcap` file (also from Wireshark/tcpdump) |
+| pcap file | yes | from those packets | a `.pcap` or `.pcapng` file (from Wireshark/tcpdump); Ethernet only |
 | Router agent | live | from those packets | `tcpdump` on the router, agent password |
 | Router over ubus | no | kernel table `/proc/net/nf_conntrack` | OpenWrt login |
 

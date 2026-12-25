@@ -214,6 +214,9 @@ read-only => schreibgeschützt
 read / write => lesen / schreiben
 Uploads never overwrite existing files => Uploads überschreiben nie vorhandene Dateien
 # traffic: capture
+Live capture must be classic pcap, not pcapng => Live-Mitschnitte müssen klassisches pcap sein, nicht pcapng
+The pcapng file is damaged => Die pcapng-Datei ist beschädigt
+Only Ethernet captures can be opened => Nur Ethernet-Mitschnitte können geöffnet werden
 # --- Konsole ---
 Quick actions and shortcuts. Disruptive actions ask for confirmation first. => Schnellaktionen und Kurzbefehle. Aktionen mit Auswirkung aufs Netz fragen zuerst nach Bestätigung.
 Restart gateway => Gateway neu starten
@@ -362,7 +365,6 @@ Saved {} packets to {} => {} Pakete gespeichert in {}
 That file already exists. Choose another name. => Diese Datei gibt es schon. Wählen Sie einen anderen Namen.
 Could not save: {} => Speichern fehlgeschlagen: {}
 Not a pcap file: it is too short => Keine pcap-Datei: sie ist zu kurz
-This is a pcapng file. Save it as pcap and open it again => Das ist eine pcapng-Datei. Speichern Sie sie als pcap und öffnen Sie sie erneut
 Not a pcap file => Keine pcap-Datei
 Nothing captured yet. Connect to the router agent and start capturing. => Noch nichts mitgeschnitten. Verbinden Sie sich mit dem Router-Agenten und starten Sie den Mitschnitt.
 No connections. Open a .pcap file on the Packets tab. => Keine Verbindungen. Öffnen Sie eine .pcap-Datei im Tab Pakete.
