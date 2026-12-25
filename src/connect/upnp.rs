@@ -15,7 +15,7 @@
 //!
 //! Everything the router sends is untrusted: replies are capped in size and time, redirects are not
 //! followed, and connections only ever go to the address `config.host` stands for.
-use std::io::Read;
+use std::io::{ErrorKind, Read};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, ToSocketAddrs, UdpSocket};
 use std::time::{Duration, Instant};
 
@@ -176,6 +176,10 @@ impl Upnp {
         // Whatever URL is requested, the connection goes to the router's own addresses.
         let agent = ureq::AgentBuilder::new()
             .timeout(timeout)
+            // Separate in ureq, and 30 s unless set.
+            .timeout_connect(timeout)
+            // A fresh connection each time: small routers drop idle ones without saying so.
+            .max_idle_connections(0)
             .redirects(0)
             .resolver(move |netloc: &str| {
                 let port = netloc.rsplit(':').next().and_then(|p| p.parse().ok()).unwrap_or(80);
@@ -229,25 +233,34 @@ impl Upnp {
         let found = self.ensure_found()?;
         let mut status = Status { model: found.model.clone(), ..Status::default() };
         let mut answered = false;
-        // The first failed connection ends the poll, so a silent router costs one timeout, not six.
-        let mut ask = |url: &Url, service: &str, action: &str| -> Result<Option<String>, String> {
-            Ok(match self.soap(url, service, action)? {
-                Reply::Body(body) if first(&body, &format!("{action}Response")).is_some() => {
+        let mut lost: Option<String> = None;
+        // The first failed connection ends the asking, so a silent router costs one timeout, not
+        // six. What it had already answered is kept.
+        let mut ask = |url: &Url, service: &str, action: &str| -> Option<String> {
+            if lost.is_some() {
+                return None;
+            }
+            match self.soap(url, service, action) {
+                Ok(Reply::Body(body)) if first(&body, &format!("{action}Response")).is_some() => {
                     answered = true;
                     Some(body)
                 }
-                _ => None,
-            })
+                Ok(_) => None,
+                Err(e) => {
+                    lost = Some(e);
+                    None
+                }
+            }
         };
 
         if let Some(url) = &found.common {
-            status.wan_rx_bytes = ask(url, COMMON, "GetTotalBytesReceived")?.and_then(|b| number(&b, "NewTotalBytesReceived"));
-            status.wan_tx_bytes = ask(url, COMMON, "GetTotalBytesSent")?.and_then(|b| number(&b, "NewTotalBytesSent"));
+            status.wan_rx_bytes = ask(url, COMMON, "GetTotalBytesReceived").and_then(|b| number(&b, "NewTotalBytesReceived"));
+            status.wan_tx_bytes = ask(url, COMMON, "GetTotalBytesSent").and_then(|b| number(&b, "NewTotalBytesSent"));
         }
         // Routers often list both an IP and a PPP service with only one in use: take the first
         // that has an address, and the uptime from that same one.
         for (kind, url) in &found.wan {
-            let ip = ask(url, WAN[*kind], "GetExternalIPAddress")?
+            let ip = ask(url, WAN[*kind], "GetExternalIPAddress")
                 .and_then(|b| field(&b, "NewExternalIPAddress"))
                 .and_then(|s| s.parse::<IpAddr>().ok())
                 .filter(|ip| !ip.is_unspecified());
@@ -255,11 +268,15 @@ impl Upnp {
                 continue;
             }
             status.wan_ip = ip.map(|ip| ip.to_string());
-            status.uptime_s = ask(url, WAN[*kind], "GetStatusInfo")?.and_then(|b| number(&b, "NewUptime"));
+            status.uptime_s = ask(url, WAN[*kind], "GetStatusInfo").and_then(|b| number(&b, "NewUptime"));
             break;
         }
         if !answered {
-            return Err("the router answered none of the UPnP requests".into());
+            return Err(lost.unwrap_or_else(|| "the router answered none of the UPnP requests".into()));
+        }
+        if lost.is_some() {
+            // Look the router up again next time.
+            self.found = None;
         }
         Ok(status)
     }
@@ -324,7 +341,12 @@ fn discover(router: &Router, targets: &[SocketAddr], wait: Duration) -> Result<U
             break;
         }
         socket.set_read_timeout(Some(left)).map_err(fail)?;
-        let Ok((len, from)) = socket.recv_from(&mut buf) else { break };
+        let (len, from) = match socket.recv_from(&mut buf) {
+            Ok(received) => received,
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => break,
+            // Windows reports a closed port or an oversized datagram here; others may still answer.
+            Err(_) => continue,
+        };
         if !router.ips.contains(&from.ip()) {
             continue;
         }
@@ -467,6 +489,9 @@ mod tests {
                 let _ = reader.read_exact(&mut body);
                 log.lock().unwrap().push(format!("{path} {action}"));
                 let (status, headers, body) = handler(&path, &action);
+                if status.is_empty() {
+                    continue; // hang up without a reply
+                }
                 let _ = write!(stream, "HTTP/1.1 {status}\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
             }
         });
@@ -564,6 +589,23 @@ mod tests {
         assert_eq!(status.wan_ip.as_deref(), Some("203.0.113.7"));
         assert_eq!(status.wan_rx_bytes, None);
         assert!(router.seen.lock().unwrap().contains(&"/ppp GetStatusInfo".to_string()));
+    }
+
+    #[test]
+    fn a_dropped_connection_keeps_what_was_already_read() {
+        let router = fake(Box::new(|path, action| match (path, action) {
+            ("/d.xml", _) => ok(description(&usual_services())),
+            (_, "GetStatusInfo") => ("", String::new(), String::new()),
+            _ => soap_answer(action),
+        }));
+        let mut upnp = open(&format!("{}/d.xml", router.base));
+        let status = upnp.poll().unwrap();
+        assert_eq!(status.wan_rx_bytes, Some(4_000_000_000));
+        assert_eq!(status.wan_ip.as_deref(), Some("203.0.113.7"));
+        assert_eq!(status.uptime_s, None);
+        // The next poll reads the description again.
+        upnp.poll().unwrap();
+        assert_eq!(router.seen.lock().unwrap().iter().filter(|s| s.starts_with("/d.xml")).count(), 2);
     }
 
     #[test]
