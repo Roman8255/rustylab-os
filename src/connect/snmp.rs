@@ -501,6 +501,10 @@ impl Connector for Snmp {
 
 fn resolve(host: &str) -> Result<SocketAddr, String> {
     let host = host.trim();
+    // Windows resolves an empty name to this computer
+    if host.is_empty() {
+        return Err("the router address is missing".into());
+    }
     if let Ok(address) = host.parse::<SocketAddr>() {
         return Ok(address);
     }
