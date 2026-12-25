@@ -99,7 +99,7 @@ impl Real {
         }
         // asked for on the same polls, so the last table stands in between
         // A read that failed must not leave the old table on screen as if it were current.
-        if !snap.conntrack_asked {
+        if snap.conntrack.is_none() && !snap.conntrack_asked {
             snap.conntrack = self.snap.conntrack.take();
         }
         self.last = Some((snap.rx_bytes, snap.tx_bytes, at));
