@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <!-- The mark on Apple's icon grid: an 824 tile in a 1024 canvas. icon-macos.png is this file at 512x512. -->
+  <filter id="s" x="-10%" y="-10%" width="120%" height="125%"><feDropShadow dx="0" dy="12" stdDeviation="14" flood-opacity="0.3"/></filter>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="#ff7a1a" filter="url(#s)"/>
+  <g transform="translate(100 100) scale(12.875)">
+  <path d="M19.8 39H44.2L49 47L45 53H19L15 47Z" fill="#fff"/>
+  <path d="M27 14V27L15 47L19 53H45L49 47L37 27V14M23 14H41" fill="none" stroke="#fff" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="29" cy="33" r="2.4" fill="#fff"/>
+  <circle cx="34" cy="23" r="1.8" fill="#fff"/>
+  </g>
+</svg>
