@@ -421,7 +421,12 @@ fn main() -> eframe::Result {
     let shot = args.iter().position(|a| a == "--screenshot").and_then(|i| args.get(i + 1)).map(std::path::PathBuf::from);
     let mut vb = egui::ViewportBuilder::default().with_inner_size([1280.0, 820.0]).with_min_inner_size([980.0, 620.0]).with_title("RustyLab OS");
     // dock, taskbar and title bar
-    if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("icon.png")) {
+    // macOS icons keep a transparent margin around the tile, others fill the square
+    #[cfg(target_os = "macos")]
+    let png: &[u8] = include_bytes!("icon-macos.png");
+    #[cfg(not(target_os = "macos"))]
+    let png: &[u8] = include_bytes!("icon.png");
+    if let Ok(icon) = eframe::icon_data::from_png_bytes(png) {
         vb = vb.with_icon(icon);
     }
     let mut opts = eframe::NativeOptions::default();
