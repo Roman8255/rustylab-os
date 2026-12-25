@@ -4,3 +4,4 @@
 /target-agent
 /.run
 /dist
+.DS_Store

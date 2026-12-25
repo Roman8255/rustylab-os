@@ -14,6 +14,7 @@ help:
 	@echo "make status          what is running"
 	@echo "make screenshot      save shots/now.png"
 	@echo "make package-router  static agent for a router -> dist/rustylab-os (Docker)"
+	@echo "make virus-scan      antivirus check of the source (ClamAV)"
 	@echo "make clean           stop everything and remove build output"
 
 run:            ; @scripts/run.sh
@@ -33,4 +34,5 @@ docker-test:    ; @scripts/docker.sh test
 docker-shot:    ; @scripts/docker.sh shot
 docker-agent:   ; @scripts/docker.sh agent
 package-router: ; @scripts/package-router.sh
+virus-scan:     ; @scripts/virus-scan.sh
 clean:          ; @scripts/clean.sh

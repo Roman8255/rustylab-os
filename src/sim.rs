@@ -143,7 +143,7 @@ impl Sim {
             Event { at: 8 * 60 + 47, text: "Proxy rules updated (3 sets)", tone: 1 },
             Event { at: 6 * 60 + 2, text: "Smart Watch went offline", tone: 2 },
             Event { at: 3 * 60 + 15, text: "Nightly snapshot completed (4.2 GB)", tone: 1 },
-            Event { at: 0 * 60 + 30, text: "WAN reconnected after a 4 s drop", tone: 3 },
+            Event { at: 30, text: "WAN reconnected after a 4 s drop", tone: 3 },
         ];
         Sim { time: T0, devices, aps, containers, groups, conns, events, proxy_mode: 1, start_clock: 12 * 3600 + 58 * 60, real: None }
     }

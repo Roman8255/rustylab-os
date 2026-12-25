@@ -1,0 +1,3 @@
+# Keep LF on every system: lang/*.txt is compiled into the program and the scripts run under sh.
+* text=auto eol=lf
+*.png binary

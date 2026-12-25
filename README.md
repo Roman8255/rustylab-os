@@ -80,7 +80,29 @@ Everything above has a short script in `scripts/` (and a `make` name — run `ma
 | `scripts/docker.sh test\|shot\|agent\|mock\|real\|down` | Docker shortcuts |
 | `scripts/package-router.sh [target]` | Build the static router binary in Docker → `dist/rustylab-os` |
 | `scripts/deploy-router.sh root@host 'password'` | Copy the agent to an OpenWrt router and start it |
+| `scripts/virus-scan.sh [path…]` | Antivirus check with ClamAV (the source tree by default) |
 | `scripts/clean.sh` | Stop everything and remove build output |
+
+## Checks and releases
+
+Every pull request and every change on `main` runs in GitHub Actions: tests of the window app on Linux,
+macOS and Windows, tests and build of the router agent, clippy, shellcheck and actionlint, `cargo deny`
+(vulnerable or wrongly licensed dependencies), a secret scan (gitleaks) and an antivirus scan (ClamAV).
+
+A tag `vX.Y.Z` (the same version as in `Cargo.toml`) builds the release: the window app for Linux, macOS and
+Windows and the static router agent for x86-64 and ARM64, scanned with ClamAV, with `SHA256SUMS` and a
+build provenance attestation. With the repository secret `VT_API_KEY` the files also go to VirusTotal and
+the report links are added to the release notes. *Actions → Release → Run workflow* builds and scans
+everything without publishing.
+
+```sh
+sha256sum -c SHA256SUMS --ignore-missing
+gh attestation verify <file> --repo Roman8255/rustylab-os
+```
+
+## Contributing
+
+Pull requests are welcome, see `CONTRIBUTING.md`. Only the maintainer merges into `main`.
 
 ## License
 
