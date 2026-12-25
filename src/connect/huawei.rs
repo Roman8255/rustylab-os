@@ -1,8 +1,10 @@
 //! Huawei connector for the HiLink XML API (`http://<router>/api/...`), read-only.
 //!
-//! Meant for Huawei LTE/5G routers and HiLink-mode USB sticks whose web page lives on
-//! `192.168.8.1` (B3xx, B5xx, B6xx and older 5G CPE families, E5xxx pocket routers,
-//! E3xxx sticks). None of them has been tried on real hardware yet.
+//! Expected to work with Huawei LTE/5G routers and HiLink-mode USB sticks whose web page
+//! lives on `192.168.8.1` (B3xx, B5xx, B6xx and older 5G CPE families, E5xxx pocket
+//! routers, E3xxx sticks). Nothing has been tried on real hardware: the protocol comes
+//! from public descriptions and recollection of them, and the fake router in the tests
+//! shares those assumptions.
 //!
 //! Not covered: fibre and DSL units (EchoLife / HG ONTs), AX / WS / Mesh home routers,
 //! firmware that only speaks HTTPS, and firmware that logs in with the SCRAM challenge
@@ -38,7 +40,7 @@ impl Fail {
     fn text(&self) -> String {
         match self {
             Fail::Api(NO_RIGHTS) => "the router wants a login (set a user and password)".into(),
-            Fail::Api(UNSUPPORTED) => "the router does not support this request".into(),
+            Fail::Api(UNSUPPORTED) => "the router does not support this request (not a HiLink device?)".into(),
             Fail::Api(c) => format!("the router answered error {c}"),
             Fail::Other(s) => s.clone(),
         }
@@ -50,6 +52,8 @@ struct Huawei {
     base: String,
     user: String,
     password: String,
+    /// A session was started; some firmware hands out no cookie at all.
+    session: bool,
     cookie: String,
     token: String,
     logged_in: bool,
@@ -76,6 +80,7 @@ impl Huawei {
             base: format!("http://{host}"),
             user,
             password: config.password.clone(),
+            session: false,
             cookie: String::new(),
             token: String::new(),
             logged_in: false,
@@ -100,14 +105,12 @@ impl Huawei {
         let response = match result {
             Ok(r) if r.status() == 200 => r,
             Ok(r) => return Err(Fail::Other(format!("the router answered HTTP {} (HTTPS only, or not a HiLink device?)", r.status()))),
+            // Firmware without a page may say so with 404 instead of an error document.
+            Err(ureq::Error::Status(404, _)) => return Err(Fail::Api(UNSUPPORTED)),
             Err(ureq::Error::Status(code, _)) => return Err(Fail::Other(format!("the router answered HTTP {code} (not a HiLink device?)"))),
             Err(e) => return Err(Fail::Other(format!("cannot reach the router: {e}"))),
         };
-        for c in response.all("Set-Cookie") {
-            if let Some(c) = c.split(';').next().filter(|c| c.starts_with("SessionID=")) {
-                self.cookie = c.to_string();
-            }
-        }
+        self.keep_cookie(&response);
         // After a login the router hands out new tokens, sometimes several joined by '#'.
         let token = response
             .header("__RequestVerificationTokenone")
@@ -129,17 +132,47 @@ impl Huawei {
         Ok(text)
     }
 
+    fn keep_cookie(&mut self, response: &ureq::Response) {
+        for c in response.all("Set-Cookie") {
+            if let Some(c) = c.split(';').next().filter(|c| c.starts_with("SessionID=")) {
+                self.cookie = c.to_string();
+            }
+        }
+    }
+
     fn start_session(&mut self) -> Result<(), Fail> {
+        self.session = false;
         self.cookie.clear();
         self.token.clear();
         self.logged_in = false;
-        let xml = self.send("/api/webserver/SesTokInfo", None)?;
-        let session = field(&xml, "SesInfo").unwrap_or_default();
-        let token = field(&xml, "TokInfo").unwrap_or_default();
-        if !session.is_empty() {
-            self.cookie = if session.starts_with("SessionID=") { session } else { format!("SessionID={session}") };
+        match self.send("/api/webserver/SesTokInfo", None) {
+            Ok(xml) => {
+                let session = field(&xml, "SesInfo").unwrap_or_default();
+                self.token = field(&xml, "TokInfo").unwrap_or_default();
+                if !session.is_empty() {
+                    self.cookie = if session.starts_with("SessionID=") { session } else { format!("SessionID={session}") };
+                }
+            }
+            Err(Fail::Api(UNSUPPORTED)) => self.old_session()?,
+            Err(e) => return Err(e),
         }
-        self.token = token;
+        self.session = true;
+        Ok(())
+    }
+
+    /// Older firmware: the cookie comes with the web page, the token (if any) on its own.
+    fn old_session(&mut self) -> Result<(), Fail> {
+        // Not XML, so not through `send`. A missing page is fine.
+        match self.agent.get(&format!("{}/html/index.html", self.base)).call() {
+            Ok(page) => self.keep_cookie(&page),
+            Err(ureq::Error::Status(..)) => {}
+            Err(e) => return Err(Fail::Other(format!("cannot reach the router: {e}"))),
+        }
+        match self.send("/api/webserver/token", None) {
+            Ok(xml) => self.token = field(&xml, "token").unwrap_or_default(),
+            Err(Fail::Api(UNSUPPORTED)) => {}
+            Err(e) => return Err(e),
+        }
         Ok(())
     }
 
@@ -160,7 +193,13 @@ impl Huawei {
         if let Some(e) = &self.refused {
             return Err(Fail::Other(e.clone()));
         }
+        // Such firmware wants a challenge login, even when it also names password_type 4.
+        let scram = field(&state, "extern_password_type").as_deref() == Some("1");
         let kind = field(&state, "password_type").unwrap_or_default();
+        let unsupported = || Fail::Other("this router uses a login method that is not supported yet".into());
+        if scram {
+            return Err(unsupported());
+        }
         // A dropped login leaves a used-up token behind.
         if self.logged_in {
             self.start_session()?;
@@ -172,7 +211,7 @@ impl Huawei {
                 let outer = format!("{}{inner}{}", self.user, self.token);
                 base64(hex(&sha256(outer.as_bytes())).as_bytes())
             }
-            _ => return Err(Fail::Other("this router uses a login method that is not supported yet".into())),
+            _ => return Err(unsupported()),
         };
         let kind = if kind.is_empty() { "0" } else { kind.as_str() };
         let body = format!(
@@ -249,7 +288,7 @@ impl Huawei {
     }
 
     fn attempt(&mut self) -> Result<Status, Fail> {
-        if self.cookie.is_empty() {
+        if !self.session {
             self.start_session()?;
         }
         // Asked every time: the router may have dropped the login while keeping the session.
@@ -260,17 +299,17 @@ impl Huawei {
 
 impl Connector for Huawei {
     fn poll(&mut self) -> Result<Status, String> {
-        let had_session = !self.cookie.is_empty();
+        let had_session = self.session;
         match self.attempt() {
             Ok(s) => Ok(s),
             // The session ran out between two polls: start over once.
             Err(Fail::Api(c)) if had_session && (STALE.contains(&c) || c == NO_RIGHTS) => {
-                self.cookie.clear();
+                self.session = false;
                 self.logged_in = false;
                 self.attempt().map_err(|e| e.text())
             }
             Err(e) => {
-                self.cookie.clear();
+                self.session = false;
                 self.logged_in = false;
                 Err(e.text())
             }
@@ -435,6 +474,11 @@ mod tests {
         /// Pages answer "no rights" until a login.
         protected: bool,
         lan_hosts: bool,
+        /// Answer a missing page with HTTP 404 instead of an error document.
+        not_found: bool,
+        /// Old firmware: no SesTokInfo, cookie from the web page, token on its own page.
+        old: bool,
+        scram: bool,
         session: u32,
         logged_in: bool,
         /// Keep accepting the cookie given at login although nobody is logged in.
@@ -445,7 +489,7 @@ mod tests {
 
     impl Default for Fake {
         fn default() -> Self {
-            Fake { password_type: "4", password: PASSWORD, protected: true, lan_hosts: true, session: 0, logged_in: false, session_cookie_is_login: false, logins: 0, requests: Vec::new() }
+            Fake { password_type: "4", password: PASSWORD, protected: true, lan_hosts: true, not_found: false, old: false, scram: false, session: 0, logged_in: false, session_cookie_is_login: false, logins: 0, requests: Vec::new() }
         }
     }
 
@@ -458,7 +502,15 @@ mod tests {
             self.requests.push(format!("{method} {path}"));
             let ok = |x: &str| (String::new(), format!("<?xml version=\"1.0\"?><response>{x}</response>"));
             let error = |c: u32| (String::new(), format!("<error><code>{c}</code><message/></error>"));
+            if self.old && path == "/html/index.html" {
+                self.session += 1;
+                self.logged_in = false;
+                return (format!("Set-Cookie: SessionID=s{}; path=/\r\n", self.session), "<html></html>".into());
+            }
             if path == "/api/webserver/SesTokInfo" {
+                if self.old {
+                    return error(UNSUPPORTED);
+                }
                 self.session += 1;
                 self.logged_in = false;
                 self.session_cookie_is_login = false;
@@ -469,9 +521,11 @@ mod tests {
                 return error(125002);
             }
             match path {
+                "/api/webserver/token" => ok(&format!("<token>{}</token>", self.token())),
                 "/api/user/state-login" => {
                     let state = if self.logged_in { "0" } else { "-1" };
-                    ok(&format!("<State>{state}</State><password_type>{}</password_type>", self.password_type))
+                    let scram = if self.scram { "<extern_password_type>1</extern_password_type>" } else { "" };
+                    ok(&format!("<State>{state}</State><password_type>{}</password_type>{scram}", self.password_type))
                 }
                 "/api/user/login" => {
                     self.logins += 1;
@@ -542,7 +596,9 @@ mod tests {
             return;
         }
         let (headers, text) = fake.lock().unwrap().answer(&method, &path, &cookie, &token, &String::from_utf8_lossy(&body));
-        let _ = write!(reader.get_mut(), "HTTP/1.1 200 OK\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{text}", text.len());
+        let missing = fake.lock().unwrap().not_found && text.contains(&format!("<code>{UNSUPPORTED}</code>"));
+        let status = if missing { "404 Not Found" } else { "200 OK" };
+        let _ = write!(reader.get_mut(), "HTTP/1.1 {status}\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{text}", text.len());
     }
 
     fn start(fake: Fake) -> (Arc<Mutex<Fake>>, Config) {
@@ -659,6 +715,32 @@ mod tests {
     #[test]
     fn unknown_login_method_sends_no_password() {
         let (fake, config) = start(Fake { password_type: "9", ..Fake::default() });
+        assert!(connect(&config).unwrap().poll().unwrap_err().contains("not supported"));
+        assert_eq!(fake.lock().unwrap().logins, 0);
+    }
+
+    #[test]
+    fn missing_page_as_404_is_skipped() {
+        let (_fake, config) = start(Fake { lan_hosts: false, not_found: true, ..Fake::default() });
+        let s = connect(&config).unwrap().poll().unwrap();
+        assert_eq!(s.model.as_deref(), Some("B000-test"));
+        assert_eq!(s.clients.map(|c| c.len()), Some(1));
+    }
+
+    #[test]
+    fn old_firmware_without_sestokinfo() {
+        for not_found in [false, true] {
+            let (fake, config) = start(Fake { old: true, not_found, ..Fake::default() });
+            let mut router = connect(&config).unwrap();
+            assert!(router.poll().unwrap().clients.is_some());
+            router.poll().unwrap();
+            assert_eq!(fake.lock().unwrap().logins, 1);
+        }
+    }
+
+    #[test]
+    fn challenge_login_firmware_gets_no_password() {
+        let (fake, config) = start(Fake { scram: true, ..Fake::default() });
         assert!(connect(&config).unwrap().poll().unwrap_err().contains("not supported"));
         assert_eq!(fake.lock().unwrap().logins, 0);
     }
