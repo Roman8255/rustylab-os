@@ -394,6 +394,16 @@ fn save_png(path: &std::path::Path, img: &Arc<egui::ColorImage>) {
 
 fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "--probe") {
+        match connect::probe(&args) {
+            Ok(text) => println!("{text}"),
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+        }
+        return Ok(());
+    }
     if server::wants_cli(&args) {
         server::cli_main(&args);
         return Ok(());
