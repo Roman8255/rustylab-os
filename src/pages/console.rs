@@ -59,6 +59,7 @@ pub fn show(ui: &mut Ui, sim: &mut Sim, st: &mut State) {
         title(ui, "Go to");
         ui.horizontal_wrapped(|ui| {
             for m in [Module::Topology, Module::Clients, Module::Proxy, Module::Docker, Module::Drive] {
+                if !super::router::available(sim, st, m) { continue; }
                 if button(ui, m.name(), false).clicked() { st.go(m, 0); }
             }
         });
