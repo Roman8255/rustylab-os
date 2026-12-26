@@ -3,11 +3,12 @@
 use crate::openwrt;
 use crate::traffic::capture;
 use serde_json::{json, Value};
-use std::io::Read;
+use std::io::{Read, Write};
+use std::net::IpAddr;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::sync::mpsc::{channel, Receiver};
-use std::sync::Arc;
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 /// Longest time and answer of a command that asks for nothing else.
@@ -51,7 +52,13 @@ impl Runner for SysRunner {
         };
         let grace = left().min(Duration::from_secs(2));
         if status.success() {
-            let text = out.recv_timeout(grace).unwrap_or_default();
+            let text = match out.recv_timeout(grace) {
+                Ok(text) => text,
+                // a service it started keeps the pipe open
+                Err(RecvTimeoutError::Timeout) => Vec::new(),
+                // nobody could read it: that is not an empty answer
+                Err(RecvTimeoutError::Disconnected) => return Err(format!("the answer of {cmd} could not be read")),
+            };
             if text.len() as u64 > max {
                 return Err(format!("the answer of {cmd} is too long"));
             }
@@ -74,9 +81,21 @@ fn drain(pipe: Option<impl Read + Send + 'static>, max: u64) -> Receiver<Vec<u8>
         }
         let _ = send.send(kept);
     };
-    // without a thread the answer is empty, which the caller sees as such
+    // without a thread the channel closes, which the caller sees as an error
     let _ = std::thread::Builder::new().spawn(read);
     receive
+}
+
+/// One line for the system log. `eprintln!` would end the agent when nobody reads its output.
+pub(super) fn log_line(text: &str) {
+    let _ = writeln!(std::io::stderr(), "rustylab-os: {text}");
+}
+
+/// Hold this from the first change of the router's configuration to its reload: `uci` keeps one
+/// set of pending changes for everybody. There is one configuration per machine, hence a static.
+pub(super) fn config_lock() -> MutexGuard<'static, ()> {
+    static CONFIG: Mutex<()> = Mutex::new(());
+    CONFIG.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 pub struct Host {
@@ -90,30 +109,31 @@ pub struct Host {
     pub capture: Arc<dyn capture::Source>,
 }
 
-pub fn parse_uptime(text: &str) -> u64 {
-    text.split_whitespace().next().and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.0) as u64
+pub fn parse_uptime(text: &str) -> Option<u64> {
+    text.split_whitespace().next()?.parse::<f64>().ok().map(|s| s as u64)
 }
 
-pub fn parse_loadavg(text: &str) -> f32 {
-    text.split_whitespace().next().and_then(|s| s.parse().ok()).unwrap_or(0.0)
+pub fn parse_loadavg(text: &str) -> Option<f32> {
+    text.split_whitespace().next()?.parse().ok()
 }
 
-/// (total, available) in bytes.
-pub fn parse_meminfo(text: &str) -> (u64, u64) {
+/// `DISTRIB_DESCRIPTION` of `/etc/openwrt_release`.
+pub fn parse_release(text: &str) -> Option<String> {
+    let v = text.lines().find_map(|l| l.trim().strip_prefix("DISTRIB_DESCRIPTION="))?;
+    let v = v.trim_matches(['\'', '"']).trim();
+    (!v.is_empty()).then(|| v.to_string())
+}
+
+/// (total, available) in bytes; `None` for what is not written there.
+pub fn parse_meminfo(text: &str) -> (Option<u64>, Option<u64>) {
     let get = |key: &str| {
         text.lines()
             .find_map(|l| l.strip_prefix(key))
             .and_then(|r| r.split_whitespace().next())
             .and_then(|n| n.parse::<u64>().ok())
-            .unwrap_or(0)
-            * 1024
+            .map(|kb| kb.saturating_mul(1024))
     };
-    let total = get("MemTotal:");
-    let avail = match get("MemAvailable:") {
-        0 => get("MemFree:"),
-        a => a,
-    };
-    (total, avail)
+    (get("MemTotal:"), get("MemAvailable:").or_else(|| get("MemFree:")))
 }
 
 /// (received, sent) byte counters of one interface from `/proc/net/dev`.
@@ -143,6 +163,19 @@ pub fn parse_uci_paused(text: &str) -> Vec<String> {
     openwrt::paused_from_sections(&v)
 }
 
+/// Addresses of a device in the answer of `ip neigh show`:
+/// `192.168.1.10 dev br-lan lladdr 02:4c:ab:00:00:0a REACHABLE`.
+pub fn parse_neigh(text: &str, mac: &str) -> Vec<IpAddr> {
+    text.lines()
+        .filter_map(|l| {
+            let mut words = l.split_whitespace();
+            let ip = words.next()?.parse().ok()?;
+            words.find(|w| *w == "lladdr")?;
+            words.next()?.eq_ignore_ascii_case(mac).then_some(ip)
+        })
+        .collect()
+}
+
 pub fn valid_mac(s: &str) -> bool {
     s.len() == 17 && s.split(':').count() == 6 && s.split(':').all(|p| p.len() == 2 && p.chars().all(|c| c.is_ascii_hexdigit()))
 }
@@ -157,25 +190,45 @@ impl Host {
     }
 
     /// Like `read`, but never more than `max` bytes; empty when the file cannot be read.
+    // only `api` may want it: the connection table has to tell unreadable from empty
+    #[allow(dead_code)]
     pub(super) fn read_bounded(&self, path: &str, max: u64) -> String {
+        self.try_read_bounded(path, max).unwrap_or_default()
+    }
+
+    /// The same, but says why the file cannot be read.
+    pub(super) fn try_read_bounded(&self, path: &str, max: u64) -> std::io::Result<String> {
         let mut buf = Vec::new();
-        if let Ok(f) = std::fs::File::open(self.root.join(path.trim_start_matches('/'))) {
-            let _ = f.take(max).read_to_end(&mut buf);
-        }
-        String::from_utf8_lossy(&buf).into_owned()
+        std::fs::File::open(self.root.join(path.trim_start_matches('/')))?.take(max).read_to_end(&mut buf)?;
+        Ok(String::from_utf8_lossy(&buf).into_owned())
     }
 
     pub(super) fn counters(&self) -> Option<(u64, u64)> {
         parse_net_dev(&self.read("/proc/net/dev")?, &self.wan)
     }
 
-    pub fn set_paused(&self, mac: &str, pause: bool) -> Result<(), String> {
+    /// Pauses a device or lets it back in. The answer is something the user should know
+    /// although it worked.
+    pub fn set_paused(&self, mac: &str, pause: bool) -> Result<Option<String>, String> {
         if !valid_mac(mac) {
             return Err("bad MAC address".into());
         }
-        let sec = openwrt::pause_section(mac);
+        let _guard = config_lock();
         let r = &self.runner;
-        let _ = r.run("uci", &["-q", "delete", &format!("firewall.{sec}")]);
+        self.write_pause_rule(mac, pause).inspect_err(|_| {
+            let _ = r.run("uci", &["revert", "firewall"]);
+        })?;
+        r.run("/etc/init.d/firewall", &["reload"]).map_err(|e| format!("saved, but the firewall did not take it over: {e}"))?;
+        Ok(if pause { self.cut_connections(mac) } else { None })
+    }
+
+    fn write_pause_rule(&self, mac: &str, pause: bool) -> Result<(), String> {
+        let (r, sec) = (&self.runner, openwrt::pause_section(mac));
+        // `uci delete` fails for a missing rule and for a real problem alike, so look first
+        let there = r.run("uci", &["show", "firewall"])?.lines().any(|l| l.split('=').next() == Some(&format!("firewall.{sec}")));
+        if there {
+            r.run("uci", &["delete", &format!("firewall.{sec}")])?;
+        }
         if pause {
             let p = |k: &str| format!("firewall.{sec}.{k}");
             r.run("uci", &["set", &format!("firewall.{sec}=rule")])?;
@@ -184,8 +237,31 @@ impl Host {
             }
             r.run("uci", &["set", &format!("{}={}", p("src_mac"), mac.to_uppercase())])?;
         }
-        r.run("uci", &["commit", "firewall"])?;
-        r.run("/etc/init.d/firewall", &["reload"]).map(|_| ())
+        r.run("uci", &["commit", "firewall"]).map(|_| ())
+    }
+
+    /// The firewall lets established connections go on, so a paused device would keep its
+    /// running ones: takes them out of the kernel's table. Says so when that did not work.
+    fn cut_connections(&self, mac: &str) -> Option<String> {
+        let keep = |why: &str| Some(format!("Paused. Connections that are already open may go on: {why}"));
+        let mut ips = self.runner.run("ip", &["neigh", "show"]).map(|t| parse_neigh(&t, mac)).unwrap_or_default();
+        let leases = self.read("/tmp/dhcp.leases").map(|t| openwrt::parse_leases(&t)).unwrap_or_default();
+        ips.extend(leases.iter().filter(|l| l.mac.eq_ignore_ascii_case(mac)).filter_map(|l| l.ip.parse::<IpAddr>().ok()));
+        ips.sort();
+        ips.dedup();
+        if ips.is_empty() {
+            return keep("the address of the device is not known.");
+        }
+        for ip in ips {
+            let family = if ip.is_ipv4() { "ipv4" } else { "ipv6" };
+            match self.runner.run("conntrack", &["-D", "-f", family, "-s", &ip.to_string()]) {
+                Ok(_) => {}
+                // it had none: conntrack calls that a failure
+                Err(e) if e.contains("0 flow entries") => {}
+                Err(e) => return keep(&format!("they could not be ended ({e}). The program conntrack is needed for that.")),
+            }
+        }
+        None
     }
 
     pub fn docker(&self, name: &str, action: &str) -> Result<(), String> {
