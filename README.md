@@ -17,20 +17,21 @@ colours and sample data here are original.
 
 ## Other routers (experimental)
 
-Settings → *Other router (read only)* reads from routers that are not OpenWrt. None of these has been
+Settings → *Router connection* (pick the kind) also reads from routers that are not OpenWrt. None of these has been
 tried on real hardware yet; a value the router does not send is shown as missing.
 
 | Kind | For | Reads |
 |---|---|---|
 | UPnP | many home routers with UPnP on | internet IP, traffic counters, connection uptime |
 | TP-Link | Archer web login (no HTTPS-only models) | model, internet IP, clients |
-| Huawei | HiLink LTE / 5G routers | model, uptime, internet IP, traffic, clients |
+| Huawei LTE | HiLink LTE / 5G routers | model, uptime, internet IP, traffic, clients |
+| Huawei fibre | HG8245 and similar fibre units (tried on HG8245W5) | model, clients, versions, optical signal, and where the firmware allows uptime, internet IP, traffic |
 | SNMP | SNMP v2c enabled | description, uptime, WAN counters, ARP clients |
 
 The same can be tried without the window:
 
 ```sh
-RUSTYLAB_ROUTER_PASS=... cargo run -- --probe <upnp|tplink|huawei|snmp> 192.168.1.1
+RUSTYLAB_ROUTER_PASS=... cargo run -- --probe <auto|upnp|tplink|huawei|huawei-ont|snmp> 192.168.1.1
 ```
 
 ## Two ways to run it

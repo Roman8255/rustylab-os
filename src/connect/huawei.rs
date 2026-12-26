@@ -6,7 +6,7 @@
 //! from public descriptions and recollection of them, and the fake router in the tests
 //! shares those assumptions.
 //!
-//! Not covered: fibre and DSL units (EchoLife / HG ONTs), AX / WS / Mesh home routers,
+//! Not covered: fibre units (see `huawei_ont.rs`), DSL units, AX / WS / Mesh home routers,
 //! firmware that only speaks HTTPS, and firmware that logs in with the SCRAM challenge
 //! (`/api/user/challenge_login`, seen on newer 5G CPEs).
 //!
@@ -351,7 +351,7 @@ fn clients(xml: &str) -> Vec<Client> {
             let ips: Vec<&str> = ips.split([';', ',']).map(str::trim).filter(|s| !s.is_empty()).collect();
             let ip = ips.iter().find(|s| !s.contains(':')).or(ips.first()).unwrap_or(&"").to_string();
             let name = Some(get("ActualName")).filter(|n| !n.is_empty()).unwrap_or_else(|| get("HostName"));
-            (!mac.is_empty() || !ip.is_empty()).then_some(Client { name, ip, mac, rx_bytes: None, tx_bytes: None })
+            (!mac.is_empty() || !ip.is_empty()).then_some(Client { name, ip, mac, rx_bytes: None, tx_bytes: None, link: String::new() })
         })
         .collect()
 }

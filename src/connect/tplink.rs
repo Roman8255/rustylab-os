@@ -408,6 +408,7 @@ fn clients(status: &Value) -> Option<Vec<Client>> {
             mac,
             rx_bytes: None,
             tx_bytes: None,
+            link: String::new(),
         })
     });
     Some(clients.collect())

@@ -68,6 +68,7 @@ pub fn interval(kind: Kind) -> Duration {
         Kind::Upnp | Kind::Snmp => 2,
         Kind::Huawei => 5,
         Kind::TpLink => 15,
+        Kind::HuaweiOnt => 10,
     })
 }
 

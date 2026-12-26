@@ -105,6 +105,9 @@ pub struct State {
     pub rt_pass: String,
     pub rt_connect: Option<bool>,
     pub rt: Option<(Option<connect::Kind>, connect::worker::Live)>,
+    /// `Some(true)`: find out what answers at `rt_host`, then connect to it.
+    pub auto_connect: Option<bool>,
+    pub auto_status: String,
     /// Show the made-up sample home. Off: only real data.
     pub sample: bool,
     pub rail_open: bool,
@@ -126,7 +129,7 @@ impl Default for State {
             ow_pass: std::env::var("RUSTYLAB_OPENWRT_PASS").unwrap_or_default(),
             ow_dev: std::env::var("RUSTYLAB_OPENWRT_WAN").unwrap_or_else(|_| "eth0".into()),
             ow_status: "Not connected.".into(), ow_connect: None, ow_ok: None, cmds: Vec::new(), rail_open: false,
-            rt_kind: 0, rt_host: "192.168.1.1".into(), rt_user: "admin".into(), rt_pass: std::env::var("RUSTYLAB_ROUTER_PASS").unwrap_or_default(), rt_connect: None, rt: None, sample: std::env::args().any(|a| a == "--sample"),
+            rt_kind: 0, rt_host: std::env::var("RUSTYLAB_ROUTER_HOST").unwrap_or_else(|_| "192.168.1.1".into()), rt_user: std::env::var("RUSTYLAB_ROUTER_USER").unwrap_or_else(|_| "admin".into()), rt_pass: std::env::var("RUSTYLAB_ROUTER_PASS").unwrap_or_default(), rt_connect: None, rt: None, auto_connect: None, auto_status: String::new(), sample: std::env::args().any(|a| a == "--sample"),
         }
     }
 }
@@ -142,7 +145,10 @@ impl State {
 }
 
 struct App {
+    /// What the connected router feeds.
     sim: Sim,
+    /// The made-up home, kept apart so that nothing real ever shows in it.
+    sample_sim: Sim,
     st: State,
     last: std::time::Instant,
     frame: u32,
@@ -150,6 +156,7 @@ struct App {
     shot_requested: bool,
     worker: Option<openwrt::Worker>,
     other: Option<connect::worker::Worker>,
+    detecting: Option<std::sync::mpsc::Receiver<Result<connect::detect::Found, String>>>,
 }
 
 impl App {
@@ -169,18 +176,62 @@ impl App {
         let args: Vec<String> = std::env::args().collect();
         if let Some((kind, host)) = args.iter().position(|a| a == "--router").and_then(|i| args.get(i + 1)).and_then(|v| v.split_once('@')) {
             if let Some(i) = connect::Kind::ALL.iter().position(|k| k.id() == kind) {
-                st.rt_kind = i;
+                st.rt_kind = i + 2;
                 st.rt_host = host.into();
                 st.rt_connect = Some(true);
             }
         }
-        App { other: None, sim: Sim::new(), st, last: std::time::Instant::now(), frame: 0, shot, shot_requested: false, worker: None }
+        App { sample_sim: Sim::new(), detecting: None, other: None, sim: Sim::new(), st, last: std::time::Instant::now(), frame: 0, shot, shot_requested: false, worker: None }
+    }
+
+    fn auto_link(&mut self, ctx: &egui::Context) {
+        use connect::detect::Found;
+        match self.st.auto_connect.take() {
+            Some(true) => {
+                let (tx, rx) = std::sync::mpsc::channel();
+                let (host, c) = (self.st.rt_host.clone(), ctx.clone());
+                std::thread::spawn(move || {
+                    let _ = tx.send(connect::detect::detect(&host));
+                    c.request_repaint();
+                });
+                self.detecting = Some(rx);
+                self.st.auto_status = "Looking for your router…".into();
+            }
+            Some(false) => {
+                self.detecting = None;
+                self.st.auto_status.clear();
+            }
+            None => {}
+        }
+        let Some(found) = self.detecting.as_ref().and_then(|rx| rx.try_recv().ok()) else { return };
+        self.detecting = None;
+        match found {
+            Ok(Found::OpenWrt) => {
+                self.st.rt_kind = 1;
+                self.st.ow_url = format!("http://{}", connect::host_of(&self.st.rt_host).unwrap_or_default());
+                self.st.ow_user = self.st.rt_user.clone();
+                self.st.ow_pass = self.st.rt_pass.clone();
+                self.st.ow_connect = Some(true);
+                self.st.auto_status.clear();
+                self.st.go(Module::Overview, 0);
+            }
+            Ok(Found::Router(kind)) => {
+                self.st.rt_kind = 2 + connect::Kind::ALL.iter().position(|k| *k == kind).unwrap_or(0);
+                // SNMP was found with the public community; the password must not be sent as one
+                if kind == connect::Kind::Snmp {
+                    self.st.rt_pass = "public".into();
+                }
+                self.st.rt_connect = Some(true);
+                self.st.auto_status.clear();
+            }
+            Err(e) => self.st.auto_status = i18n::trf("Router problem: {}", &[&e]),
+        }
     }
 
     fn other_link(&mut self, ctx: &egui::Context) {
         match self.st.rt_connect.take() {
             Some(true) => {
-                let kind = connect::Kind::ALL[self.st.rt_kind.min(connect::Kind::ALL.len() - 1)];
+                let kind = connect::Kind::ALL[self.st.rt_kind.saturating_sub(2).min(connect::Kind::ALL.len() - 1)];
                 let config = connect::Config { host: self.st.rt_host.trim().into(), user: self.st.rt_user.clone(), password: self.st.rt_pass.clone() };
                 // one router at a time
                 if self.worker.is_some() {
@@ -298,7 +349,7 @@ impl App {
             });
         });
         // centre title
-        ui.painter().text(pos2(bar.center().x, bar.center().y), Align2::CENTER_CENTER, if matches!(self.st.rt, Some((Some(_), _))) { "Router" } else { self.st.gw_name.as_str() }, FontId::proportional(14.0), p.ink2);
+        ui.painter().text(pos2(bar.center().x, bar.center().y), Align2::CENTER_CENTER, if self.st.sample { i18n::tr("Sample data") } else if matches!(self.st.rt, Some((Some(_), _))) { "Router".to_string() } else { self.st.gw_name.clone() }, FontId::proportional(14.0), if self.st.sample { p.ink3 } else { p.ink2 });
         // right actions
         let right = Rect::from_min_max(pos2(bar.right() - 330.0, bar.top() + 8.0), pos2(bar.right() - 14.0, bar.bottom() - 8.0));
         ui.scope_builder(UiBuilder::new().max_rect(right), |ui| {
@@ -318,7 +369,7 @@ impl App {
                 ui.add_space(8.0);
                 let t = self.sim.time;
                 // sample readings must not sit beside a connected router's data
-                if self.st.sample && !matches!(self.st.rt, Some((Some(_), _))) {
+                if self.st.sample {
                     ui.label(rt(format!("{:.0}°C  {:.1}W", self.sim.temp(t), self.sim.power(t)), 13.0, p.ink2));
                 }
             });
@@ -413,7 +464,11 @@ impl eframe::App for App {
         self.frame += 1;
         let dt = self.last.elapsed().as_secs_f64().min(0.5);
         self.last = std::time::Instant::now();
-        if self.st.live { self.sim.time += dt; }
+        if self.st.live {
+            self.sim.time += dt;
+            self.sample_sim.time += dt;
+        }
+        self.auto_link(ctx);
         self.other_link(ctx);
         self.router_link(ctx);
         // speed test progress
@@ -422,6 +477,11 @@ impl eframe::App for App {
                 self.st.speed = SpeedPhase::Done;
                 self.st.speed_result = [(912.0, 868.0, 3.1), (940.0, 940.0, 0.4), (212.0, 96.0, 38.0)][self.st.speed_mode.min(2)];
             }
+        }
+        // with sample data on, everything drawn below sees only the made-up home
+        let sample = self.st.sample;
+        if sample {
+            std::mem::swap(&mut self.sim, &mut self.sample_sim);
         }
         egui::TopBottomPanel::top("top").exact_height(56.0).frame(egui::Frame::new().fill(pal_for_ctx(ctx).canvas)).show(ctx, |ui| self.top_bar(ui));
         let rail_w = ctx.animate_value_with_time(egui::Id::new("rail_w"), if self.st.rail_open { 232.0 } else { 58.0 }, 0.14);
@@ -432,6 +492,11 @@ impl eframe::App for App {
         search::handle_shortcut(ctx, &mut self.st);
         search::show(ctx, &mut self.sim, &mut self.st);
         self.overlays(ctx);
+        if sample {
+            std::mem::swap(&mut self.sim, &mut self.sample_sim);
+            // nothing done on made-up devices may reach the router
+            self.st.cmds.clear();
+        }
 
         if self.st.live || self.shot.is_some() { ctx.request_repaint_after(std::time::Duration::from_millis(33)); }
         if matches!(self.st.speed, SpeedPhase::Running(_)) { ctx.request_repaint(); }
@@ -548,6 +613,7 @@ mod tests {
             model: Some("Sample".into()), uptime_s: Some(90), load1: Some(0.5), mem_total: Some(100), mem_free: Some(40),
             wan_ip: Some("203.0.113.9".into()), wan_rx_bytes: Some(10), wan_tx_bytes: Some(5),
             clients: Some(vec![connect::Client { name: "a".into(), ..Default::default() }]),
+            extra: vec![("Software version", "1".into())],
         };
         for kind in connect::Kind::ALL {
             for result in [None, Some(Ok(connect::Status::default())), Some(Ok(full.clone())), Some(Err("no answer".into()))] {
@@ -595,6 +661,20 @@ mod tests {
             let shown = texts(&mut sim, &mut st);
             assert!(shown.contains("No router connected"), "{}: {shown}", m.name());
             assert!(sim.devices.iter().all(|d| !shown.contains(d.name)) && !shown.contains("203.0.113.24"), "{}: {shown}", m.name());
+        }
+    }
+
+    #[test]
+    fn sample_data_shows_nothing_real() {
+        let status = connect::Status { wan_ip: Some("198.51.100.200".into()), clients: Some(vec![connect::Client { name: "real-laptop".into(), mac: "02:00:00:00:00:01".into(), ..Default::default() }]), ..Default::default() };
+        let mut live = connect::worker::Live::default();
+        live.update(Ok(status), std::time::Instant::now());
+        let mut st = State { sample: true, rt: Some((Some(connect::Kind::HuaweiOnt), live)), ..State::default() };
+        let mut sim = Sim::new();
+        for m in Module::ALL {
+            st.go(m, 0);
+            let shown = texts(&mut sim, &mut st);
+            assert!(!shown.contains("real-laptop") && !shown.contains("198.51.100.200"), "{}: {shown}", m.name());
         }
     }
 

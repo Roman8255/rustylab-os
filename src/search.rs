@@ -147,6 +147,9 @@ fn run(action: Action, sim: &mut Sim, st: &mut State, ctx: &egui::Context) {
         Action::Setting(card) => {
             st.go(Module::Settings, 0);
             st.settings_focus = Some(card);
+            if card == 2 {
+                st.rt_kind = 1; // these entries are the OpenWrt fields
+            }
         }
         Action::Client(i) => {
             st.cl_sel = Some(i);
