@@ -6,7 +6,7 @@
 
 | Tab | Content |
 |---|---|
-| Packets | Live packet list, display filter, detail tree per protocol layer, hex view. Arrow keys move the selection. Open `.pcap` and `.pcapng` (also by dropping a file on the window), save `.pcap`. |
+| Packets | Live packet list, display filter, detail tree per protocol layer, hex view. Arrow keys move the selection. Rows that report a problem (reset, error answer, refusal) are tinted red. Right-click a field to filter by it; "Filter help" lists examples. A selected DNS question or answer shows the answer time, unless either was seen twice or is missing. Open `.pcap` and `.pcapng` (also by dropping a file on the window), save `.pcap`. |
 | Connections | Which device talks to which host right now, grouped by device. |
 | "Follow stream" (in Packets and Connections) | One TCP connection put back together, opened from a selected packet or from a row in Connections; it takes the place of that tab. |
 | Statistics | Protocol shares, top devices, most visited names. |
