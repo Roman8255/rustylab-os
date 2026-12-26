@@ -325,31 +325,35 @@ impl App {
         });
     }
 
-    fn rail(&mut self, ui: &mut egui::Ui) {
+    fn rail(ui: &mut egui::Ui, sim: &Sim, st: &mut State) {
         let p = pal(ui);
         let r = ui.max_rect();
-        let open = self.st.rail_open;
+        let open = st.rail_open;
         ui.painter().line_segment([pos2(r.right(), r.top()), pos2(r.right(), r.bottom())], Stroke::new(1.0, p.hairline));
         let item_w = r.width() - 16.0;
         let wide = r.width() > 120.0;
         let mut y = r.top() + 10.0;
-        let mut row = |ui: &mut egui::Ui, st: &mut State, id: &str, icon: Icon, label: &str, on: bool, y: f32| -> bool {
+        let mut row = |ui: &mut egui::Ui, id: &str, icon: Icon, label: &str, on: bool, off: Option<&str>, y: f32| -> bool {
             let rect = Rect::from_min_size(pos2(r.left() + 8.0, y), vec2(item_w, 38.0));
-            let resp = ui.interact(rect, ui.id().with(id), Sense::click());
-            if on || resp.hovered() {
+            let resp = ui.interact(rect, ui.id().with(id), if off.is_some() { Sense::hover() } else { Sense::click() });
+            if off.is_none() && (on || resp.hovered()) {
                 ui.painter().rect_filled(rect, 11.0, if on { p.selected } else { p.hover });
             }
-            let col = if on { p.blue } else { p.ink2 };
+            let col = if off.is_some() { p.offline } else if on { p.blue } else { p.ink2 };
             icons::draw(ui.painter(), icon, Rect::from_center_size(pos2(rect.left() + 21.0, rect.center().y), vec2(20.0, 20.0)), col);
             if wide {
-                ui.painter().with_clip_rect(rect).text(pos2(rect.left() + 46.0, rect.center().y), Align2::LEFT_CENTER, i18n::tr(label), FontId::proportional(13.5), if on { p.blue } else { p.ink });
+                ui.painter().with_clip_rect(rect).text(pos2(rect.left() + 46.0, rect.center().y), Align2::LEFT_CENTER, i18n::tr(label), FontId::proportional(13.5), if off.is_some() { p.offline } else if on { p.blue } else { p.ink });
             }
-            let _ = st;
+            if let Some(why) = off {
+                let why = i18n::tr(why);
+                resp.on_hover_text(if wide { why } else { format!("{}\n{why}", i18n::tr(label)) });
+                return false;
+            }
             let resp = if wide { resp } else { resp.on_hover_text(i18n::tr(label)) };
             resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
         };
-        if row(ui, &mut self.st, "rail_toggle", Icon::Menu, if open { "Collapse menu" } else { "Expand menu" }, false, y) {
-            self.st.rail_open = !self.st.rail_open;
+        if row(ui, "rail_toggle", Icon::Menu, if open { "Collapse menu" } else { "Expand menu" }, false, None, y) {
+            st.rail_open = !st.rail_open;
         }
         y += 46.0;
         for (i, m) in Module::ALL.iter().enumerate() {
@@ -359,15 +363,17 @@ impl App {
                 ui.painter().line_segment([pos2(r.left() + 16.0, y), pos2(r.right() - 16.0, y)], Stroke::new(1.0, p.hairline));
                 y += 8.0;
             }
-            let on = self.st.module == *m;
-            if row(ui, &mut self.st, m.name(), m.icon(), m.name(), on, y) {
-                self.st.module = *m;
+            let on = st.module == *m;
+            // a page without data is grey and cannot be opened
+            let off = (!pages::router::available(sim, st, *m)).then_some(if st.rt.is_some() { "Your router does not provide data for this page." } else { "No router connected" });
+            if row(ui, m.name(), m.icon(), m.name(), on, off, y) {
+                st.module = *m;
             }
             y += 40.0;
         }
-        let on = self.st.module == Module::Settings;
-        if row(ui, &mut self.st, "settings_btn", Icon::Gear, "Gateway settings", on, r.bottom() - 54.0) {
-            self.st.module = Module::Settings;
+        let on = st.module == Module::Settings;
+        if row(ui, "settings_btn", Icon::Gear, "Gateway settings", on, None, r.bottom() - 54.0) {
+            st.module = Module::Settings;
         }
     }
 
@@ -416,6 +422,7 @@ impl eframe::App for App {
         if self.st.live { self.sim.time += dt; }
         self.other_link(ctx);
         self.router_link(ctx);
+        pages::router::leave_empty_page(&self.sim, &mut self.st);
         // speed test progress
         if let SpeedPhase::Running(start) = self.st.speed {
             if ctx.input(|i| i.time) - start > 6.0 {
@@ -425,7 +432,7 @@ impl eframe::App for App {
         }
         egui::TopBottomPanel::top("top").exact_height(56.0).frame(egui::Frame::new().fill(pal_for_ctx(ctx).canvas)).show(ctx, |ui| self.top_bar(ui));
         let rail_w = ctx.animate_value_with_time(egui::Id::new("rail_w"), if self.st.rail_open { 232.0 } else { 58.0 }, 0.14);
-        egui::SidePanel::left("rail").exact_width(rail_w).resizable(false).frame(egui::Frame::new().fill(pal_for_ctx(ctx).canvas)).show(ctx, |ui| self.rail(ui));
+        egui::SidePanel::left("rail").exact_width(rail_w).resizable(false).frame(egui::Frame::new().fill(pal_for_ctx(ctx).canvas)).show(ctx, |ui| Self::rail(ui, &self.sim, &mut self.st));
         egui::CentralPanel::default().frame(egui::Frame::new().fill(pal_for_ctx(ctx).canvas)).show(ctx, |ui| {
             pages::show(ui, &mut self.sim, &mut self.st);
         });
@@ -617,6 +624,78 @@ mod tests {
             assert!(shown.contains(want), "missing {want}: {shown}");
         }
         assert!(sim.devices.iter().filter(|d| d.name != "real-laptop").all(|d| !shown.contains(d.name)), "{shown}");
+    }
+
+    fn router(kind: Option<connect::Kind>, status: Option<connect::Status>) -> State {
+        let mut live = connect::worker::Live::default();
+        if let Some(s) = status {
+            live.update(Ok(s), std::time::Instant::now());
+        }
+        State { rt: Some((kind, live)), rail_open: true, ..State::default() }
+    }
+
+    fn open_pages(sim: &Sim, st: &State) -> Vec<Module> {
+        Module::ALL.into_iter().filter(|m| pages::router::available(sim, st, *m)).collect()
+    }
+
+    #[test]
+    fn only_pages_with_data_are_available() {
+        use Module::*;
+        let mut sim = Sim::new();
+        let listed = || connect::Status { clients: Some(vec![]), ..Default::default() };
+        assert_eq!(open_pages(&sim, &State::default()), [Overview, Settings]);
+        assert_eq!(open_pages(&sim, &State { sample: true, ..State::default() }), Module::ALL);
+        for kind in connect::Kind::ALL {
+            assert_eq!(open_pages(&sim, &router(Some(kind), None)), [Overview, Clients, Settings], "waiting");
+            assert_eq!(open_pages(&sim, &router(Some(kind), Some(listed()))), [Overview, Clients, Settings]);
+            assert_eq!(open_pages(&sim, &router(Some(kind), Some(Default::default()))), [Overview, Settings]);
+        }
+        sim.real = Some(openwrt::Real::new(openwrt::Snapshot::default()));
+        assert_eq!(open_pages(&sim, &router(None, Some(listed()))), [Overview, Clients, Console, Settings]);
+        sim.real = Some(openwrt::Real::new(openwrt::Snapshot { containers: Some(vec![]), ..Default::default() }));
+        let mut st = router(None, Some(listed()));
+        assert_eq!(open_pages(&sim, &st), [Overview, Clients, Docker, Console, Settings]);
+        for m in open_pages(&sim, &st) {
+            st.go(m, 0);
+            assert!(!texts(&mut sim, &mut st).contains("Nothing to show here yet"), "{}", m.name());
+        }
+        st.go(Speed, 0);
+        pages::router::leave_empty_page(&sim, &mut st);
+        assert_eq!(st.module, Overview);
+    }
+
+    /// Clicks the menu entry with this name and tells which page is open afterwards.
+    fn click_menu(sim: &Sim, st: &mut State, name: &str) -> Module {
+        fn find(shape: &egui::Shape, name: &str) -> Option<egui::Pos2> {
+            match shape {
+                egui::Shape::Text(t) if t.galley.text() == name => Some(t.visual_bounding_rect().center()),
+                egui::Shape::Vec(v) => v.iter().find_map(|s| find(s, name)),
+                _ => None,
+            }
+        }
+        let ctx = egui::Context::default();
+        theme::apply(&ctx, false);
+        let mut frame = |events| {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 800.0))), events, ..Default::default() };
+            ctx.run(input, |ctx| { egui::SidePanel::left("rail").exact_width(232.0).show(ctx, |ui| App::rail(ui, sim, st)); })
+        };
+        frame(vec![]);
+        let pos = frame(vec![]).shapes.iter().find_map(|c| find(&c.shape, name)).expect("menu entry");
+        let press = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        frame(vec![egui::Event::PointerMoved(pos)]);
+        frame(vec![press(true)]);
+        frame(vec![press(false)]);
+        st.module
+    }
+
+    #[test]
+    fn menu_entries_without_data_cannot_be_opened() {
+        let sim = Sim::new();
+        let mut st = router(Some(connect::Kind::ALL[0]), Some(connect::Status { clients: Some(vec![]), ..Default::default() }));
+        assert_eq!(click_menu(&sim, &mut st, "Speed test"), Module::Overview);
+        assert_eq!(click_menu(&sim, &mut st, "Network clients"), Module::Clients);
+        st.sample = true;
+        assert_eq!(click_menu(&sim, &mut st, "Speed test"), Module::Speed);
     }
 
     #[test]

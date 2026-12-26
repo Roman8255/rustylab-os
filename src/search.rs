@@ -176,6 +176,7 @@ pub fn show(ctx: &egui::Context, sim: &mut Sim, st: &mut State) {
     let mut list = results(sim, &st.search);
     if !st.sample {
         list.retain(|i| !matches!(i.group, "Devices" | "Containers"));
+        list.retain(|i| !matches!(i.action, Action::Page(m, _) if !crate::pages::router::available(sim, st, m)));
     }
     if st.search_sel >= list.len() {
         st.search_sel = list.len().saturating_sub(1);
