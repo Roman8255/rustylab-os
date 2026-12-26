@@ -1,5 +1,6 @@
 //! Bounded packet memory plus the statistics built from it.
 use super::dissect::dissect;
+use super::insight::Insight;
 use super::{is_local, Decoded, Flow, Packet, Proto, RawPacket, Transport};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::Hash;
@@ -81,7 +82,7 @@ fn ends(d: &Decoded, at_home: impl Fn(IpAddr) -> bool) -> Option<(Key, End, End)
 }
 
 /// How much a protocol says about a flow; a bare ACK must not hide an earlier TLS handshake.
-fn rank(p: Proto) -> u8 {
+pub(super) fn rank(p: Proto) -> u8 {
     match p {
         Proto::Other => 0,
         Proto::Tcp | Proto::Udp | Proto::Icmp | Proto::Icmpv6 => 1,
@@ -102,6 +103,8 @@ pub struct Store {
     flow_names: Names<Key>,
     /// Public IPv6 /64s seen to be on the home link.
     home: HashSet<Prefix>,
+    /// Aggregates over every packet taken in, kept or dropped.
+    insight: Insight,
 }
 
 impl Default for Store {
@@ -120,6 +123,7 @@ impl Store {
             names: Names::new(),
             flow_names: Names::new(),
             home: HashSet::new(),
+            insight: Insight::default(),
         }
     }
     /// Dissects and keeps a packet; the oldest ones go when a limit is reached.
@@ -148,6 +152,8 @@ impl Store {
                 self.flow_names.learn(key, name);
             }
         }
+        let home = &self.home;
+        self.insight.observe(raw.ts_us, raw.orig_len, &d, |ip| is_local(ip) || prefix(ip).is_some_and(|p| home.contains(&p)));
         self.bytes = self.bytes.saturating_add(raw.data.len());
         self.packets.push_back(Packet { seq, raw, d });
         while self.packets.len() > self.max_packets || self.bytes > self.max_bytes {
@@ -168,7 +174,9 @@ impl Store {
         self.names.clear();
         self.flow_names.clear();
         self.home.clear();
+        self.insight.clear();
     }
+    pub fn insight(&self) -> &Insight { &self.insight }
     pub fn packets(&self) -> &VecDeque<Packet> { &self.packets }
     pub fn get(&self, seq: u64) -> Option<&Packet> {
         // Kept sequence numbers are consecutive.

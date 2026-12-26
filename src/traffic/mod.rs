@@ -15,6 +15,7 @@ pub mod conntrack;
 pub mod dissect;
 pub mod filter;
 pub mod flows;
+pub mod insight;
 pub mod pcap;
 pub mod remote;
 pub mod sample;

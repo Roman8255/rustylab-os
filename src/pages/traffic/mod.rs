@@ -89,6 +89,7 @@ pub struct TrafficState {
     /// Devices whose flow list is shown in full.
     expanded: HashSet<IpAddr>,
     flow_cache: Option<FlowCache>,
+    insight_ui: stats::InsightUi,
 }
 
 /// The packet shown in detail. Stored packets have no layers, so they are read once here.
