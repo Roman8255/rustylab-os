@@ -1,5 +1,5 @@
 # Short names for the scripts in scripts/. Run `make help`.
-.PHONY: help run demo build build-app build-agent test test-docker test-capture start-agent stop-agent start-mock stop-mock status screenshot screenshots docker-test docker-shot docker-agent package-router package-openwrt test-package allow-speed-test virus-scan translate clean
+.PHONY: help run demo build build-app build-agent test test-docker test-capture start-agent stop-agent start-mock stop-mock status screenshot screenshots docker-test docker-shot docker-agent docker-openwrt openwrt-up package-router package-openwrt test-package allow-speed-test virus-scan translate clean
 
 help:
 	@echo "make run             window app"
@@ -15,6 +15,8 @@ help:
 	@echo "make status          what is running"
 	@echo "make screenshot      save shots/now.png"
 	@echo "make screenshots     the README pictures -> shots/readme/"
+	@echo "make docker-openwrt   OpenWrt in Docker with the router agent inside (http://127.0.0.1:4180)"
+	@echo "make openwrt-up       OpenWrt in Docker + window app connected to it"
 	@echo "make package-router  static agent for a router -> dist/rustylab-os (Docker)"
 	@echo "make package-openwrt  OpenWrt packages (.ipk, .apk) for all routers -> dist/ (Docker)"
 	@echo "make test-package    install, use and remove them on real OpenWrt systems (Docker)"
@@ -41,6 +43,8 @@ screenshots:    ; @scripts/screenshots.sh
 docker-test:    ; @scripts/docker.sh test
 docker-shot:    ; @scripts/docker.sh shot
 docker-agent:   ; @scripts/docker.sh agent
+docker-openwrt: ; @scripts/docker.sh openwrt
+openwrt-up:     ; @scripts/openwrt-up.sh
 package-router: ; @scripts/package-router.sh
 package-openwrt: ; @scripts/package-openwrt.sh all
 test-package:   ; @scripts/e2e-package.sh
