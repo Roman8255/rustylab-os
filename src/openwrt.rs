@@ -51,13 +51,16 @@ pub struct Snapshot {
     pub load1: f32,
     pub mem_total: u64,
     pub mem_free: u64,
-    pub leases: Vec<Lease>,
-    pub rx_bytes: u64,
-    pub tx_bytes: u64,
+    /// `None` when the lease file could not be read, which is not the same as no devices.
+    pub leases: Option<Vec<Lease>>,
+    /// Counters of the WAN device; `None` when there is no reading.
+    pub rx_bytes: Option<u64>,
+    pub tx_bytes: Option<u64>,
     pub wan_ip: Option<String>,
     pub temp_c: Option<f32>,
     /// MAC addresses currently blocked by a RustyLab pause rule in the router firewall.
-    pub paused: Vec<String>,
+    /// `None` when the firewall could not be read.
+    pub paused: Option<Vec<String>>,
     /// `None` when Docker was not asked about this time (or is not installed).
     pub containers: Option<Vec<ContainerInfo>>,
     /// The kernel's connection table; `None` when it was not asked for or could not be read.
@@ -88,20 +91,23 @@ pub enum Msg {
     Speed(speedtest::Event),
 }
 
+/// (upload, download) in Mbps. `None` means not measured, which is not the same as zero.
+pub type Rate = (Option<f32>, Option<f32>);
+
 /// What the UI keeps about a connected router.
 pub struct Real {
     pub snap: Snapshot,
-    /// (upload, download) in Mbps, measured between the last two polls.
-    pub rate: (f32, f32),
-    /// One sample per second, newest last.
-    pub hist: VecDeque<(f32, f32)>,
-    last: Option<(u64, u64, Instant)>,
+    /// Measured between the last two polls.
+    pub rate: Rate,
+    /// One sample per second, newest last; a missing measurement stays a gap.
+    pub hist: VecDeque<Rate>,
+    last: Option<(Option<u64>, Option<u64>, Instant)>,
     pub last_push: f64,
 }
 
 impl Real {
     pub fn new(snap: Snapshot) -> Self {
-        let mut r = Real { snap: Snapshot::default(), rate: (0.0, 0.0), hist: VecDeque::new(), last: None, last_push: 0.0 };
+        let mut r = Real { snap: Snapshot::default(), rate: (None, None), hist: VecDeque::new(), last: None, last_push: 0.0 };
         r.update(snap, Instant::now());
         r
     }
@@ -110,7 +116,7 @@ impl Real {
         if let Some((rx, tx, t0)) = self.last {
             let dt = at.duration_since(t0).as_secs_f32();
             if dt > 0.2 {
-                self.rate = rate_mbps(tx, snap.tx_bytes, dt, rx, snap.rx_bytes);
+                self.rate = (mbps(tx, snap.tx_bytes, dt), mbps(rx, snap.rx_bytes, dt));
             }
         }
         // keep the last container list when this poll did not ask for one
@@ -124,6 +130,12 @@ impl Real {
         }
         self.last = Some((snap.rx_bytes, snap.tx_bytes, at));
         self.snap = snap;
+    }
+
+    /// A poll that failed: the speed is unknown until there are two new readings.
+    pub fn missed(&mut self) {
+        self.last = None;
+        self.rate = (None, None);
     }
 
     pub fn push_sample(&mut self) {
@@ -140,6 +152,13 @@ impl Real {
             1.0 - self.snap.mem_free as f32 / self.snap.mem_total as f32
         }
     }
+}
+
+/// Speed between two readings of one counter. Unknown when a reading is missing or the counter
+/// went down (it wrapped or started again).
+fn mbps(before: Option<u64>, now: Option<u64>, seconds: f32) -> Option<f32> {
+    let bytes = now?.checked_sub(before?)?;
+    (seconds > 0.2).then(|| bytes as f32 * 8.0 / seconds / 1.0e6)
 }
 
 /// (upload, download) in Mbps from two byte-counter readings. A counter reset gives zero.
@@ -166,12 +185,17 @@ pub fn parse_info(v: &Value) -> (u64, f32, u64, u64) {
     (up, load, tot, free)
 }
 
-/// `/tmp/dhcp.leases`: `expiry mac ip hostname clientid` per line.
+pub fn valid_mac(s: &str) -> bool {
+    s.len() == 17 && s.split(':').count() == 6 && s.split(':').all(|p| p.len() == 2 && p.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// `/tmp/dhcp.leases`: `expiry mac ip hostname clientid` per line. IPv6 leases have a number in
+/// place of the MAC address; they belong to devices that are listed anyway and are left out.
 pub fn parse_leases(text: &str) -> Vec<Lease> {
     text.lines()
         .filter_map(|l| {
             let f: Vec<&str> = l.split_whitespace().collect();
-            if f.len() < 4 {
+            if f.len() < 4 || !valid_mac(f[1]) {
                 return None;
             }
             let name = if f[3] == "*" { f[2].to_string() } else { f[3].to_string() };
@@ -180,9 +204,9 @@ pub fn parse_leases(text: &str) -> Vec<Lease> {
         .collect()
 }
 
-pub fn parse_counters(v: &Value) -> (u64, u64) {
-    let g = |k: &str| v.pointer(&format!("/statistics/{k}")).and_then(|x| x.as_u64()).unwrap_or(0);
-    (g("rx_bytes"), g("tx_bytes"))
+/// (received, sent) bytes of one device.
+pub fn parse_counters(v: &Value) -> (Option<u64>, Option<u64>) {
+    (v["statistics"]["rx_bytes"].as_u64(), v["statistics"]["tx_bytes"].as_u64())
 }
 
 pub fn parse_wan_ip(v: &Value) -> Option<String> {
@@ -268,7 +292,7 @@ pub fn paused_from_sections(v: &Value) -> Vec<String> {
     let Some(map) = v.get("values").and_then(|x| x.as_object()) else { return vec![] };
     map.keys()
         .filter_map(|k| k.strip_prefix(PAUSE_PREFIX))
-        .filter(|h| h.len() == 12)
+        .filter(|h| h.len() == 12 && h.bytes().all(|b| b.is_ascii_hexdigit()))
         .map(|h| (0..6).map(|i| &h[i * 2..i * 2 + 2]).collect::<Vec<_>>().join(":"))
         .collect()
 }
@@ -277,10 +301,16 @@ pub struct Client {
     base: String,
     sid: String,
     agent: crate::http::Agent,
+    /// Empty: the device the router itself uses for its WAN.
     wan_dev: String,
+    /// The device of the reading before. Another one counts from another number.
+    last_wan: Mutex<Option<String>>,
     user: String,
     pass: String,
 }
+
+/// ubus status 5. Before autumn 2026 `file.read` also answers it for an empty file.
+const NO_DATA: &str = "no data";
 
 impl Client {
     pub fn new(url: &str, user: &str, pass: &str, wan_dev: &str) -> Self {
@@ -288,7 +318,7 @@ impl Client {
         let url = if url.starts_with("http") { url.to_string() } else { format!("http://{url}") };
         let base = if url.ends_with("/ubus") { url } else { format!("{url}/ubus") };
         let agent = crate::http::AgentBuilder::new().timeout(Duration::from_secs(8)).build();
-        Client { base, sid: NULL_SESSION.into(), agent, wan_dev: wan_dev.into(), user: user.into(), pass: pass.into() }
+        Client { base, sid: NULL_SESSION.into(), agent, wan_dev: wan_dev.trim().into(), last_wan: Mutex::new(None), user: user.into(), pass: pass.into() }
     }
 
     fn call(&self, obj: &str, method: &str, args: Value) -> Result<Value, String> {
@@ -308,6 +338,7 @@ impl Client {
             Some(0) => Ok(r.get(1).cloned().unwrap_or(Value::Null)),
             Some(6) => Err("access denied (wrong password or missing permission)".into()),
             Some(4) => Err("not available on this router".into()),
+            Some(5) => Err(NO_DATA.into()),
             Some(c) => Err(format!("ubus error code {c}")),
             None => Err("bad reply".into()),
         }
@@ -346,23 +377,38 @@ impl Client {
     pub fn snapshot(&self, with_docker: bool) -> Result<Snapshot, String> {
         let (hostname, model, release) = parse_board(&self.call("system", "board", json!({}))?);
         let (uptime_s, load1, mem_total, mem_free) = parse_info(&self.call("system", "info", json!({}))?);
-        let read = |path: &str| self.call("file", "read", json!({"path": path})).ok().and_then(|v| v.get("data").and_then(|d| d.as_str()).map(|s| s.to_string()));
-        let leases = read("/tmp/dhcp.leases").map(|t| parse_leases(&t)).unwrap_or_default();
+        let read = |path: &str| match self.call("file", "read", json!({"path": path})) {
+            Ok(v) => v["data"].as_str().map(String::from),
+            Err(e) if e == NO_DATA => Some(String::new()),
+            Err(_) => None,
+        };
+        let leases = read("/tmp/dhcp.leases").map(|t| parse_leases(&t));
         let temp_c = read("/sys/class/thermal/thermal_zone0/temp").and_then(|t| parse_temp(&t));
-        let (rx_bytes, tx_bytes) = self
-            .call("network.device", "status", json!({"name": self.wan_dev}))
-            .map(|v| parse_counters(&v))
-            .unwrap_or((0, 0));
-        let wan_ip = self.call("network.interface.wan", "status", json!({})).ok().and_then(|v| parse_wan_ip(&v));
+        let wan = self.call("network.interface.wan", "status", json!({})).unwrap_or(Value::Null);
+        let wan_ip = parse_wan_ip(&wan);
         let lan6 = self.call("network.interface.lan", "status", json!({})).map(|v| parse_lan_status(&v)).unwrap_or_default();
-        let firewall = self.call("uci", "get", json!({"config": "firewall"})).ok();
-        let paused = firewall.as_ref().map(paused_from_sections).unwrap_or_default();
+        let firewall = self.call("uci", "get", json!({"config": "firewall"})).ok().filter(|v| v["values"].is_object());
+        let paused = firewall.as_ref().map(paused_from_sections);
         let offload = firewall.as_ref().and_then(offload_from_sections);
         let containers = if with_docker { self.docker_ps().ok() } else { None };
         // `file.read` silently cuts /proc files at 4096 bytes; command output may be 256 KiB.
         // Asked for as rarely as the containers, the reply can be large.
         let conntrack = if with_docker { self.exec("/bin/cat", &["/proc/net/nf_conntrack"]).ok() } else { None };
+        // last, so that the slow questions above do not come between the counters and their time
+        let (rx_bytes, tx_bytes) = self.wan_counters(&wan);
         Ok(Snapshot { hostname, model, release, uptime_s, load1, mem_total, mem_free, leases, rx_bytes, tx_bytes, wan_ip, temp_c, paused, containers, conntrack, conntrack_asked: with_docker, lan6, offload })
+    }
+
+    /// (received, sent) bytes of the WAN device. When the device changes, for example after a
+    /// new dial-in, one reading is left out: the new counters do not continue the old ones.
+    fn wan_counters(&self, wan: &Value) -> (Option<u64>, Option<u64>) {
+        let device = if self.wan_dev.is_empty() { wan["l3_device"].as_str().unwrap_or_default() } else { &self.wan_dev };
+        let device = Some(device).filter(|d| !d.is_empty()).map(String::from);
+        let before = std::mem::replace(&mut *self.last_wan.lock().unwrap_or_else(|e| e.into_inner()), device.clone());
+        match device {
+            Some(d) if before.is_none() || before.as_ref() == Some(&d) => self.call("network.device", "status", json!({"name": d})).map(|v| parse_counters(&v)).unwrap_or_default(),
+            _ => (None, None),
+        }
     }
 
     fn reload_firewall(&self) -> Result<(), String> {
@@ -372,6 +418,9 @@ impl Client {
 
     /// Block or unblock one device's internet access with a named firewall rule.
     pub fn set_paused(&self, mac: &str, pause: bool) -> Result<String, String> {
+        if !valid_mac(mac) {
+            return Err("this is not a valid MAC address".into());
+        }
         let section = pause_section(mac);
         if pause {
             let vals = json!({"name": section, "src": "lan", "dest": "wan", "src_mac": mac.to_uppercase(), "target": "REJECT"});
@@ -586,6 +635,10 @@ pub struct MockState {
     pub speed_file: Option<u64>,
     /// Added to every transfer of the speed test, for a router that is slow to start programs.
     pub speed_delay: Duration,
+    /// The WAN device; empty stands for `eth0`.
+    pub wan_dev: String,
+    /// Questions that fail, as `object method` or, for files, the path.
+    pub broken: Vec<&'static str>,
 }
 
 /// How long a pretend transfer takes: 100 Mbps down and 40 Mbps up for each connection.
@@ -616,6 +669,7 @@ fn mock_reply(req: &Value, started: Instant, st: &Mutex<MockState>) -> Value {
             }
         }
         _ if sid == NULL_SESSION => json!([6]),
+        _ if s.broken.iter().any(|b| *b == format!("{obj} {method}") || args["path"] == **b) => json!([9]),
         ("system", "board") => json!([0, {"hostname": "mock-gateway", "model": "Mock x86 Gateway", "release": {"distribution": "OpenWrt", "version": "23.05.5", "description": "OpenWrt 23.05.5 (mock)"}}]),
         ("system", "info") => json!([0, {"uptime": 3_650_000 + secs as u64, "load": [(0.42 * 65536.0) as u64, 20000, 15000], "memory": {"total": 16_200_000_000u64, "free": 9_000_000_000u64, "available": 11_000_000_000u64}}]),
         ("system", "reboot") => {
@@ -678,10 +732,14 @@ fn mock_reply(req: &Value, started: Instant, st: &Mutex<MockState>) -> Value {
             let wob = 1.0 + 0.3 * (secs * 0.7).sin();
             let rx = 5_000_000_000u64 + (secs * 5_000_000.0 * wob) as u64;
             let tx = 900_000_000u64 + (secs * 1_000_000.0 * wob) as u64;
-            json!([0, {"up": true, "statistics": {"rx_bytes": rx, "tx_bytes": tx}}])
+            let wan = if s.wan_dev.is_empty() { "eth0" } else { &s.wan_dev };
+            match args["name"].as_str() {
+                Some(n) if n == wan => json!([0, {"up": true, "statistics": {"rx_bytes": rx, "tx_bytes": tx}}]),
+                _ => json!([2]),
+            }
         }
         ("network.interface.lan", "status") => json!([0, {"up": true, "ipv6-prefix-assignment": [{"address": "2001:db8:77:10::", "mask": 60, "local-address": {"address": "2001:db8:77:10::1", "mask": 60}}]}]),
-        ("network.interface.wan", "status") => json!([0, {"up": true, "ipv4-address": [{"address": "203.0.113.77", "mask": 24}]}]),
+        ("network.interface.wan", "status") => json!([0, {"up": true, "l3_device": if s.wan_dev.is_empty() { "eth0" } else { &s.wan_dev }, "ipv4-address": [{"address": "203.0.113.77", "mask": 24}]}]),
         ("network.interface.wan", m @ ("up" | "down")) => {
             s.log.push(format!("wan {m}"));
             json!([0, {}])
@@ -801,7 +859,8 @@ mod tests {
         let (up, load, tot, free) = parse_info(&json!({"uptime": 90, "load": [65536, 0, 0], "memory": {"total": 100, "free": 10, "available": 40}}));
         assert_eq!((up, tot, free), (90, 100, 40));
         assert!((load - 1.0).abs() < 1e-6);
-        assert_eq!(parse_counters(&json!({"statistics": {"rx_bytes": 7, "tx_bytes": 3}})), (7, 3));
+        assert_eq!(parse_counters(&json!({"statistics": {"rx_bytes": 7, "tx_bytes": 3}})), (Some(7), Some(3)));
+        assert_eq!(parse_counters(&json!({"up": true})), (None, None));
         assert_eq!(
             parse_board(&json!({"hostname": "r", "model": "m", "release": {"description": "OpenWrt"}})),
             ("r".to_string(), "m".to_string(), "OpenWrt".to_string())
@@ -872,9 +931,9 @@ mod tests {
         let c = logged_in(addr);
         let s = c.snapshot(true).expect("snapshot");
         assert_eq!(s.hostname, "mock-gateway");
-        assert_eq!(s.leases.len(), 3);
+        assert_eq!(s.leases.unwrap().len(), 3);
         assert!(s.uptime_s > 3_000_000);
-        assert!(s.rx_bytes > 0);
+        assert!(s.rx_bytes > Some(0));
         assert_eq!(s.wan_ip.as_deref(), Some("203.0.113.77"));
         assert_eq!(s.temp_c, Some(46.0));
         assert_eq!(s.lan6, vec!["2001:db8:77:10::".parse::<Ipv6Addr>().unwrap()]);
@@ -893,7 +952,7 @@ mod tests {
         let c = logged_in(addr);
         c.run(&Cmd::Pause { mac: "02:4C:AB:00:00:0A".into(), pause: true }).unwrap();
         assert_eq!(st.lock().unwrap().rules, vec!["rustylab_pause_024CAB00000A".to_string()]);
-        assert_eq!(c.snapshot(false).unwrap().paused, vec!["02:4C:AB:00:00:0A".to_string()]);
+        assert_eq!(c.snapshot(false).unwrap().paused, Some(vec!["02:4C:AB:00:00:0A".to_string()]));
         assert!(st.lock().unwrap().log.iter().any(|l| l.contains("firewall reload")));
         c.run(&Cmd::Pause { mac: "02:4C:AB:00:00:0A".into(), pause: false }).unwrap();
         assert!(st.lock().unwrap().rules.is_empty());
@@ -991,6 +1050,87 @@ mod tests {
     fn reads_the_ping_summary() {
         assert_eq!(parse_ping("64 bytes from 192.0.2.1\nround-trip min/avg/max = 16.426/17.036/17.466 ms\n"), Some(17.036));
         assert_eq!(parse_ping("5 packets transmitted, 0 packets received, 100% packet loss\n"), None);
+    }
+
+    fn counted(rx: Option<u64>) -> Snapshot {
+        Snapshot { rx_bytes: rx, tx_bytes: rx, ..Default::default() }
+    }
+
+    #[test]
+    fn a_missing_counter_leaves_a_gap_and_no_spike() {
+        let t = Instant::now();
+        let at = |s| t + Duration::from_secs(s);
+        let mut r = Real::new(counted(Some(5_000_000_000)));
+        assert_eq!(r.rate, (None, None), "one reading is not a speed");
+        r.last = Some((Some(5_000_000_000), Some(5_000_000_000), t));
+        r.update(counted(Some(5_001_000_000)), at(1));
+        assert_eq!(r.rate, (Some(8.0), Some(8.0)));
+        r.push_sample();
+        r.update(counted(None), at(2));
+        r.push_sample();
+        r.update(counted(Some(5_003_000_000)), at(3));
+        r.push_sample();
+        r.update(counted(Some(5_004_000_000)), at(4));
+        r.push_sample();
+        r.missed();
+        r.push_sample();
+        r.update(counted(Some(5_009_000_000)), at(9));
+        r.push_sample();
+        let down: Vec<_> = r.hist.iter().map(|h| h.1).collect();
+        assert_eq!(down, [Some(8.0), None, None, Some(8.0), None, None]);
+    }
+
+    #[test]
+    fn what_could_not_be_read_stays_unknown() {
+        let (addr, st) = serve_mock_state("127.0.0.1:0").unwrap();
+        let c = logged_in(addr);
+        st.lock().unwrap().broken = vec!["/tmp/dhcp.leases", "network.device status", "uci get"];
+        let s = c.snapshot(false).unwrap();
+        assert_eq!((s.leases, s.rx_bytes, s.tx_bytes, s.paused, s.offload), (None, None, None, None, None));
+        st.lock().unwrap().broken.clear();
+        let s = c.snapshot(false).unwrap();
+        assert_eq!((s.leases.unwrap().len(), s.paused), (3, Some(vec![])));
+        assert!(s.rx_bytes.is_some());
+    }
+
+    #[test]
+    fn the_router_names_its_wan_device() {
+        let (addr, st) = serve_mock_state("127.0.0.1:0").unwrap();
+        let client = |dev: &str| {
+            let mut c = Client::new(&format!("http://{addr}"), MOCK_USER, MOCK_PASS, dev);
+            c.login().unwrap();
+            c
+        };
+        st.lock().unwrap().wan_dev = "pppoe-wan".into();
+        let c = client("");
+        assert!(c.snapshot(false).unwrap().rx_bytes.is_some());
+        assert_eq!(client("eth0").snapshot(false).unwrap().rx_bytes, None, "a wrong name is not a zero");
+        // another device: one reading is left out, so no speed is computed across the change
+        st.lock().unwrap().wan_dev = "wwan0".into();
+        assert_eq!(c.snapshot(false).unwrap().rx_bytes, None);
+        assert!(c.snapshot(false).unwrap().rx_bytes.is_some());
+    }
+
+    #[test]
+    fn ipv6_leases_are_not_devices() {
+        let text = "1767000000 02:4c:ab:00:00:0a 192.168.1.10 studio-mac *\nduid 00:01:00:01:02:03\n1767000000 11259375 2001:db8::15 phone-pro 00:01:00:01\n1767000000 [0] 2001:db8::16 * *\n";
+        let l = parse_leases(text);
+        assert_eq!(l.len(), 1);
+        assert_eq!(l[0].hostname, "studio-mac");
+    }
+
+    #[test]
+    fn only_a_mac_address_can_be_paused() {
+        let (addr, st) = serve_mock_state("127.0.0.1:0").unwrap();
+        let c = logged_in(addr);
+        for bad in ["", "11259375", "02:4C:AB:00:00", "02:4C:AB:00:00:0G", "02:4C:AB:00:00:0A "] {
+            for pause in [true, false] {
+                assert!(c.set_paused(bad, pause).is_err(), "{bad}");
+            }
+        }
+        assert!(st.lock().unwrap().log.is_empty(), "nothing may reach the router");
+        // names in the firewall are not trusted either
+        assert!(paused_from_sections(&json!({"values": {"rustylab_pause_ééé024CAB": {}, "rustylab_pause_024CAB0000ZZ": {}}})).is_empty());
     }
 
     #[test]
