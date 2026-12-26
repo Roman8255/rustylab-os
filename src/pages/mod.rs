@@ -3,6 +3,7 @@ pub mod console;
 pub mod docker;
 pub mod drive;
 pub mod hardware;
+pub mod messages;
 pub mod overview;
 pub mod policy;
 pub mod proxy;
@@ -13,6 +14,9 @@ pub mod speed;
 pub mod timeline;
 pub mod topology;
 pub mod traffic;
+
+#[cfg(test)]
+mod real_tests;
 
 use crate::sim::Sim;
 use crate::{Module, State};
