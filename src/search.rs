@@ -12,8 +12,11 @@ pub enum Action {
     Page(Module, usize),
     /// Open Settings and scroll to this card.
     Setting(usize),
+    /// A device or container of the sample home.
     Client(usize),
-    Container,
+    Container(usize),
+    /// Open the page with a filter: how a real device or container is found.
+    Find(Module, String),
     Console(usize),
     ToggleTheme,
     ToggleLive,
@@ -52,10 +55,21 @@ pub const SETTINGS: &[(&str, &str, &str, usize)] = &[
     ("Data source", "About", "sample simulated", 5),
 ];
 
-pub fn items(sim: &Sim) -> Vec<Item> {
+impl Item {
+    /// Title and second text as shown. Names of devices and containers are never translated.
+    fn shown(&self) -> (String, String) {
+        if matches!(self.group, "Devices" | "Containers") {
+            return (self.title.clone(), self.sub.clone());
+        }
+        (crate::i18n::tr(&self.title), crate::i18n::tr(&self.sub))
+    }
+}
+
+/// Everything that can be opened or done right now.
+pub fn items(sim: &Sim, st: &State) -> Vec<Item> {
     let mut v = Vec::new();
-    for m in Module::ALL {
-        let tabs = m.tabs();
+    for m in Module::ALL.into_iter().filter(|m| crate::pages::router::available(sim, st, *m)) {
+        let tabs = crate::pages::router::tabs(st, m);
         v.push(Item { group: "Pages", title: m.name().into(), sub: String::new(), keys: String::new(), icon: m.icon(), action: Action::Page(m, 0) });
         if tabs.len() > 1 {
             for (i, t) in tabs.iter().enumerate() {
@@ -64,21 +78,43 @@ pub fn items(sim: &Sim) -> Vec<Item> {
             }
         }
     }
-    for (t, sec, keys, card) in SETTINGS {
+    // the access tokens are only made-up ones
+    for (t, sec, keys, card) in SETTINGS.iter().filter(|s| st.sample || s.3 != 4) {
         v.push(Item { group: "Settings", title: (*t).into(), sub: (*sec).into(), keys: (*keys).into(), icon: Icon::Gear, action: Action::Setting(*card) });
     }
     v.push(Item { group: "Actions", title: "Switch light / dark theme".into(), sub: String::new(), keys: "toggle appearance".into(), icon: Icon::Theme, action: Action::ToggleTheme });
     v.push(Item { group: "Actions", title: "Pause / resume live refresh".into(), sub: String::new(), keys: "realtime".into(), icon: Icon::Pause, action: Action::ToggleLive });
-    for (i, (n, d, ic, _)) in crate::pages::console::ACTIONS.iter().enumerate() {
-        v.push(Item { group: "Actions", title: (*n).into(), sub: (*d).into(), keys: String::new(), icon: *ic, action: Action::Console(i) });
+    for i in crate::pages::console::offered(sim, st) {
+        let (n, d, icon, _) = crate::pages::console::ACTIONS[i];
+        v.push(Item { group: "Actions", title: n.into(), sub: d.into(), keys: String::new(), icon, action: Action::Console(i) });
+    }
+    if !st.sample {
+        real_items(sim, st, &mut v);
+        return v;
     }
     for (i, d) in sim.devices.iter().enumerate() {
         v.push(Item { group: "Devices", title: d.name.into(), sub: format!("{}  {}", d.ip, d.mac), keys: d.model.into(), icon: Icon::Laptop, action: Action::Client(i) });
     }
-    for c in &sim.containers {
-        v.push(Item { group: "Containers", title: c.name.into(), sub: c.image.into(), keys: "docker".into(), icon: Icon::Box, action: Action::Container });
+    for (i, c) in sim.containers.iter().enumerate() {
+        v.push(Item { group: "Containers", title: c.name.into(), sub: c.image.into(), keys: "docker".into(), icon: Icon::Box, action: Action::Container(i) });
     }
     v
+}
+
+/// What the connected router reported.
+fn real_items(sim: &Sim, st: &State, v: &mut Vec<Item>) {
+    let Some((kind, live)) = &st.rt else { return };
+    for c in live.status.iter().flat_map(|s| s.clients.iter().flatten()) {
+        let Some(title) = [&c.name, &c.ip, &c.mac].into_iter().find(|t| !t.is_empty()) else { continue };
+        // an address without a name can be the start of another one, its MAC cannot
+        let filter = if c.name.is_empty() && !c.mac.is_empty() { &c.mac } else { title };
+        v.push(Item { group: "Devices", title: title.clone(), sub: format!("{}  {}", c.ip, c.mac), keys: c.link.clone(), icon: Icon::Laptop, action: Action::Find(Module::Clients, filter.clone()) });
+    }
+    if kind.is_none() {
+        for c in sim.real.iter().flat_map(|r| r.snap.containers.iter().flatten()) {
+            v.push(Item { group: "Containers", title: c.name.clone(), sub: c.image.clone(), keys: "docker".into(), icon: Icon::Box, action: Action::Find(Module::Docker, c.name.clone()) });
+        }
+    }
 }
 
 /// Score of an item for a query: 0 means no match. Every word must appear somewhere.
@@ -87,9 +123,10 @@ pub fn score(item: &Item, query: &str) -> u32 {
     if q.is_empty() {
         return 1;
     }
-    let title = crate::i18n::tr(&item.title).to_lowercase();
+    let (title, sub) = item.shown();
+    let title = title.to_lowercase();
     let title_en = item.title.to_lowercase();
-    let hay = format!("{} {} {} {} {}", title, title_en, crate::i18n::tr(&item.sub).to_lowercase(), item.sub.to_lowercase(), item.keys.to_lowercase());
+    let hay = format!("{} {} {} {} {}", title, title_en, sub.to_lowercase(), item.sub.to_lowercase(), item.keys.to_lowercase());
     let mut s = 0;
     for w in q.split_whitespace() {
         if !hay.contains(w) {
@@ -100,9 +137,9 @@ pub fn score(item: &Item, query: &str) -> u32 {
     s
 }
 
-pub fn results(sim: &Sim, query: &str) -> Vec<Item> {
+pub fn results(sim: &Sim, st: &State, query: &str) -> Vec<Item> {
     let q = query.trim();
-    let mut all: Vec<(u32, usize, Item)> = items(sim).into_iter().enumerate().filter_map(|(i, it)| {
+    let mut all: Vec<(u32, usize, Item)> = items(sim, st).into_iter().enumerate().filter_map(|(i, it)| {
         // with nothing typed, only show pages, settings and actions
         if q.is_empty() && matches!(it.group, "Devices" | "Containers") {
             return None;
@@ -131,6 +168,10 @@ pub fn shortcut_label() -> &'static str {
 
 /// Handles the open shortcut. Call once per frame before drawing.
 pub fn handle_shortcut(ctx: &egui::Context, st: &mut State) {
+    // a question on screen comes first
+    if st.confirm.is_some() {
+        return;
+    }
     let pressed = ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::K))
         || (!st.search_open && !ctx.egui_wants_keyboard_input() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Slash)));
     if pressed {
@@ -155,11 +196,16 @@ fn run(action: Action, sim: &mut Sim, st: &mut State, ctx: &egui::Context) {
             st.cl_sel = Some(i);
             st.go(Module::Clients, 0);
         }
-        Action::Container => st.go(Module::Docker, 0),
-        Action::Console(i) => {
-            let (n, d, _, confirm) = crate::pages::console::ACTIONS[i];
-            if confirm { st.confirm = Some((format!("{n}: {d}"), i)); } else { crate::pages::console::run_action(sim, st, i, now); }
+        Action::Container(i) => {
+            st.dk_sel = i;
+            st.docker_filter.clear();
+            st.go(Module::Docker, 0);
         }
+        Action::Find(m, name) => {
+            if m == Module::Docker { st.docker_filter = name; } else { st.cl_query = name; }
+            st.go(m, 0);
+        }
+        Action::Console(i) => crate::pages::console::start(sim, st, i, now),
         Action::ToggleTheme => {
             st.dark = !st.dark;
             st.theme_pref = if st.dark { 2 } else { 1 };
@@ -176,11 +222,7 @@ pub fn show(ctx: &egui::Context, sim: &mut Sim, st: &mut State) {
     let dark = ctx.global_style().visuals.dark_mode;
     let p = theme::pal_for(dark);
     let screen = ctx.content_rect();
-    let mut list = results(sim, &st.search);
-    if !st.sample {
-        list.retain(|i| !matches!(i.group, "Devices" | "Containers"));
-        list.retain(|i| !matches!(i.action, Action::Page(m, _) if !crate::pages::router::available(sim, st, m)));
-    }
+    let list = results(sim, st, &st.search);
     if st.search_sel >= list.len() {
         st.search_sel = list.len().saturating_sub(1);
     }
@@ -258,12 +300,12 @@ pub fn show(ctx: &egui::Context, sim: &mut Sim, st: &mut State) {
                             let tile = Rect::from_center_size(pos2(row.left() + 26.0, row.center().y), vec2(28.0, 28.0));
                             ui.painter().rect_filled(tile, 8.0, if sel { p.surface } else { p.subtle });
                             icons::draw(ui.painter(), it.icon, tile.shrink(6.0), if sel { p.blue } else { p.ink2 });
-                            let title = crate::i18n::tr(&it.title);
+                            let (title, sub) = it.shown();
+                            let title = crate::widgets::fit(ui, &title, 14.0, row.width() - 70.0);
                             let galley = ui.painter().layout_no_wrap(title, FontId::proportional(14.0), if sel { p.blue } else { p.ink });
                             let tw = galley.size().x;
                             ui.painter().galley(pos2(row.left() + 50.0, row.center().y - galley.size().y / 2.0), galley, p.ink);
-                            if !it.sub.is_empty() {
-                                let sub = crate::i18n::tr(&it.sub);
+                            if !sub.is_empty() {
                                 let max = (row.width() - 50.0 - tw - 30.0).max(0.0);
                                 if max > 60.0 {
                                     let mut s = sub.clone();
@@ -311,8 +353,12 @@ pub fn show(ctx: &egui::Context, sim: &mut Sim, st: &mut State) {
 mod tests {
     use super::*;
 
+    fn sample() -> State {
+        State { sample: true, ..State::default() }
+    }
+
     fn titles(q: &str) -> Vec<String> {
-        results(&Sim::new(), q).into_iter().map(|i| i.title).collect()
+        results(&Sim::new(), &sample(), q).into_iter().map(|i| i.title).collect()
     }
 
     #[test]
@@ -333,7 +379,7 @@ mod tests {
 
     #[test]
     fn empty_query_lists_pages_settings_and_actions_only() {
-        let r = results(&Sim::new(), "");
+        let r = results(&Sim::new(), &sample(), "");
         assert!(r.iter().any(|i| i.group == "Settings"));
         assert!(r.iter().all(|i| i.group != "Devices" && i.group != "Containers"));
         assert!(titles("zzzz-nothing").is_empty());
