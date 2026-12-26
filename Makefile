@@ -1,5 +1,5 @@
 # Short names for the scripts in scripts/. Run `make help`.
-.PHONY: help run demo build build-app build-agent test test-docker test-capture start-agent stop-agent start-mock stop-mock status screenshot screenshots docker-test docker-shot docker-agent package-router allow-speed-test clean
+.PHONY: help run demo build build-app build-agent test test-docker test-capture start-agent stop-agent start-mock stop-mock status screenshot screenshots docker-test docker-shot docker-agent docker-openwrt package-router allow-speed-test clean
 
 help:
 	@echo "make run             window app"
@@ -15,6 +15,7 @@ help:
 	@echo "make status          what is running"
 	@echo "make screenshot      save shots/now.png"
 	@echo "make screenshots     the README pictures -> shots/readme/"
+	@echo "make docker-openwrt   OpenWrt in Docker with the router agent inside (http://127.0.0.1:4180)"
 	@echo "make package-router  static agent for a router -> dist/rustylab-os (Docker)"
 	@echo "make allow-speed-test HOST=root@192.168.1.1   let the speed test run on a router"
 	@echo "make virus-scan      antivirus check of the source (ClamAV)"
@@ -38,6 +39,7 @@ screenshots:    ; @scripts/screenshots.sh
 docker-test:    ; @scripts/docker.sh test
 docker-shot:    ; @scripts/docker.sh shot
 docker-agent:   ; @scripts/docker.sh agent
+docker-openwrt: ; @scripts/docker.sh openwrt
 package-router: ; @scripts/package-router.sh
 allow-speed-test: ; @scripts/allow-speed-test.sh $(HOST)
 virus-scan:     ; @scripts/virus-scan.sh
