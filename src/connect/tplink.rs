@@ -26,9 +26,7 @@ const TIMEOUT: Duration = Duration::from_secs(8);
 const UNSUPPORTED: &str = "this TP-Link firmware uses a login this connector does not support";
 
 pub fn connect(config: &Config) -> Result<Box<dyn Connector>, String> {
-    let mut router = TpLink::new(config)?;
-    router.session = Some(router.login()?);
-    Ok(Box::new(router))
+    Ok(Box::new(TpLink::new(config)?))
 }
 
 struct RsaKey {
@@ -645,9 +643,20 @@ mod tests {
     fn signs_in_again_after_timeout() {
         let (config, router) = serve(sample());
         let mut tp = connect(&config).unwrap();
+        assert!(tp.poll().is_ok());
         router.lock().unwrap().expire = true;
         assert!(tp.poll().is_ok());
         assert_eq!(router.lock().unwrap().logins, 2);
+    }
+
+    #[test]
+    fn a_router_that_is_off_at_the_start_is_found_later() {
+        let (config, router) = serve(Router { redirect: true, ..sample() });
+        let mut tp = connect(&config).unwrap();
+        assert!(tp.poll().is_err());
+        router.lock().unwrap().redirect = false;
+        assert!(tp.poll().is_ok());
+        assert_eq!(router.lock().unwrap().logins, 1);
     }
 
     #[test]
@@ -716,7 +725,7 @@ mod tests {
         let config = Config { host, user: String::new(), password: PASSWORD.into() };
         let mut tp = TpLink::new(&config).unwrap();
         for _ in 0..3 {
-            let error = tp.login().err().unwrap();
+            let error = tp.poll().err().unwrap();
             assert!(error.contains("check the password") && error.contains("9 attempts"), "{error}");
             assert!(!error.contains(PASSWORD));
         }
@@ -725,7 +734,7 @@ mod tests {
 
     #[test]
     fn says_when_the_firmware_is_not_supported() {
-        let error = |router| connect(&serve(router).0).err().unwrap();
+        let error = |router| connect(&serve(router).0).unwrap().poll().err().unwrap();
         assert!(error(Router { password_key: Some("f".repeat(512)), ..Router::default() }).contains("2048-bit"));
         assert!(error(Router { password_key: Some("nonsense".into()), ..Router::default() }).contains("does not support"));
         assert!(error(Router { redirect: true, ..Router::default() }).contains("HTTPS"));
