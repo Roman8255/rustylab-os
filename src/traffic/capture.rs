@@ -1,7 +1,8 @@
 //! Live capture on the router: `tcpdump` writes pcap to a pipe, we keep the latest packets.
 //!
 //! Off until [`Capture::start`] is called, stops by itself after [`MAX_RUN`], and never
-//! leaves a `tcpdump` behind: stop, the time limit and drop all kill and reap it.
+//! leaves a `tcpdump` behind: stop, the time limit and drop all end and reap it. It is asked
+//! politely first, because only then it says how many packets the kernel dropped.
 use super::flows::Store;
 use super::pcap;
 use std::io::Read;
@@ -10,12 +11,14 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// A capture stops by itself after this long.
 pub const MAX_RUN: Duration = Duration::from_secs(600);
 /// How much of `tcpdump`'s error output is kept.
 const STDERR_LIMIT: usize = 2048;
+/// How long `tcpdump` may take to end by itself before it is killed.
+const POLITE: Duration = Duration::from_millis(1500);
 
 /// What a capture is narrowed to. There are no free-form expressions: a preset is built
 /// from parsed values only, and printed again from them for `tcpdump`.
@@ -108,6 +111,11 @@ pub trait Proc: Send + Sync {
     fn stop(&self);
     /// What it complained about; asked only after `stop`.
     fn message(&self) -> String;
+    /// Packets the kernel dropped because the program was too slow, if it said so; asked only
+    /// after `stop`.
+    fn kernel_dropped(&self) -> Option<u64> {
+        None
+    }
 }
 
 /// A started source: pcap bytes plus the handle that ends them.
@@ -142,6 +150,24 @@ struct TcpdumpProc {
 impl Proc for TcpdumpProc {
     fn stop(&self) {
         let mut child = lock(&self.child);
+        // Once it was waited for, its number may belong to another program.
+        if matches!(child.try_wait(), Ok(Some(_))) {
+            return;
+        }
+        let asked = Command::new("kill")
+            .args(["-TERM", &child.id().to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        let until = Instant::now() + POLITE;
+        while asked && Instant::now() < until {
+            if matches!(child.try_wait(), Ok(Some(_))) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
         let _ = child.kill();
         let _ = child.wait();
     }
@@ -151,6 +177,18 @@ impl Proc for TcpdumpProc {
         let _ = lock(&self.stderr_done).recv_timeout(Duration::from_millis(500));
         String::from_utf8_lossy(&lock(&self.stderr)).trim().to_string()
     }
+
+    fn kernel_dropped(&self) -> Option<u64> {
+        parse_kernel_dropped(&self.message())
+    }
+}
+
+/// From the last words of `tcpdump`: `3 packets dropped by kernel`.
+fn parse_kernel_dropped(text: &str) -> Option<u64> {
+    text.lines().find_map(|l| {
+        let (n, what) = l.trim().split_once(' ')?;
+        matches!(what, "packets dropped by kernel" | "packet dropped by kernel").then(|| n.parse().ok())?
+    })
 }
 
 impl Drop for TcpdumpProc {
@@ -180,7 +218,7 @@ impl Source for Tcpdump {
         let tail = Arc::new(Mutex::new(Vec::new()));
         let (done_tx, done_rx) = mpsc::channel();
         let keep = tail.clone();
-        std::thread::spawn(move || {
+        let drain = std::thread::Builder::new().spawn(move || {
             let mut buf = [0u8; 512];
             // keep draining after the limit, so tcpdump never blocks on a full pipe
             while let Ok(n @ 1..) = err.read(&mut buf) {
@@ -190,10 +228,17 @@ impl Source for Tcpdump {
             }
             let _ = done_tx.send(());
         });
+        if drain.is_err() {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(NO_THREAD.into());
+        }
         let proc = TcpdumpProc { child: Mutex::new(child), stderr: tail, stderr_done: Mutex::new(done_rx) };
         Ok(Session { out: Box::new(out), proc: Arc::new(proc) })
     }
 }
+
+const NO_THREAD: &str = "the router has no room for another thread";
 
 /// An interface name, never something tcpdump could read as an option.
 pub fn valid_iface(s: &str) -> bool {
@@ -212,12 +257,26 @@ struct State {
     error: Option<String>,
     /// What the latest run was started with.
     preset: Preset,
+    /// What `tcpdump` said at the end of the latest run.
+    kernel_dropped: Option<u64>,
 }
 
 #[derive(Default)]
 struct Inner {
     state: Mutex<State>,
     changed: Condvar,
+}
+
+impl Inner {
+    /// Ends the program of run `gen` and keeps its count. Call without the state's lock.
+    fn end(&self, gen: u64, proc: &dyn Proc) {
+        proc.stop();
+        let dropped = proc.kernel_dropped();
+        let mut st = lock(&self.state);
+        if st.gen == gen {
+            st.kernel_dropped = dropped;
+        }
+    }
 }
 
 pub struct Capture {
@@ -257,6 +316,11 @@ impl Capture {
         lock(&self.inner.state).preset
     }
 
+    /// Packets the kernel dropped in the latest run; `None` while it runs or if unknown.
+    pub fn kernel_dropped(&self) -> Option<u64> {
+        lock(&self.inner.state).kernel_dropped
+    }
+
     /// Starts capturing. Does nothing if it already runs with the same preset.
     pub fn start(&self, preset: Preset) -> Result<(), String> {
         let mut st = lock(&self.inner.state);
@@ -284,15 +348,17 @@ impl Capture {
         st.gen += 1;
         st.error = None;
         st.preset = preset;
+        st.kernel_dropped = None;
         st.running = Some(session.proc.clone());
         let gen = st.gen;
         drop(st);
 
         let (inner, store, out, proc) = (self.inner.clone(), self.store.clone(), session.out, session.proc);
-        std::thread::spawn(move || read_loop(&inner, &store, gen, out, proc.as_ref()));
+        let reader = std::thread::Builder::new().spawn(move || read_loop(&inner, &store, gen, out, proc.as_ref()));
 
         let (inner, max) = (self.inner.clone(), self.max_run);
-        std::thread::spawn(move || {
+        // Without the timer nothing would end the run, so both threads are needed.
+        let timer = std::thread::Builder::new().spawn(move || {
             let st = lock(&inner.state);
             let (mut st, wait) = inner
                 .changed
@@ -302,25 +368,36 @@ impl Capture {
                 let proc = st.running.take();
                 drop(st);
                 if let Some(p) = proc {
-                    p.stop();
+                    inner.end(gen, p.as_ref());
                 }
             }
         });
+        if reader.is_err() || timer.is_err() {
+            self.stop();
+            lock(&self.inner.state).error = Some(NO_THREAD.into());
+            return Err(NO_THREAD.into());
+        }
         Ok(())
     }
 
     /// Stops capturing; what was captured stays.
     pub fn stop(&self) {
-        let proc = lock(&self.inner.state).running.take();
+        let (proc, gen) = {
+            let mut st = lock(&self.inner.state);
+            (st.running.take(), st.gen)
+        };
         self.inner.changed.notify_all();
         if let Some(p) = proc {
-            p.stop();
+            self.inner.end(gen, p.as_ref());
         }
     }
 
     /// Forgets the captured packets (and an old error). A running capture goes on.
     pub fn clear(&self) {
-        lock(&self.inner.state).error = None;
+        {
+            let mut st = lock(&self.inner.state);
+            (st.error, st.kernel_dropped) = (None, None);
+        }
         lock(&self.store).clear();
     }
 }
@@ -341,10 +418,11 @@ fn read_loop(inner: &Inner, store: &Mutex<Store>, gen: u64, out: Box<dyn Read + 
             match r.next_packet() {
                 Ok(Some(p)) => {
                     let st = lock(&inner.state);
-                    if !current(&st) {
-                        break None;
+                    if current(&st) {
+                        lock(store).push(p);
                     }
-                    lock(store).push(p);
+                    // After a stop we read on to the end: a closed pipe would kill tcpdump
+                    // before it has said how many packets were lost.
                 }
                 Ok(None) => break None,
                 Err(e) => break Some(e),
@@ -355,7 +433,7 @@ fn read_loop(inner: &Inner, store: &Mutex<Store>, gen: u64, out: Box<dyn Read + 
         return; // we asked for it
     }
     // It ended on its own: that is always an error. Its own words explain it best.
-    proc.stop();
+    inner.end(gen, proc);
     let said = proc.message();
     let text = match (said.is_empty(), failed) {
         (false, _) => format!("tcpdump: {said}"),
@@ -613,6 +691,14 @@ mod tests {
         assert_eq!(*lock(&presets), vec![Preset::Dns, Preset::All]);
     }
 
+    #[test]
+    fn the_count_of_the_kernel_is_read_from_the_last_words() {
+        let text = "tcpdump: listening on br-lan\n5 packets captured\n7 packets received by filter\n1 packet dropped by kernel";
+        assert_eq!(parse_kernel_dropped(text), Some(1));
+        assert_eq!(parse_kernel_dropped("0 packets dropped by kernel\n"), Some(0));
+        assert_eq!(parse_kernel_dropped("x packets dropped by kernel\npermission denied"), None);
+    }
+
     #[cfg(unix)]
     mod process {
         use super::*;
@@ -627,6 +713,41 @@ mod tests {
 
         fn real(program: PathBuf, max: Duration) -> Capture {
             Capture::new(Arc::new(Tcpdump { program }), "br-lan", 4180, max)
+        }
+
+        #[test]
+        fn a_stopped_program_may_say_what_the_kernel_dropped() {
+            // like tcpdump: writes on, and reports only when asked to end. A closed pipe would end it silently.
+            let chatter = r#"trap 'head -c 200000 /dev/zero; printf "9 packets captured\n12 packets received by filter\n3 packets dropped by kernel\n" >&2; exit 0' TERM
+echo listening >&2
+while :; do sleep 0.05; done"#;
+            let ready = std::env::temp_dir().join(format!("rustylab-ready-{}", std::process::id()));
+            let _ = std::fs::remove_file(&ready);
+            let c = real(script("polite", &chatter.replace("echo listening >&2", &format!("echo listening >&2\n: > '{}'", ready.display()))), MAX_RUN);
+            c.start(Preset::All).unwrap();
+            assert!(wait_for(|| ready.exists()));
+            assert_eq!(c.kernel_dropped(), None);
+            c.stop();
+            assert_eq!((c.kernel_dropped(), c.error()), (Some(3), None));
+            c.clear();
+            assert_eq!(c.kernel_dropped(), None);
+            let _ = std::fs::remove_file(ready);
+        }
+
+        #[test]
+        fn a_program_that_does_not_listen_is_killed() {
+            let ready = std::env::temp_dir().join(format!("rustylab-deaf-{}", std::process::id()));
+            let _ = std::fs::remove_file(&ready);
+            let c = real(script("deaf", &format!("trap '' TERM\necho $$ > '{0}.tmp'\nmv '{0}.tmp' '{0}'\nexec sleep 60", ready.display())), MAX_RUN);
+            c.start(Preset::All).unwrap();
+            assert!(wait_for(|| ready.exists()));
+            let pid = std::fs::read_to_string(&ready).unwrap().trim().to_string();
+            let began = Instant::now();
+            c.stop();
+            assert!(began.elapsed() < POLITE + Duration::from_secs(3));
+            assert!(!alive(&pid));
+            assert_eq!(c.kernel_dropped(), None);
+            let _ = std::fs::remove_file(ready);
         }
 
         fn alive(pid: &str) -> bool {

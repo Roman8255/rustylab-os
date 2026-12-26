@@ -34,21 +34,25 @@ nf_conntrack ──> conntrack::parse ──> Flow ──> Connections
 
 | Request | Answer |
 |---|---|
-| `GET /api/traffic/status` | `{"running","iface","preset":{"kind","value"},"home6":[..],"offload":true\|false\|null,"error","count","next_seq","dropped"}` |
+| `GET /api/traffic/status` | `{"running","iface","preset":{"kind","value"},"home6":[..],"offload":true\|false\|null,"error","count","next_seq","dropped","kernel_dropped"}`; `kernel_dropped` is what `tcpdump` said when the latest run ended, `null` before that or if it did not say |
 | `POST /api/traffic` `{"action":"start"\|"stop"\|"clear"}`, with `start` optionally `"preset":"all"\|"device"\|"dns"\|"port"` and `"value"` | `{"ok"}` |
 | `GET /api/traffic/packets?since=&filter=&limit=` | `{"next","packets":[{"seq","t_us","len","src","dst","src_name","dst_name","proto","info"}]}` |
 | `GET /api/traffic/packet?seq=` | `{"seq","layers":[{"name","range","fields":[{"name","value","range"}]}],"hex"}` |
 | `GET /api/traffic/pcap?since=&limit=` | pcap file; headers `X-Next-Seq` and `X-Missed` (dropped before this reader got them) |
-| `GET /api/traffic/flows` | `{"source":"capture"\|"conntrack","flows":[..],"devices":[..],"protocols":[..]}`; flows and devices carry `hostname` from the DHCP leases |
+| `GET /api/traffic/flows` | `{"source":"capture"\|"conntrack","flows":[..],"devices":[..],"protocols":[..],"error"}`; `error` says why the connection table could not be read (then an empty list does not mean "no connections"), otherwise `null`; flows and devices carry `hostname` from the DHCP leases |
 
 ## Safety and limits
 
 * Capture is off until started by hand, lives only in memory, and stops by itself after
-  10 minutes. Kept: at most 5000 packets / 8 MB of frame data. With the store full
-  the agent used about 8 MB of memory, about 16 MB after the whole list, the pcap and many packet
+  10 minutes. Kept: at most 5000 packets / 8 MB of frames and the text decoded from
+  them (addresses, names, the summary line). Names learnt from DNS answers are kept once, at
+  most 4096, not with each packet. Before the text was counted, with the store full the agent used about 8 MB of memory, about 16 MB after the whole list, the pcap and many packet
   details had been asked for (measured on macOS with sample traffic, not on a router).
 * While the window app is paused the agent's packets wait in a buffer of the same size; what
   does not fit, there or on the agent, is counted and shown.
+* Ending a capture asks `tcpdump` to stop (SIGTERM), so that it can say how many packets the
+  kernel dropped because it was too slow; after 1.5 seconds it is killed. The count is separate
+  from `dropped`, which are older packets that made room for new ones.
 * A kept packet holds its bytes and a summary. The layer tree of the detail view is read from the
   bytes again when somebody asks for it.
 * The interface comes from `--lan` (default `br-lan`), never from the network. No
@@ -58,6 +62,8 @@ nf_conntrack ──> conntrack::parse ──> Flow ──> Connections
 * The agent speaks plain HTTP: use it on a network you trust.
 
 ## Statistics and findings
+
+Only in the window app; the router build leaves this out.
 
 `traffic/insight.rs` is fed by the store packet by packet, so its numbers survive old packets
 being dropped. History: the last 600 seconds, one bar per second; a second in which nothing at
