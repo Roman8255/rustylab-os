@@ -58,6 +58,7 @@ impl Parser<'_> {
             17 => (Transport::Udp, Proto::Udp),
             1 => (Transport::Icmp, Proto::Icmp),
             58 => (Transport::Icmp, Proto::Icmpv6),
+            2 => (Transport::Other, Proto::Igmp),
             _ => (Transport::Other, Proto::Other),
         };
         self.d.info = format!("IP fragment, offset {offset}, protocol {proto}");
