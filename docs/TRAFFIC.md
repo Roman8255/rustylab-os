@@ -34,8 +34,8 @@ nf_conntrack ──> conntrack::parse ──> Flow ──> Connections
 
 | Request | Answer |
 |---|---|
-| `GET /api/traffic/status` | `{"running","iface","error","count","next_seq","dropped"}` |
-| `POST /api/traffic` `{"action":"start"\|"stop"\|"clear"}` | `{"ok"}` |
+| `GET /api/traffic/status` | `{"running","iface","preset":{"kind","value"},"error","count","next_seq","dropped"}` |
+| `POST /api/traffic` `{"action":"start"\|"stop"\|"clear"}`, with `start` optionally `"preset":"all"\|"device"\|"dns"\|"port"` and `"value"` | `{"ok"}` |
 | `GET /api/traffic/packets?since=&filter=&limit=` | `{"next","packets":[{"seq","t_us","len","src","dst","proto","info"}]}` |
 | `GET /api/traffic/packet?seq=` | `{"seq","layers":[{"name","range","fields":[{"name","value","range"}]}],"hex"}` |
 | `GET /api/traffic/pcap?since=&limit=` | pcap file; header `X-Next-Seq` |
@@ -50,7 +50,8 @@ nf_conntrack ──> conntrack::parse ──> Flow ──> Connections
 * A kept packet holds its bytes and a summary. The layer tree of the detail view is read from the
   bytes again when somebody asks for it.
 * The interface comes from `--lan` (default `br-lan`), never from the network. No
-  free-form tcpdump expressions are accepted. The agent's own port is left out.
+  free-form tcpdump expressions are accepted: a preset (one device by IP or MAC address, DNS,
+  one port) is parsed and printed again, one argument per word. The agent's own port is left out.
 * Captures contain other people's traffic. Tell the people who use your network.
 * The agent speaks plain HTTP: use it on a network you trust.
 

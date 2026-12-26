@@ -428,7 +428,9 @@ impl Shared {
         // ask the capture first: it takes its own lock before the store's
         let (running, error) = (self.traffic.running(), self.traffic.error());
         let store = self.store();
+        let preset = self.traffic.preset();
         json!({"running": running, "iface": self.traffic.iface, "error": error,
+            "preset": {"kind": preset.kind(), "value": preset.value()},
             "count": store.packets().len(), "next_seq": store.next_seq(), "dropped": store.dropped()})
     }
 
@@ -531,9 +533,9 @@ impl Shared {
         }
     }
 
-    fn traffic_action(&self, action: &str) -> Result<(), String> {
-        match action {
-            "start" => self.traffic.start(),
+    fn traffic_action(&self, request: &Value) -> Result<(), String> {
+        match request.get("action").and_then(Value::as_str).unwrap_or("") {
+            "start" => self.traffic.start(preset_of(request)?),
             "stop" => {
                 self.traffic.stop();
                 Ok(())
@@ -545,6 +547,20 @@ impl Shared {
             _ => Err("unknown action".into()),
         }
     }
+}
+
+/// The preset of a start request. A field that is misspelt or of the wrong type is an
+/// error: it must never turn into "capture everything".
+fn preset_of(request: &Value) -> Result<capture::Preset, String> {
+    let unknown = || "unknown capture preset".to_string();
+    if !request.as_object().is_some_and(|o| o.keys().all(|k| ["action", "preset", "value"].contains(&k.as_str()))) {
+        return Err(unknown());
+    }
+    let word = |key, default| match request.get(key) {
+        None => Ok(default),
+        Some(v) => v.as_str().ok_or_else(unknown),
+    };
+    capture::Preset::parse(word("preset", "all")?, word("value", "")?)
 }
 
 // ------------------------------------------------------------------ routing
@@ -574,7 +590,7 @@ fn handle(stream: TcpStream, sh: Arc<Shared>) {
                 "/api/pause" => sh.host.set_paused(&s("mac"), body.get("pause").and_then(|v| v.as_bool()).unwrap_or(true)),
                 "/api/docker" => sh.host.docker(&s("name"), &s("action")),
                 "/api/action" => sh.host.action(&s("name")),
-                "/api/traffic" => sh.traffic_action(&s("action")),
+                "/api/traffic" => sh.traffic_action(&body),
                 _ => Err("unknown request".into()),
             };
             let (code, out) = match result {
@@ -687,6 +703,7 @@ header nav button{width:auto;height:34px;padding:0 12px}
 #traffic{padding:20px 28px}#traffic .bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px}
 #tstate{color:var(--ink2)}.err{color:var(--bad)}.muted{color:var(--ink3)}a{color:var(--blue)}
 .tabs{display:flex;gap:4px;margin-bottom:12px;border-bottom:1px solid var(--line);padding-bottom:8px}
+select,#tvalue{font:inherit;color:var(--ink);background:var(--surface);border:1px solid var(--line);border-radius:9px;padding:6px 8px}
 input[type=search]{font:inherit;color:var(--ink);background:var(--surface);border:1px solid var(--line);border-radius:9px;padding:6px 10px;flex:1;min-width:220px}
 .scroll{overflow:auto;max-height:50vh;border:1px solid var(--line);border-radius:12px}
 .scroll th{position:sticky;top:0;background:var(--subtle)}.scroll td{padding:3px 8px;font-size:13px;white-space:nowrap}
@@ -720,7 +737,7 @@ pre{margin:0;font:12px/1.6 ui-monospace,Menlo,Consolas,monospace}pre .hl{backgro
  <div id="containers"></div>
 </section></main>
 <div id="traffic" hidden>
- <div class="bar"><h2 style="margin:0 8px 0 0">Traffic</h2><button class="p" id="tstart">Start</button><button id="tstop">Stop</button><button id="tclear">Clear</button>
+ <div class="bar"><h2 style="margin:0 8px 0 0">Traffic</h2><select id="tpreset" aria-label="What to capture"><option value="all">Everything</option><option value="device">One device</option><option value="dns">DNS only</option><option value="port">One port</option></select><input id="tvalue" maxlength="45" aria-label="Preset value" hidden><button class="p" id="tstart">Start</button><button id="tstop">Stop</button><button id="tclear">Clear</button>
   <span id="tstate">-</span><span style="flex:1"></span><a href="/api/traffic/pcap" download="rustylab.pcap">Download pcap</a></div>
  <div class="err" id="terr"></div>
  <p class="muted">Captures contain other people's traffic. Tell the people who use your network. A capture stops by itself after 10 minutes.</p>
@@ -796,8 +813,14 @@ const visible=()=>!$("traffic").hidden&&!document.hidden;
 function resetList(){epoch++;since=0;picked=null;$("plist").replaceChildren();$("detail").hidden=true}
 async function getJson(path){const r=await fetch(path);let j={};try{j=await r.json()}catch(e){}
   if(!r.ok){const e=new Error(j.error||"HTTP "+r.status);e.status=r.status;throw e}return j}
+function presetBody(){const preset=$("tpreset").value;
+  return preset==="device"||preset==="port"?{action:"start",preset,value:$("tvalue").value.trim()}:{action:"start",preset}}
+const presetText=p=>!p||p.kind==="all"?"":p.kind==="dns"?" · only DNS":p.kind==="port"?" · only port "+p.value:" · only device "+p.value;
+function presetChanged(){const k=$("tpreset").value,v=$("tvalue");v.hidden=k!=="device"&&k!=="port";v.value="";
+  v.placeholder=k==="port"?"Port number":"IP or MAC address"}
 async function act(action){
-  try{const r=await fetch("/api/traffic",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({action})});
+  try{const body=action==="start"?presetBody():{action};
+    const r=await fetch("/api/traffic",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
     const j=await r.json();if(!j.ok)say("Failed: "+(j.error||r.status));else if(action==="clear")resetList()}catch(e){say("Failed: "+e)}
   poll();
 }
@@ -865,8 +888,8 @@ async function poll(){
   if(busy||!visible())return;busy=true;
   try{
     const s=await getJson("/api/traffic/status");
-    $("tstate").textContent=(s.running?"Capturing on "+s.iface:"Stopped")+" · "+s.count+" packets"+(s.dropped?" · "+s.dropped+" older ones discarded":"");
-    $("terr").textContent=s.error||"";$("tstart").disabled=s.running;$("tstop").disabled=!s.running;
+    $("tstate").textContent=(s.running?"Capturing on "+s.iface:"Stopped")+presetText(s.preset)+" · "+s.count+" packets"+(s.dropped?" · "+s.dropped+" older ones discarded":"");
+    $("terr").textContent=s.error||"";$("tstart").disabled=s.running;$("tstop").disabled=!s.running;$("tpreset").disabled=$("tvalue").disabled=s.running;
     if(tab==="packets"){if(!s.count&&$("plist").childElementCount)resetList();await packets()}
     else{const j=await getJson("/api/traffic/flows");tab==="connections"?connections(j):statistics(j)}
   }catch(e){$("terr").textContent="Cannot reach the router: "+e.message}
@@ -877,7 +900,7 @@ function route(){const t=location.hash==="#traffic";$("traffic").hidden=!t;$("ov
   $("nav-traffic").setAttribute("aria-selected",t);$("nav-overview").setAttribute("aria-selected",!t);if(t)poll();else load()}
 $("nav-traffic").onclick=()=>location.hash="traffic";$("nav-overview").onclick=()=>location.hash="";
 for(const b of document.querySelectorAll(".tabs button"))b.onclick=()=>pickTab(b.dataset.tab);
-$("tstart").onclick=()=>act("start");$("tstop").onclick=()=>act("stop");$("tclear").onclick=()=>act("clear");
+$("tpreset").onchange=presetChanged;$("tstart").onclick=()=>act("start");$("tstop").onclick=()=>act("stop");$("tclear").onclick=()=>act("clear");
 let typing;$("filter").oninput=()=>{clearTimeout(typing);typing=setTimeout(()=>{resetList();poll()},300)};
 addEventListener("hashchange",route);pickTab("packets");route();setInterval(poll,1000);
 </script></body></html>
@@ -1192,6 +1215,32 @@ mod tests {
         assert!(matches!(*traffic_post(addr, "eval").unwrap_err(), ureq::Error::Status(400, _)));
         assert!(!sh.traffic.running());
         assert_eq!(get_code(addr, "/api/traffic/status"), 200);
+    }
+
+    #[test]
+    fn presets_reach_the_capture_and_bad_ones_start_nothing() {
+        let source = FakeSource { first: header(), ..Default::default() };
+        let presets = source.presets.clone();
+        let (addr, sh) = start(host("preset", Box::new(Rec(Default::default())), source), "pw".into(), "127.0.0.1:0").unwrap();
+        let post = |body: Value| ureq::post(&format!("http://{addr}/api/traffic")).set("Authorization", &auth("pw")).send_json(body);
+        for bad in [
+            json!({"action": "start", "preset": "tcp"}),
+            json!({"action": "start", "preset": 1}),
+            json!({"action": "start", "preset": null}),
+            json!({"action": "start", "presett": "dns"}),
+            json!({"action": "start", "value": "80"}),
+            json!({"action": "start", "preset": "port", "value": 80}),
+            json!({"action": "start", "preset": "port", "value": addr.port().to_string()}),
+            json!({"action": "start", "preset": "device", "value": "192.0.2.1 or port 22"}),
+        ] {
+            let e = post(bad.clone()).unwrap_err();
+            assert!(matches!(e, ureq::Error::Status(400, _)), "{bad}");
+        }
+        assert!(presets.lock().unwrap().is_empty() && !sh.traffic.running());
+        assert!(post(json!({"action": "start", "preset": "port", "value": "53"})).is_ok());
+        assert_eq!(*presets.lock().unwrap(), vec![capture::Preset::Port(53)]);
+        assert_eq!(get_json(addr, "/api/traffic/status")["preset"], json!({"kind": "port", "value": "53"}));
+        assert!(post(json!({"action": "start"})).is_err(), "running with another preset");
     }
 
     #[test]

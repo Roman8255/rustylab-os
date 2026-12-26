@@ -8,6 +8,7 @@ use super::body;
 use crate::i18n::{tr, trf};
 use crate::sim::Sim;
 use crate::theme::pal;
+use crate::traffic::capture::Preset;
 use crate::traffic::filter::Filter;
 use crate::traffic::flows::{self, DeviceActivity, Store};
 use crate::traffic::remote::{Remote, RemoteCmd, RemoteMsg};
@@ -51,7 +52,14 @@ struct Link {
     answered: bool,
     running: bool,
     error: Option<String>,
+    /// Why the last command was not carried out.
+    refused: Option<String>,
+    /// What the agent's capture is narrowed to.
+    preset: Preset,
 }
+
+/// Choice and value in the preset controls; the value is what was typed.
+const PRESETS: [(&str, &str); 4] = [("all", "Everything"), ("device", "One device"), ("dns", "DNS only"), ("port", "One port")];
 
 /// Everything the page remembers between frames.
 #[derive(Default)]
@@ -68,6 +76,9 @@ pub struct TrafficState {
     url: Option<String>,
     password: String,
     link: Link,
+    /// Index into `PRESETS`.
+    preset_kind: usize,
+    preset_value: String,
     open_path: String,
     save_path: String,
     note: Option<Note>,
@@ -205,11 +216,13 @@ impl TrafficState {
                         }
                     }
                 }
-                RemoteMsg::Status { running, error } => {
+                RemoteMsg::Status { running, error, preset } => {
+                    self.link.preset = preset.unwrap_or_default();
                     self.link.answered = true;
                     self.link.running = running;
                     self.link.error = error;
                 }
+                RemoteMsg::Refused(e) => self.link.refused = Some(e),
                 RemoteMsg::Error(e) => {
                     self.link.answered = false;
                     self.link.running = false;
@@ -283,6 +296,24 @@ impl TrafficState {
                 Err(e) => Note { text: trf("Could not save: {}", &[&e.to_string()]), bad: true },
             }
         });
+    }
+
+    /// Sends a command to the connected agent; an earlier refusal is forgotten.
+    fn command(&mut self, c: RemoteCmd) {
+        self.link.refused = None;
+        if let Some(r) = &self.link.remote {
+            r.send(c);
+        }
+    }
+
+    /// Starts the agent's capture with what the preset controls say, if that is valid.
+    fn start_capture(&mut self) {
+        let kind = PRESETS.get(self.preset_kind).map_or("all", |p| p.0);
+        let value = if matches!(kind, "device" | "port") { self.preset_value.trim() } else { "" };
+        match Preset::parse(kind, value) {
+            Ok(p) => self.command(RemoteCmd::Start(p)),
+            Err(e) => self.link.refused = Some(e),
+        }
     }
 
 
@@ -451,22 +482,18 @@ fn agent_bar(ui: &mut Ui, t: &mut TrafficState, router_url: &str) {
         }
         let on = t.link.remote.is_some();
         let running = t.link.running;
-        let send = |t: &TrafficState, c: RemoteCmd| {
-            if let Some(r) = &t.link.remote {
-                r.send(c);
-            }
-        };
         if ui.add_enabled_ui(on && !running, |ui| button(ui, "Start", on && !running)).inner.clicked() {
-            send(t, RemoteCmd::Start);
+            t.start_capture();
         }
         if ui.add_enabled_ui(on && running, |ui| button(ui, "Stop", false)).inner.clicked() {
-            send(t, RemoteCmd::Stop);
+            t.command(RemoteCmd::Stop);
         }
         if button(ui, "Clear", false).clicked() {
-            send(t, RemoteCmd::Clear);
+            t.command(RemoteCmd::Clear);
             t.reset();
         }
     });
+    preset_bar(ui, t);
     ui.horizontal_wrapped(|ui| {
         let (color, text) = match (&t.link.remote, &t.link.error) {
             (None, _) => (p.offline, tr("Not connected to the agent.")),
@@ -477,8 +504,36 @@ fn agent_bar(ui: &mut Ui, t: &mut TrafficState, router_url: &str) {
         };
         dot(ui, color);
         ui.label(txt(text, 12.5, p.ink2));
+        let value = t.link.preset.value();
+        let narrowed = match t.link.preset {
+            Preset::All => None,
+            Preset::Dns => Some(tr("DNS only")),
+            Preset::Port(_) => Some(trf("port {}", &[&value])),
+            Preset::Ip(_) | Preset::Mac(_) => Some(trf("device {}", &[&value])),
+        };
+        if let Some(text) = narrowed.filter(|_| t.link.answered) {
+            badge(ui, &text, p.warn, p.warn_soft);
+        }
     });
+    if let Some(e) = &t.link.refused {
+        ui.label(txt(tr(e), 12.5, p.bad));
+    }
     muted(ui, "Captures contain other people's traffic. Tell the people who use your network.");
+}
+
+fn preset_bar(ui: &mut Ui, t: &mut TrafficState) {
+    ui.add_enabled_ui(!t.link.running, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            let labels = PRESETS.map(|p| p.1);
+            seg(ui, &mut t.preset_kind, &labels, false);
+            let hint = match PRESETS.get(t.preset_kind).map(|p| p.0) {
+                Some("device") => "IP or MAC address",
+                Some("port") => "Port number",
+                _ => return,
+            };
+            ui.add(TextEdit::singleline(&mut t.preset_value).hint_text(tr(hint)).char_limit(45).desired_width(190.0).min_size(vec2(0.0, 32.0)).vertical_align(egui::Align::Center));
+        });
+    });
 }
 
 /// Says why a flow based tab is empty, with a way to the source bar.
@@ -602,6 +657,19 @@ mod tests {
         t.note = None;
         t.save_file();
         assert!(t.note.as_ref().is_some_and(|n| n.bad));
+    }
+
+    #[test]
+    fn a_bad_preset_is_refused_before_it_is_sent() {
+        let mut t = TrafficState::default();
+        t.preset_kind = 3;
+        t.preset_value = "http".into();
+        t.start_capture();
+        assert_eq!(t.link.refused.as_deref(), Some("type a port number from 1 to 65535"));
+        // what was typed for another choice does not matter
+        t.preset_kind = 0;
+        t.start_capture();
+        assert_eq!(t.link.refused, None);
     }
 
     #[test]
