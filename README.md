@@ -180,6 +180,7 @@ Everything above has a short script in `scripts/` (and a `make` name — run `ma
 | `scripts/deploy-router.sh root@host 'password'` | Copy the agent to an OpenWrt router and start it |
 | `scripts/allow-speed-test.sh root@host` | Let the window app run the speed test on an OpenWrt router |
 | `scripts/virus-scan.sh [path…]` | Antivirus check with ClamAV (the source tree by default) |
+| `scripts/translate.sh [--check]` | Translate texts missing in `lang/` with Claude (`ant auth login` or `ANTHROPIC_API_KEY`, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart); `--check` only lists them |
 | `scripts/clean.sh` | Stop everything and remove build output |
 
 ## Checks and releases
@@ -196,6 +197,12 @@ Windows and the static router agent for x86-64 and ARM64, scanned with ClamAV, w
 build provenance attestation. With the repository secret `VT_API_KEY` the files also go to VirusTotal and
 the report links are added to the release notes. *Actions → Release → Run workflow* builds and scans
 everything without publishing.
+
+Texts missing in `lang/` are translated by the *Translations* workflow: after a change on `main`, or by hand on
+any branch (*Actions → Translations → Run workflow*). It opens a pull request with the new lines for a person to
+check. It needs the repository secret `ANTHROPIC_API_KEY` and the setting *Actions → General → Allow GitHub
+Actions to create and approve pull requests*. Fixed labels in the code are found automatically; a text that
+comes from a table or a variable has to be in one language file first.
 
 ```sh
 sha256sum -c SHA256SUMS --ignore-missing
