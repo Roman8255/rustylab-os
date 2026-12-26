@@ -44,7 +44,7 @@ Use a separate `--target-dir` for the agent build: both builds write `rustylab-o
 
 ## Rules for changes
 
-- UI text is English in the code; the English text is the translation key. Wrap new labels through `rt()` / `i18n::tr()`; for text with values use `i18n::trf("... {} ...", &[..])`. Add every new text to **all** files in `lang/` — the `i18n` tests fail if a language is missing one or a placeholder count differs.
+- UI text is English in the code; the English text is the translation key. Wrap new labels through `rt()` / `i18n::tr()`; for text with values use `i18n::trf("... {} ...", &[..])`. Add every new text to **all** files in `lang/` — the `i18n` tests fail if a language is missing one or a placeholder count differs. `scripts/translate.sh` (and the Translations workflow) fills in what is missing: a text that is not a plain literal in `rt`/`tr`/`trf`/… must be in one language file first.
 - Upload is blue and goes up, download is green and goes down, on every speed chart. One 2 px bar per sample, newest on the right. Never show a missing measurement as a real zero.
 - Keep the look: tokens live in `theme.rs` (porcelain light, graphite dark). The bundled fonts have no arrow glyphs — use `rl()` for `↑`/`↓`.
 - Anything that changes the router goes through `openwrt::Cmd` (window app) or `server::Host` (agent). Values are validated (`valid_mac`, `valid_container`), programs start without a shell, nothing from DHCP names or the network is ever put into HTML as markup (the page uses `textContent`).
