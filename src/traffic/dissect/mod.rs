@@ -65,6 +65,18 @@ pub fn layers(frame: &[u8]) -> Vec<Layer> {
     parse(frame, Some(Vec::new())).layers.unwrap_or_default()
 }
 
+/// The server name in the start of a TCP stream: a ClientHello that is one TLS record,
+/// or the head of an HTTP request. Half a name is never returned.
+pub(crate) fn server_name(stream: &[u8]) -> Option<String> {
+    let mut p = Parser { f: stream, ip_end: None, d: Decoded::default(), layers: None };
+    if stream.first() == Some(&22) {
+        let _ = p.tls(0);
+    } else {
+        p.http(0, true);
+    }
+    p.d.server_name
+}
+
 fn parse(frame: &[u8], layers: Option<Vec<Layer>>) -> Parser<'_> {
     let mut p = Parser { f: frame, ip_end: None, d: Decoded::default(), layers };
     // `None` only means "the frame ended early".

@@ -13,12 +13,15 @@
 pub mod capture;
 pub mod conntrack;
 pub mod dissect;
+pub mod exchanges;
 pub mod filter;
+pub mod follow;
 pub mod filter_fields;
 pub mod flows;
 pub mod pcap;
 pub mod remote;
 pub mod sample;
+pub mod streams;
 
 use std::net::IpAddr;
 
@@ -99,6 +102,22 @@ pub struct Decoded {
     pub names: Vec<(IpAddr, String)>,
     /// Something went wrong: a reset, an error answer, a refusal. The list marks the row.
     pub problem: bool,
+    /// The TCP header, for stream reassembly (see [`streams`]).
+    pub tcp: Option<TcpSeg>,
+}
+
+/// What stream reassembly needs from a TCP segment.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TcpSeg {
+    pub seq: u32,
+    pub ack: u32,
+    /// The flag byte: see [`streams::FIN`] and friends.
+    pub flags: u8,
+    pub window: u16,
+    /// Captured payload, `start..end` in the frame.
+    pub data: (usize, usize),
+    /// Payload length on the wire; a short capture holds less.
+    pub wire_len: u32,
 }
 
 impl Decoded {
