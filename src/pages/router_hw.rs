@@ -32,7 +32,7 @@ fn link_speed((mbps, full): (u32, bool)) -> String {
 fn why(ui: &mut Ui, m: Missing, not_installed: &str) {
     muted(ui, match m {
         Missing::NotInstalled => not_installed,
-        Missing::Denied => "The router does not allow reading this yet. Run scripts/allow-speed-test.sh once: it installs the permission file.",
+        Missing::Denied => "The router does not allow reading this yet. Run scripts/allow-speed-test.sh once, it installs the permission file, then connect again.",
         Missing::Failed => "The router did not answer this question.",
     });
 }
@@ -50,7 +50,7 @@ pub fn show(ui: &mut Ui, sim: &Sim, st: &State, tab: usize) {
             return;
         };
         if tab == 0 {
-            ports(ui, real, hw);
+            ports(ui, hw);
             ui.add_space(20.0);
             device(ui, real);
         } else {
@@ -66,7 +66,7 @@ pub fn show(ui: &mut Ui, sim: &Sim, st: &State, tab: usize) {
     });
 }
 
-fn ports(ui: &mut Ui, real: &Real, hw: &Hardware) {
+fn ports(ui: &mut Ui, hw: &Hardware) {
     let p = pal(ui);
     let list = match &hw.ports {
         Ok(list) if !list.is_empty() => list,
@@ -79,7 +79,7 @@ fn ports(ui: &mut Ui, real: &Real, hw: &Hardware) {
         }
         ui.end_row();
         for port in list {
-            let wan = real.snap.wan_port.as_ref() == Some(&port.name);
+            let wan = hw.wan_port.as_ref() == Some(&port.name);
             ui.label(rt(port_name(port, wan), 13.0, p.ink).strong());
             ui.horizontal(|ui| {
                 let (color, text) = match port.link {
@@ -157,7 +157,8 @@ fn network(ui: &mut Ui, real: &Real, r: &Radio, n: &WifiNetwork, i: usize) {
         let name = if n.ssid.is_empty() { n.device.as_str() } else { n.ssid.as_str() };
         // a network may be called like a text of the app, so it is not translated
         ui.label(egui::RichText::new(name).size(13.0).color(p.ink).strong());
-        if let Ok(list) = &n.stations {
+        // there the only entry is the other router
+        if let (Ok(list), false) = (&n.stations, n.mode == "sta") {
             ui.label(rt(trf("{} clients", &[&list.len().to_string()]), 13.0, p.ink2));
         }
         if n.mode == "sta" {
@@ -177,18 +178,18 @@ fn network(ui: &mut Ui, real: &Real, r: &Radio, n: &WifiNetwork, i: usize) {
     };
     ui.add_space(4.0);
     Grid::new(("router-wifi", &r.name, i)).num_columns(5).min_col_width(120.0).spacing([20.0, 6.0]).show(ui, |ui| {
-        for h in ["Name", "MAC", "Signal", "Fastest upload", "Fastest download"] {
+        for h in ["Name", "MAC", "Signal", "Link rate up", "Link rate down"] {
             th(ui, h);
         }
         ui.end_row();
         for s in list {
-            station(ui, real, s);
+            station(ui, real, s, n.mode == "sta");
             ui.end_row();
         }
     });
 }
 
-fn station(ui: &mut Ui, real: &Real, s: &Station) {
+fn station(ui: &mut Ui, real: &Real, s: &Station, uplink: bool) {
     let p = pal(ui);
     let lease = real.snap.leases.iter().flatten().find(|l| l.mac.eq_ignore_ascii_case(&s.mac));
     ui.label(egui::RichText::new(lease.map_or(NONE, |l| &l.hostname)).size(13.0).color(p.ink));
@@ -200,7 +201,8 @@ fn station(ui: &mut Ui, real: &Real, s: &Station) {
         }
         None => { ui.label(rt(NONE, 13.0, p.ink3)); }
     });
-    // what the router receives is the device's upload
-    rl(ui, format!("↑ {}", rate(s.rx_link)), 12.5, p.up);
-    rl(ui, format!("↓ {}", rate(s.tx_link)), 12.5, p.down);
+    // what the router receives is the device's upload, but its own download from an uplink
+    let (up, down) = if uplink { (s.tx_link, s.rx_link) } else { (s.rx_link, s.tx_link) };
+    rl(ui, format!("↑ {}", rate(up)), 12.5, p.up);
+    rl(ui, format!("↓ {}", rate(down)), 12.5, p.down);
 }
