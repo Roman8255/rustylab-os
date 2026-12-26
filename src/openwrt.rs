@@ -60,6 +60,10 @@ pub struct Snapshot {
     pub paused: Vec<String>,
     /// `None` when Docker was not asked about this time (or is not installed).
     pub containers: Option<Vec<ContainerInfo>>,
+    /// The kernel's connection table; `None` when it was not asked for or could not be read.
+    pub conntrack: Option<String>,
+    /// Whether this poll asked for the table (tells "failed" from "not this time").
+    pub conntrack_asked: bool,
 }
 
 /// Things the UI can ask the router to do.
@@ -108,6 +112,11 @@ impl Real {
         // keep the last container list when this poll did not ask for one
         if snap.containers.is_none() {
             snap.containers = self.snap.containers.take();
+        }
+        // asked for on the same polls, so the last table stands in between
+        // A read that failed must not leave the old table on screen as if it were current.
+        if snap.conntrack.is_none() && !snap.conntrack_asked {
+            snap.conntrack = self.snap.conntrack.take();
         }
         self.last = Some((snap.rx_bytes, snap.tx_bytes, at));
         self.snap = snap;
@@ -302,7 +311,10 @@ impl Client {
         let wan_ip = self.call("network.interface.wan", "status", json!({})).ok().and_then(|v| parse_wan_ip(&v));
         let paused = self.call("uci", "get", json!({"config": "firewall"})).map(|v| paused_from_sections(&v)).unwrap_or_default();
         let containers = if with_docker { self.docker_ps().ok() } else { None };
-        Ok(Snapshot { hostname, model, release, uptime_s, load1, mem_total, mem_free, leases, rx_bytes, tx_bytes, wan_ip, temp_c, paused, containers })
+        // `file.read` silently cuts /proc files at 4096 bytes; command output may be 256 KiB.
+        // Asked for as rarely as the containers, the reply can be large.
+        let conntrack = if with_docker { self.exec("/bin/cat", &["/proc/net/nf_conntrack"]).ok() } else { None };
+        Ok(Snapshot { hostname, model, release, uptime_s, load1, mem_total, mem_free, leases, rx_bytes, tx_bytes, wan_ip, temp_c, paused, containers, conntrack, conntrack_asked: with_docker })
     }
 
     fn reload_firewall(&self) -> Result<(), String> {
@@ -506,6 +518,11 @@ impl Drop for Worker {
 pub const MOCK_USER: &str = "root";
 pub const MOCK_PASS: &str = "rustylab";
 
+/// Three connections of the pretend router's devices, in the kernel's format.
+const MOCK_CONNTRACK: &str = "ipv4     2 tcp      6 7440 ESTABLISHED src=192.168.1.10 dst=198.51.100.20 sport=51514 dport=443 packets=120 bytes=18400 src=198.51.100.20 dst=203.0.113.77 sport=443 dport=51514 packets=310 bytes=412000 [ASSURED] mark=0 use=2\n\
+ipv4     2 udp      17 25 src=192.168.1.21 dst=192.0.2.53 sport=40000 dport=53 packets=1 bytes=71 src=192.0.2.53 dst=203.0.113.77 sport=53 dport=40000 packets=1 bytes=87 mark=0 use=2\n\
+ipv4     2 tcp      6 431999 ESTABLISHED src=192.168.1.12 dst=203.0.113.200 sport=44210 dport=80 packets=40 bytes=3900 src=203.0.113.200 dst=203.0.113.77 sport=80 dport=44210 packets=55 bytes=61000 [ASSURED] mark=0 use=2\n";
+
 /// Everything the pretend router remembers, so tests can see what was asked of it.
 #[derive(Default)]
 pub struct MockState {
@@ -583,6 +600,8 @@ fn mock_reply(req: &Value, started: Instant, st: &Mutex<MockState>) -> Value {
             } else if cmd == "/bin/rm" {
                 s.speed_file = None;
                 json!([0, {"code": 0}])
+            } else if cmd == "/bin/cat" && params == ["/proc/net/nf_conntrack"] {
+                json!([0, {"code": 0, "stdout": MOCK_CONNTRACK}])
             } else if cmd.ends_with("docker") {
                 match params.first().map(|x| x.as_str()) {
                     Some("ps") => {
@@ -754,6 +773,18 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_table_read_does_not_keep_the_old_table() {
+        let with = |table: Option<&str>, asked| Snapshot { conntrack: table.map(String::from), conntrack_asked: asked, ..Default::default() };
+        let mut r = Real::new(with(Some("a"), true));
+        r.update(with(None, false), Instant::now());
+        assert_eq!(r.snap.conntrack.as_deref(), Some("a"));
+        r.update(with(None, true), Instant::now());
+        assert_eq!(r.snap.conntrack, None);
+        r.update(with(None, false), Instant::now());
+        assert_eq!(r.snap.conntrack, None);
+    }
+
+    #[test]
     fn rate_math_and_counter_reset() {
         // 1,000,000 bytes in one second is 8 Mbps
         let (u, d) = rate_mbps(0, 1_000_000, 1.0, 0, 2_000_000);
@@ -773,6 +804,8 @@ mod tests {
         assert!(s.rx_bytes > 0);
         assert_eq!(s.wan_ip.as_deref(), Some("203.0.113.77"));
         assert_eq!(s.temp_c, Some(46.0));
+        let flows = crate::traffic::conntrack::parse(s.conntrack.as_deref().expect("connection table"));
+        assert_eq!(flows.len(), 3);
         assert_eq!(s.containers.as_ref().map(|c| c.len()), Some(3));
         let mut bad = Client::new(&url, "root", "wrong", "eth0");
         assert!(bad.login().unwrap_err().contains("denied"));

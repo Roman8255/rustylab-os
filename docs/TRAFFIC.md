@@ -1,0 +1,65 @@
+# Traffic inspector
+
+"What is happening on my network?" — a small cousin of Wireshark inside RustyLab OS.
+
+## What you see
+
+| Tab | Content |
+|---|---|
+| Packets | Live packet list, display filter, detail tree per protocol layer, hex view. Open and save `.pcap`. |
+| Connections | Which device talks to which host right now, grouped by device. |
+| Statistics | Protocol shares, top devices, most visited names. |
+
+## Where data comes from
+
+| Source | Packets | Connections | Needs |
+|---|---|---|---|
+| Sample (only with sample data on) | invented, same dissectors | from those packets | nothing |
+| pcap file | yes | from those packets | a `.pcap` file (also from Wireshark/tcpdump) |
+| Router agent | live | from those packets | `tcpdump` on the router, agent password |
+| Router over ubus | no | kernel table `/proc/net/nf_conntrack` | OpenWrt login |
+
+Packets never travel over ubus: `file.exec` blocks and returns text. The connection table is
+read with `file.exec cat` every fifth poll (`file.read` would cut it at 4096 bytes); a table
+above 256 KiB cannot be read this way, and the page says so.
+
+```
+sample ──┐
+pcap ────┼─> RawPacket ─> dissect ─> flows::Store ─> filter ─> window page / web page
+agent ───┘
+nf_conntrack ──> conntrack::parse ──> Flow ──> Connections
+```
+
+## Agent API (same password as everything else)
+
+| Request | Answer |
+|---|---|
+| `GET /api/traffic/status` | `{"running","iface","error","count","next_seq","dropped"}` |
+| `POST /api/traffic` `{"action":"start"\|"stop"\|"clear"}` | `{"ok"}` |
+| `GET /api/traffic/packets?since=&filter=&limit=` | `{"next","packets":[{"seq","t_us","len","src","dst","proto","info"}]}` |
+| `GET /api/traffic/packet?seq=` | `{"seq","layers":[{"name","range","fields":[{"name","value","range"}]}],"hex"}` |
+| `GET /api/traffic/pcap?since=&limit=` | pcap file; header `X-Next-Seq` |
+| `GET /api/traffic/flows` | `{"source":"capture"\|"conntrack","flows":[..],"devices":[..],"protocols":[..]}` |
+
+## Safety and limits
+
+* Capture is off until started by hand, lives only in memory, and stops by itself after
+  10 minutes. Kept: at most 5000 packets / 8 MB of frame data. With the store full
+  the agent used about 8 MB of memory, about 16 MB after the whole list, the pcap and many packet
+  details had been asked for (measured on macOS with sample traffic, not on a router).
+* A kept packet holds its bytes and a summary. The layer tree of the detail view is read from the
+  bytes again when somebody asks for it.
+* The interface comes from `--lan` (default `br-lan`), never from the network. No
+  free-form tcpdump expressions are accepted. The agent's own port is left out.
+* Captures contain other people's traffic. Tell the people who use your network.
+* The agent speaks plain HTTP: use it on a network you trust.
+
+## Known limits
+
+* Public IPv6 addresses count as home only after a neighbor-discovery message from that
+  network was captured; the kernel-table view does not show them yet.
+* No TLS decryption (only the server name from the handshake is visible).
+* No TCP stream reassembly: a header split over several packets is not decoded.
+* Only traffic that crosses the router's LAN bridge is seen; device-to-device traffic
+  through a switch is not. Flow offloading hides packets from capture.
+* Wi-Fi monitor mode is not supported.
