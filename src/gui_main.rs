@@ -1151,6 +1151,50 @@ mod tests {
         }
     }
 
+    #[derive(Default)]
+    struct FakeVault(std::sync::Mutex<std::collections::HashMap<String, String>>);
+    impl keychain::Vault for FakeVault {
+        fn get(&self, key: &str) -> Option<String> { self.0.lock().unwrap().get(key).cloned() }
+        fn set(&self, key: &str, password: &str) -> Result<(), String> { self.0.lock().unwrap().insert(key.into(), password.into()); Ok(()) }
+        fn delete(&self, key: &str) -> Result<(), String> { self.0.lock().unwrap().remove(key); Ok(()) }
+    }
+
+    /// Connect, quit, start again: the second app connects on its own.
+    #[test]
+    fn after_a_restart_the_router_is_connected_again() {
+        let url = format!("http://{}", openwrt::serve_mock("127.0.0.1:0").unwrap());
+        let vault = std::sync::Arc::new(FakeVault::default());
+        let ctx = egui::Context::default();
+        let file = std::env::temp_dir().join(format!("rustylab-restart-{}", std::process::id())).join("settings.json");
+        let run = |typed: Option<&str>| {
+            let mut st = State::default();
+            let mut store = settings::Store::load(file.clone(), &mut st);
+            store.begin(&st);
+            let memory = keychain::Memory::start(Some(vault.clone()), &mut st, || {});
+            let mut app = App { store: Some(store), memory, ..App::with_state(st) };
+            if let Some(password) = typed {
+                (app.st.rt_kind, app.st.ow_url, app.st.ow_pass, app.st.ow_connect) = (1, url.clone(), password.into(), Some(true));
+            }
+            let began = Instant::now();
+            while app.st.ow_ok != Some(true) && began.elapsed() < std::time::Duration::from_secs(10) {
+                app.tick(&ctx);
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            assert_eq!(app.st.ow_ok, Some(true), "{}", app.st.ow_status);
+            assert_eq!(app.st.ow_pass, openwrt::MOCK_PASS);
+            app.tick(&ctx);
+            app.store.as_mut().unwrap().flush();
+        };
+        run(Some(openwrt::MOCK_PASS));
+        let began = Instant::now();
+        while vault.0.lock().unwrap().is_empty() && began.elapsed() < std::time::Duration::from_secs(5) {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        run(None);
+        assert!(!std::fs::read_to_string(&file).unwrap().contains(openwrt::MOCK_PASS), "never in the file");
+        let _ = std::fs::remove_dir_all(file.parent().unwrap());
+    }
+
     #[test]
     fn speed_test_moves_to_this_computer_only_when_automatic() {
         use speedtest::{Event, Part, Report};
