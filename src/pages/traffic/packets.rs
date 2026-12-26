@@ -435,6 +435,44 @@ mod tests {
         assert!(st.traffic.selected.is_some(), "the sample data has a failed name lookup");
     }
 
+    /// Right-clicks a field and takes "Filter by this" from the menu, with real pointer events.
+    #[test]
+    fn a_right_click_on_a_field_offers_its_filter_term() {
+        use egui::{Event, PointerButton, Pos2, RawInput};
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx, false);
+        let layers = [Layer { name: "UDP", range: (0, 8), fields: vec![crate::traffic::Field { name: "Destination port", value: "53".into(), range: (2, 4) }] }];
+        let (mut mark, mut pick) = (None, None);
+        let mut frame = |events: Vec<Event>, pick: &mut Option<String>| {
+            let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 300.0))), events, ..Default::default() };
+            let _ = crate::draw_frame(&ctx, input, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| tree(ui, &layers, &mut mark, pick));
+            });
+        };
+        let click = |at: Pos2, button| {
+            let press = |pressed| Event::PointerButton { pos: at, button, pressed, modifiers: Modifiers::NONE };
+            [vec![Event::PointerMoved(at)], vec![press(true)], vec![press(false)], vec![], vec![]]
+        };
+        // the rows and the menu are wherever the theme puts them: try places until one gives a term
+        let places = (10..120).step_by(6).flat_map(|row| (6..60).step_by(6).map(move |down| (row as f32, down as f32)));
+        for (row, down) in places {
+            let field = Pos2::new(60.0, row);
+            // a click far away closes what the last try left open
+            for events in click(Pos2::new(390.0, 290.0), PointerButton::Primary).into_iter().chain(click(field, PointerButton::Secondary)) {
+                frame(events, &mut pick);
+            }
+            if egui::Popup::is_any_open(&ctx) {
+                for events in click(field + vec2(30.0, down), PointerButton::Primary) {
+                    frame(events, &mut pick);
+                }
+            }
+            if pick.is_some() {
+                break;
+            }
+        }
+        assert_eq!(pick.as_deref(), Some("udp.dstport == 53"));
+    }
+
     #[test]
     fn hex_line_shows_offset_and_ascii() {
         let data: Vec<u8> = (b'a'..b'a' + 20).collect();
