@@ -14,6 +14,7 @@ The window app shows only real data from a connected router. The made-up sample 
 | `src/main.rs` | Entry point. Declares `openwrt`, `server` and `speedtest` (always built) and pulls in `gui_main.rs` when feature `gui` is on. |
 | `src/gui_main.rs` | The window app: app state, shell (top bar, rail), `--screenshot` option, tests that draw every page. Included with `include!`, so `crate::` paths work. |
 | `src/pages/*.rs` | One file per page (overview, clients, hardware, topology, traffic, timeline, proxy, policy, speed, docker, drive, console, settings). |
+| `src/pages/messages.rs` | Translates finished sentences from `openwrt.rs` and `connect/` (errors, command names) at the place of drawing. A new error text there needs a line in `TEMPLATES` and in all `lang/` files. |
 | `src/widgets.rs`, `icons.rs`, `theme.rs` | Shared widgets, painted icons and device glyphs, light/dark palettes. |
 | `src/sim.rs` | Sample data. Curves are pure functions of time (`T0` keeps "seconds ago" positive). |
 | `src/openwrt.rs` | ubus client, background worker, commands, and the stand-in router (`--mock-openwrt`) used by tests and Docker. No window code. |
@@ -46,6 +47,7 @@ Use a separate `--target-dir` for the agent build: both builds write `rustylab-o
 ## Rules for changes
 
 - UI text is English in the code; the English text is the translation key. Wrap new labels through `rt()` / `i18n::tr()`; for text with values use `i18n::trf("... {} ...", &[..])`. Add every new text to **all** files in `lang/` — the `i18n` tests fail if a language is missing one or a placeholder count differs. `scripts/translate.sh` (and the Translations workflow) fills in what is missing: a text that is not a plain literal in `rt`/`tr`/`trf`/… must be in one language file first.
+- Text from outside (device, container and router names) is drawn with `raw()`, never `rt()`, which would translate a device called "Console".
 - Upload is blue and goes up, download is green and goes down, on every speed chart. One 2 px bar per sample, newest on the right. Never show a missing measurement as a real zero.
 - Keep the look: tokens live in `theme.rs` (porcelain light, graphite dark). The bundled fonts have no arrow glyphs — use `rl()` for `↑`/`↓`.
 - Anything that changes the router goes through `openwrt::Cmd` (window app) or `server::Host` (agent). Values are validated (`valid_mac`, `valid_container`), programs start without a shell, nothing from DHCP names or the network is ever put into HTML as markup (the page uses `textContent`).
