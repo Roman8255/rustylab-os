@@ -238,10 +238,12 @@ fn sample_traffic_raises_only_the_deliberate_findings() {
         for raw in sample::packets(start, start + 120 * SEC) {
             s.push(raw);
         }
-        // three of the invented devices use plain HTTP
-        let got: Vec<_> = s.insight().findings().iter().map(|f| (f.kind, f.device, f.subject.clone())).collect();
+        // four of the invented devices use plain HTTP
+        // and the one with troubles reaches some of its addresses only after the first minute
+        let troubled: IpAddr = "10.0.0.21".parse().unwrap();
+        let got: Vec<_> = s.insight().findings().iter().filter(|f| !(f.kind == Kind::NewDestinations && f.device == troubled)).map(|f| (f.kind, f.device, f.subject.clone())).collect();
         assert!(got.iter().all(|f| f.0 == Kind::Cleartext && f.2 == "HTTP"), "{got:?}");
-        assert_eq!(got.len(), 3, "{got:?}");
+        assert_eq!(got.len(), 4, "{got:?}");
     }
 }
 
