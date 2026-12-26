@@ -222,6 +222,7 @@ fn radio(h: &Host, name: &str, r: &Value, names: &HashMap<String, String>, left:
 fn width(mode: &str) -> Option<u32> {
     match mode.trim_start_matches(|c: char| c.is_ascii_alphabetic()).trim_end_matches(['+', '-']) {
         "80+80" => Some(160),
+        "" if mode == "NOHT" => Some(20),
         n => n.parse().ok().filter(|n| [20, 40, 80, 160, 320].contains(n)),
     }
 }
@@ -412,7 +413,7 @@ mod tests {
         let r = &v["radios"];
         assert_eq!((&r[0]["band"], &r[0]["channel"]), (&json!("2.4 GHz"), &json!(6)), "auto: the channel in use");
         assert_eq!((&r[0]["width_mhz"], &r[1]["width_mhz"], &r[2]["width_mhz"], &r[0]["networks"][0]["noise_dbm"]), (&json!(20), &json!(80), &Value::Null, &json!(-95)));
-        assert_eq!((width("HT40+"), width("VHT80+80"), width("EHT320"), width("NOHT")), (Some(40), Some(160), Some(320), None));
+        assert_eq!((width("HT40+"), width("VHT80+80"), width("EHT320"), width("NOHT"), width("auto")), (Some(40), Some(160), Some(320), Some(20), None));
         let ap = &r[0]["networks"][0];
         assert_eq!((&ap["ifname"], &ap["ssid"], &ap["mode"], &ap["encryption"]), (&json!("phy0-ap0"), &json!("Home <b>2.4</b>"), &json!("ap"), &json!("psk2+ccmp")));
         assert_eq!(ap["clients"][0], json!({"mac": "02:4C:AB:00:00:0A", "name": "studio-mac", "signal_dbm": -48, "rx_mbps": 24.0, "tx_mbps": 286.8, "connected_s": 3600}));
