@@ -110,11 +110,10 @@ fn chart(ui: &mut Ui, live: &Live, height: f32) {
     }
 }
 
-/// An OpenWrt reading in the same shape as the other routers'. A part the router did not
-/// answer arrives as zeros in the snapshot, so zeros are treated as missing.
+/// An OpenWrt reading in the same shape as the other routers'. An answer that has to be there
+/// but was not understood arrives as zero in the snapshot and is treated as missing.
 pub fn from_openwrt(s: &Snapshot) -> Status {
     let info = s.mem_total > 0;
-    let counters = s.rx_bytes > 0 || s.tx_bytes > 0;
     Status {
         model: Some(s.model.clone()).filter(|m| !m.is_empty()),
         uptime_s: Some(s.uptime_s).filter(|u| *u > 0),
@@ -122,10 +121,10 @@ pub fn from_openwrt(s: &Snapshot) -> Status {
         mem_total: info.then_some(s.mem_total),
         mem_free: info.then_some(s.mem_free),
         wan_ip: s.wan_ip.clone(),
-        wan_rx_bytes: counters.then_some(s.rx_bytes),
-        wan_tx_bytes: counters.then_some(s.tx_bytes),
+        wan_rx_bytes: s.rx_bytes,
+        wan_tx_bytes: s.tx_bytes,
         extra: Vec::new(),
-        clients: Some(s.leases.iter().map(|l| Client { name: l.hostname.clone(), ip: l.ip.clone(), mac: l.mac.clone(), rx_bytes: None, tx_bytes: None, link: String::new() }).collect()),
+        clients: s.leases.as_ref().map(|all| all.iter().map(|l| Client { name: l.hostname.clone(), ip: l.ip.clone(), mac: l.mac.clone(), rx_bytes: None, tx_bytes: None, link: String::new() }).collect()),
     }
 }
 
@@ -139,8 +138,10 @@ pub fn available(sim: &Sim, st: &State, m: Module) -> bool {
     }
     let Some((kind, live)) = &st.rt else { return false };
     match m {
-        Module::Clients => live.status.as_ref().is_none_or(|s| s.clients.is_some()),
+        // one failed read of an OpenWrt router must not close the open page
+        Module::Clients => kind.is_none() || live.status.as_ref().is_none_or(|s| s.clients.is_some()),
         Module::Docker => kind.is_none() && sim.real.as_ref().is_none_or(|r| r.snap.containers.is_some()),
+        Module::Hardware => kind.is_none() && sim.real.as_ref().is_none_or(|r| r.snap.hw.is_some()),
         Module::Console => kind.is_none(),
         _ => false,
     }
@@ -164,6 +165,7 @@ pub fn real(ui: &mut Ui, sim: &mut Sim, st: &mut State) {
         (_, Module::Traffic) => super::traffic::show(ui, sim, st, st.tab[Module::Traffic.idx()]),
         (None, _) => welcome(ui, st),
         (Some(_), Module::Overview | Module::Clients | Module::Docker) => show(ui, sim, st),
+        (Some(None), Module::Hardware) => super::router_hw::show(ui, sim, st, st.tab[Module::Hardware.idx()]),
         (Some(None), Module::Console) => super::console::show(ui, sim, st),
         (Some(_), _) => body(ui, |ui| {
             title(ui, "Nothing to show here yet");
@@ -511,7 +513,7 @@ fn dashboard(ui: &mut Ui, sim: &Sim, st: &mut State) {
             ui.add_space(14.0);
             title(ui, "Devices");
             ui.add_space(8.0);
-            client_table(ui, &list.iter().collect::<Vec<_>>(), snap.map(|s| s.paused.as_slice()), false, cmds);
+            client_table(ui, &list.iter().collect::<Vec<_>>(), snap.and_then(|s| s.paused.as_deref()), false, cmds);
         }
         if kind.is_none() {
             ui.add_space(16.0);
@@ -585,7 +587,7 @@ pub fn show(ui: &mut Ui, sim: &mut Sim, st: &mut State) {
         ui.add_space(10.0);
         match module {
             Module::Docker => containers(ui, snap, query, &mut cmds),
-            _ => clients(ui, s, snap.map(|s| s.paused.as_slice()), query, &mut cmds),
+            _ => clients(ui, s, snap.and_then(|s| s.paused.as_deref()), query, &mut cmds),
         }
     });
     st.cmds.append(&mut cmds);

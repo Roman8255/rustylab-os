@@ -146,7 +146,7 @@ impl Default for State {
             ow_url: std::env::var("RUSTYLAB_OPENWRT_URL").unwrap_or_else(|_| "http://192.168.1.1".into()),
             ow_user: std::env::var("RUSTYLAB_OPENWRT_USER").unwrap_or_else(|_| "root".into()),
             ow_pass: std::env::var("RUSTYLAB_OPENWRT_PASS").unwrap_or_default(),
-            ow_dev: std::env::var("RUSTYLAB_OPENWRT_WAN").unwrap_or_else(|_| "eth0".into()),
+            ow_dev: std::env::var("RUSTYLAB_OPENWRT_WAN").unwrap_or_default(),
             ow_status: "Not connected.".into(), ow_connect: None, ow_ok: None, cmds: Vec::new(), rail_open: false, traffic: Default::default(),
             rt_kind: 0, rt_host: std::env::var("RUSTYLAB_ROUTER_HOST").unwrap_or_else(|_| "192.168.1.1".into()), rt_user: std::env::var("RUSTYLAB_ROUTER_USER").unwrap_or_else(|_| "admin".into()), rt_pass: std::env::var("RUSTYLAB_ROUTER_PASS").unwrap_or_default(), rt_connect: None, rt: None, auto_connect: None, auto_status: String::new(), sample: std::env::args().any(|a| a == "--sample"),
         }
@@ -380,8 +380,8 @@ impl App {
                     self.st.ow_status = i18n::trf("Connected to {} ({})", &[&snap.hostname, &snap.model]);
                     self.st.ow_ok = Some(true);
                     self.st.gw_name = snap.hostname.clone();
-                    self.sim.adopt_leases(&snap.leases);
-                    for d in &mut self.sim.devices { d.paused = snap.paused.iter().any(|m| m.eq_ignore_ascii_case(&d.mac)); }
+                    if let Some(leases) = &snap.leases { self.sim.adopt_leases(leases); }
+                    if let Some(paused) = &snap.paused { for d in &mut self.sim.devices { d.paused = paused.iter().any(|m| m.eq_ignore_ascii_case(&d.mac)); } }
                     match &mut self.sim.real {
                         Some(real) => real.update(snap, std::time::Instant::now()),
                         None => self.sim.real = Some(openwrt::Real::new(snap)),
@@ -392,6 +392,7 @@ impl App {
                     }
                 }
                 openwrt::Msg::Snapshot(Err(e)) => {
+                    if let Some(real) = &mut self.sim.real { real.missed(); }
                     if let Some((None, live)) = &mut self.st.rt {
                         live.update(Err(e.clone()), std::time::Instant::now());
                     }
@@ -785,8 +786,8 @@ mod tests {
     #[test]
     fn openwrt_shows_its_own_data_without_the_samples() {
         let snap = openwrt::Snapshot {
-            model: "Sample box".into(), mem_total: 100, mem_free: 50,
-            leases: vec![openwrt::Lease { hostname: "real-laptop".into(), ip: "192.0.2.5".into(), mac: "02:00:00:00:00:01".into() }],
+            model: "Sample box".into(), mem_total: 100, mem_free: 50, paused: Some(vec![]),
+            leases: Some(vec![openwrt::Lease { hostname: "real-laptop".into(), ip: "192.0.2.5".into(), mac: "02:00:00:00:00:01".into() }]),
             containers: Some(vec![openwrt::ContainerInfo { name: "real-web".into(), image: "i".into(), running: true, port: String::new(), status: "Up".into() }]),
             ..Default::default()
         };
@@ -801,6 +802,68 @@ mod tests {
             assert!(shown.contains(want), "missing {want}: {shown}");
         }
         assert!(sim.devices.iter().filter(|d| d.name != "real-laptop").all(|d| !shown.contains(d.name)), "{shown}");
+        // an unread firewall says nothing about a pause, so neither button may claim to know
+        sim.real.as_mut().unwrap().snap.paused = None;
+        let shown = texts(&mut sim, &mut st);
+        assert!(shown.contains("real-laptop") && !shown.contains("Pause internet") && !shown.contains("Resume internet"), "{shown}");
+    }
+
+    #[test]
+    fn hardware_page_shows_the_ports_and_radios_of_the_router() {
+        let (addr, router_side) = openwrt::serve_mock_state("127.0.0.1:0").unwrap();
+        let mut c = openwrt::Client::new(&addr.to_string(), openwrt::MOCK_USER, openwrt::MOCK_PASS, "");
+        c.login().unwrap();
+        let mut sim = Sim::new();
+        let mut show = |tab| {
+            let snap = openwrt::Snapshot { hw: Some(c.hardware()), ..c.snapshot(false).unwrap() };
+            let mut st = router(None, Some(pages::router::from_openwrt(&snap)));
+            sim.real = Some(openwrt::Real::new(snap));
+            st.go(Module::Hardware, tab);
+            pages::router::leave_empty_page(&sim, &mut st);
+            assert_eq!(st.module, Module::Hardware);
+            texts(&mut sim, &mut st)
+        };
+        let (ports, radios) = (show(0), show(1));
+        for want in ["ETH0 (WAN)", "ETH4", "Nothing connected", "2.5 Gbps", "100 Mbps, half duplex", "Mock x86 Gateway"] {
+            assert!(ports.contains(want), "missing {want}: {ports}");
+        }
+        assert!(!ports.contains("veth") && !ports.contains("Studio"), "{ports}");
+        for want in ["2.4 GHz", "5 GHz", "Example-Guest", "0 clients", "studio-mac", "-66 dBm", "Channel 36"] {
+            assert!(radios.contains(want), "missing {want}: {radios}");
+        }
+        assert!(!format!("{ports}{radios}").contains(openwrt::MOCK_WIFI_KEY));
+        // the first station is received at 26 and sent to at 52 Mbps
+        let order = |text: &str| text.find("26.0 Mbps") < text.find("52.0 Mbps");
+        assert!(order(&radios), "{radios}");
+        router_side.lock().unwrap().no_iwinfo = true;
+        let shown = show(1);
+        assert!(shown.contains("rpcd-mod-iwinfo") && !shown.contains("0 clients"), "{shown}");
+        router_side.lock().unwrap().deny_hardware = true;
+        for tab in [0, 1] {
+            assert!(show(tab).contains("permission file"));
+        }
+        // the other end of a Wi-Fi uplink is no client, and its directions are the other way round
+        *router_side.lock().unwrap() = Default::default();
+        let mut hw = c.hardware();
+        hw.radios.as_mut().unwrap().truncate(1);
+        hw.radios.as_mut().unwrap()[0].networks[0].mode = "sta".into();
+        let mut st = router(None, None);
+        sim.real = Some(openwrt::Real::new(openwrt::Snapshot { hw: Some(hw), ..Default::default() }));
+        st.go(Module::Hardware, 1);
+        let shown = texts(&mut sim, &mut st);
+        assert!(shown.contains("client of that network") && !shown.contains("1 clients") && !order(&shown), "{shown}");
+    }
+
+    #[test]
+    fn unread_leases_are_not_an_empty_list() {
+        let mut sim = Sim::new();
+        let snap = openwrt::Snapshot::default();
+        let mut st = router(None, Some(pages::router::from_openwrt(&snap)));
+        sim.real = Some(openwrt::Real::new(snap));
+        st.go(Module::Clients, 0);
+        pages::router::leave_empty_page(&sim, &mut st);
+        assert_eq!(st.module, Module::Clients, "one failed read must not close the page");
+        assert!(texts(&mut sim, &mut st).contains("This router does not report its clients."));
     }
 
     fn router(kind: Option<connect::Kind>, status: Option<connect::Status>) -> State {
