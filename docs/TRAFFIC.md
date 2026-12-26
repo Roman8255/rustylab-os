@@ -6,7 +6,7 @@
 
 | Tab | Content |
 |---|---|
-| Packets | Live packet list, display filter, detail tree per protocol layer, hex view. Open and save `.pcap`. |
+| Packets | Live packet list, display filter, detail tree per protocol layer, hex view. Open `.pcap` and `.pcapng`, save `.pcap`. |
 | Connections | Which device talks to which host right now, grouped by device. |
 | Statistics | Protocol shares, top devices, most visited names. |
 
@@ -15,7 +15,7 @@
 | Source | Packets | Connections | Needs |
 |---|---|---|---|
 | Sample (only with sample data on) | invented, same dissectors | from those packets | nothing |
-| pcap file | yes | from those packets | a `.pcap` file (also from Wireshark/tcpdump) |
+| pcap file | yes | from those packets | a `.pcap` or `.pcapng` file (from Wireshark/tcpdump); Ethernet only |
 | Router agent | live | from those packets | `tcpdump` on the router, agent password |
 | Router over ubus | no | kernel table `/proc/net/nf_conntrack` | OpenWrt login |
 
@@ -34,12 +34,12 @@ nf_conntrack ──> conntrack::parse ──> Flow ──> Connections
 
 | Request | Answer |
 |---|---|
-| `GET /api/traffic/status` | `{"running","iface","error","count","next_seq","dropped"}` |
-| `POST /api/traffic` `{"action":"start"\|"stop"\|"clear"}` | `{"ok"}` |
-| `GET /api/traffic/packets?since=&filter=&limit=` | `{"next","packets":[{"seq","t_us","len","src","dst","proto","info"}]}` |
+| `GET /api/traffic/status` | `{"running","iface","preset":{"kind","value"},"home6":[..],"offload":true\|false\|null,"error","count","next_seq","dropped"}` |
+| `POST /api/traffic` `{"action":"start"\|"stop"\|"clear"}`, with `start` optionally `"preset":"all"\|"device"\|"dns"\|"port"` and `"value"` | `{"ok"}` |
+| `GET /api/traffic/packets?since=&filter=&limit=` | `{"next","packets":[{"seq","t_us","len","src","dst","src_name","dst_name","proto","info"}]}` |
 | `GET /api/traffic/packet?seq=` | `{"seq","layers":[{"name","range","fields":[{"name","value","range"}]}],"hex"}` |
-| `GET /api/traffic/pcap?since=&limit=` | pcap file; header `X-Next-Seq` |
-| `GET /api/traffic/flows` | `{"source":"capture"\|"conntrack","flows":[..],"devices":[..],"protocols":[..]}` |
+| `GET /api/traffic/pcap?since=&limit=` | pcap file; headers `X-Next-Seq` and `X-Missed` (dropped before this reader got them) |
+| `GET /api/traffic/flows` | `{"source":"capture"\|"conntrack","flows":[..],"devices":[..],"protocols":[..]}`; flows and devices carry `hostname` from the DHCP leases |
 
 ## Safety and limits
 
@@ -47,19 +47,31 @@ nf_conntrack ──> conntrack::parse ──> Flow ──> Connections
   10 minutes. Kept: at most 5000 packets / 8 MB of frame data. With the store full
   the agent used about 8 MB of memory, about 16 MB after the whole list, the pcap and many packet
   details had been asked for (measured on macOS with sample traffic, not on a router).
+* While the window app is paused the agent's packets wait in a buffer of the same size; what
+  does not fit, there or on the agent, is counted and shown.
 * A kept packet holds its bytes and a summary. The layer tree of the detail view is read from the
   bytes again when somebody asks for it.
 * The interface comes from `--lan` (default `br-lan`), never from the network. No
-  free-form tcpdump expressions are accepted. The agent's own port is left out.
+  free-form tcpdump expressions are accepted: a preset (one device by IP or MAC address, DNS,
+  one port) is parsed and printed again, one argument per word. The agent's own port is left out.
 * Captures contain other people's traffic. Tell the people who use your network.
 * The agent speaks plain HTTP: use it on a network you trust.
 
+## Tests
+
+`scripts/test.sh` uses stand-ins for `tcpdump`. `scripts/e2e-capture.sh` (`make test-capture`)
+runs the agent with a real one in a Linux container and checks the password, the presets,
+the pcap download and that stopping leaves no process.
+
 ## Known limits
 
-* Public IPv6 addresses count as home only after a neighbor-discovery message from that
-  network was captured; the kernel-table view does not show them yet.
+* Device names in the agent's answers come from DHCP leases (IPv4), so IPv6 addresses stay unnamed.
+* Public IPv6 addresses count as home when the router reports their /64 on the LAN (agent:
+  `ip -6 addr`, ubus: `network.interface.lan status`) or a neighbor-discovery message from
+  that network was captured. A pcap file has only the latter.
 * No TLS decryption (only the server name from the handshake is visible).
 * No TCP stream reassembly: a header split over several packets is not decoded.
 * Only traffic that crosses the router's LAN bridge is seen; device-to-device traffic
-  through a switch is not. Flow offloading hides packets from capture.
+  through a switch is not. Flow offloading hides packets from capture:
+  the window app and the web page warn when the firewall has `flow_offloading` on.
 * Wi-Fi monitor mode is not supported.
