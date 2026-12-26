@@ -19,7 +19,7 @@ The interface speaks English, Slovak, Czech and German.
 
 ## Screenshots
 
-All pictures show the made-up sample home or the pretend router. CI draws them again after every change on `main`.
+All pictures show the made-up sample home or the pretend router. CI draws them again after a change on `main` that can alter them.
 
 | Network clients | Topology |
 |---|---|
@@ -217,9 +217,11 @@ Every pull request and every change on `main` runs in GitHub Actions: tests of t
 macOS and Windows, tests and build of the router agent, clippy, shellcheck and actionlint, the OpenWrt packages
 on real OpenWrt systems, `cargo deny`
 (vulnerable or wrongly licensed dependencies), a secret scan (gitleaks) and an antivirus scan (ClamAV).
+A new push to a pull request cancels the run of the older one. Release builds of the window app and saving the
+build caches happen only on `main`.
 
-Every change on `main` also draws the README pictures (`screenshots.yml`) and replaces the branch `screenshots`,
-which holds nothing else.
+A change on `main` to the program or the drawing also draws the README pictures (`screenshots.yml`) and replaces
+the branch `screenshots`, which holds nothing else.
 
 A tag `vX.Y.Z` (the same version as in `Cargo.toml`) builds the release: the window app for Linux, macOS and
 Windows and the router agent for x86-64 and ARM64, as a static program and as OpenWrt packages, scanned with ClamAV, with `SHA256SUMS` and a

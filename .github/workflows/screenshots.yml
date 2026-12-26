@@ -1,10 +1,12 @@
 name: Screenshots
 
-# Draws the README pictures after every change on main and puts them on the branch `screenshots`.
+# Draws the README pictures after a change on main that can alter them and puts them on the branch `screenshots`.
 # main itself is protected and stays free of binary files; the branch always holds one single commit.
 on:
   push:
     branches: [main]
+    # What the program is built from (src, lang, Cargo) and what draws the pictures.
+    paths: [src/**, lang/**, Cargo.toml, Cargo.lock, scripts/screenshots.sh, scripts/common.sh, .github/workflows/screenshots.yml]
   pull_request: # only draws, to try out a change of the drawing itself
     paths: [.github/workflows/screenshots.yml, scripts/screenshots.sh]
   workflow_dispatch:
@@ -24,6 +26,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: rustup toolchain install stable --profile minimal && rustup default stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with: # the cache of CI's Linux window app, which has the same release build
+          shared-key: window-app
+          save-if: false
       - name: Virtual screen and software OpenGL
         run: |
           sudo apt-get update -qq
