@@ -841,6 +841,13 @@ fn main() -> eframe::Result {
 mod tests {
     use super::*;
 
+    /// Without this feature copy and paste stay inside the window: pasting a password does nothing.
+    #[test]
+    fn the_system_clipboard_is_compiled_in() {
+        let eframe = include_str!("../Cargo.toml").lines().find(|l| l.starts_with("eframe")).unwrap();
+        assert!(eframe.contains(r#""clipboard""#), "{eframe}");
+    }
+
     #[test]
     fn start_options_choose_page_tab_and_theme() {
         let run = |a: &[&str]| { let mut st = State::default(); st.apply_args(&a.iter().map(|s| s.to_string()).collect::<Vec<_>>()).map(|_| st) };
