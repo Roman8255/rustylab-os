@@ -1,6 +1,6 @@
 //! TCP, UDP, ICMP and ICMPv6, and which application decoder gets the payload.
 use super::Parser;
-use crate::traffic::{Proto, Transport};
+use crate::traffic::{Proto, TcpSeg, Transport};
 
 impl Parser<'_> {
     pub(super) fn transport(&mut self, proto: u8, at: usize) -> Option<()> {
@@ -55,7 +55,9 @@ impl Parser<'_> {
         self.field("Checksum", format!("0x{:04x}", self.u16(at + 16)?), at + 16, at + 18);
         self.bytes(at, header)?;
         let payload = self.rest(at + header);
-        self.d.info = format!("{sp} > {dp} [{flags}] Seq={seq} Ack={ack} Win={window} Len={}", self.ip_end.unwrap_or(self.f.len()).saturating_sub(at + header));
+        let wire = self.ip_end.unwrap_or(self.f.len()).saturating_sub(at + header);
+        self.d.tcp = Some(TcpSeg { seq, ack, flags: bits, window, data: (at + header, self.f.len()), wire_len: u32::try_from(wire).unwrap_or(u32::MAX) });
+        self.d.info = format!("{sp} > {dp} [{flags}] Seq={seq} Ack={ack} Win={window} Len={wire}");
         let at = at + header;
         if payload.is_empty() {
             return Some(());
