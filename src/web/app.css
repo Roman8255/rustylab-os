@@ -37,7 +37,7 @@ pre{margin:0;font:12px/1.6 ui-monospace,Menlo,Consolas,monospace}pre .hl{backgro
 #network p,#system p{margin:6px 0}#system .bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px}
 #system .bar input{flex:1 1 220px;min-width:0}#syslog{padding:4px 14px}#syslog .entry{padding:6px 0;border-top:1px solid var(--line);font-size:13px;overflow-wrap:anywhere}#syslog .entry:first-child{border-top:0}#syslog .bad{color:var(--bad)}
 @media(max-width:700px){
- header:has(nav button){padding:0 12px;gap:8px}header .t{display:none}header nav{flex:1;gap:2px}header nav button{padding:0 6px}header #theme{flex:none}
+ header:has(nav button){padding:0 12px;gap:8px}header .t{display:none}header nav{flex:1;min-width:0;gap:2px;overflow-x:auto}header nav button{padding:0 5px;font-size:13px}header #theme{flex:none}
  #network,#system{padding:16px}:is(#network,#system) :is(.cards,.cards tbody){display:block}:is(#network,#system) .cards thead{display:none}
  :is(#network,#system) .cards tr{display:grid;grid-template-columns:1fr 1fr;gap:2px 12px;border:1px solid var(--line);border-radius:12px;padding:10px 14px;margin-bottom:8px}
  :is(#network,#system) .cards td{border:0;padding:2px 0;overflow-wrap:anywhere;min-width:0}:is(#network,#system) .cards td:first-child{grid-column:1/-1}

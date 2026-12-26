@@ -88,9 +88,10 @@ fn handle(stream: TcpStream, sh: Arc<Shared>) {
                 Ok(()) => (200, json!({"ok": true})),
                 Err(e) => (400, json!({"ok": false, "error": e})),
             };
+            // also after a failure: part of it may have been done
+            sh.api.changed();
             // capture changes nothing on the router, so no costly re-read for it
             if code == 200 && p != "/api/traffic" {
-                sh.api.changed();
                 sh.refresh(true);
             }
             respond(&stream, code, "application/json", out.to_string().as_bytes(), "");
