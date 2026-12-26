@@ -14,7 +14,7 @@ gui = ["dep:eframe", "dep:egui", "dep:image", "dep:security-framework", "dep:win
 [dependencies]
 serde_json = "1"
 ureq = { version = "3.6.0", default-features = false, features = ["json"] }
-eframe = { version = "0.38.1", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"], optional = true }
+eframe = { version = "0.38.1", default-features = false, features = ["clipboard", "default_fonts", "glow", "x11", "wayland"], optional = true }
 egui = { version = "0.38.1", optional = true }
 image = { version = "0.25", default-features = false, features = ["png"], optional = true }
 aes = "0.8"

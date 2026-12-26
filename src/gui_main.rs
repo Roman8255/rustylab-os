@@ -110,6 +110,8 @@ pub struct State {
     pub reconnect: bool,
     /// This system has a safe for passwords.
     pub keychain: bool,
+    /// The live values of the running or last test, download and upload, oldest first.
+    pub speed_trace: [Vec<f32>; 2],
     /// Why the router could not run the test and this computer did.
     pub speed_note: Option<String>,
     pub toast: Option<(String, f64)>,
@@ -158,7 +160,7 @@ impl Default for State {
             module: Module::Overview, tab: [0; 13], dark: false, theme_pref: 1, live: true,
             search_open: false, search: String::new(), search_sel: 0, settings_focus: None, lang: 0, ov_wan: 0, ov_band: 0, cl_filter: 0, cl_query: String::new(),
             cl_sel: None, proxy_chart: 0, dk_sel: 0, dr_path: vec![], speed: SpeedPhase::Idle, speed_where: 0,
-            speed_start: false, remember: true, reconnect: false, keychain: false, speed_note: None, toast: None, confirm: None, tl_pos: 1.0,
+            speed_start: false, speed_trace: Default::default(), remember: true, reconnect: false, keychain: false, speed_note: None, toast: None, confirm: None, tl_pos: 1.0,
             zone: [[true, true, true, true], [false, true, true, true], [false, false, true, true], [false, false, false, true]],
             notify: [true, true, false], gw_name: String::new(), hostname: String::new(),
             tokens: vec![("Dashboard widget".into(), "read-only · 30 days".into()), ("Automation script".into(), "read + control · 7 days".into())],
@@ -227,12 +229,27 @@ impl State {
         }
         Ok(())
     }
+    /// One sample for the chart of the test; the latency has no speed to draw.
+    pub fn trace_speed(&mut self, part: speedtest::Part, mbps: f32) {
+        let i = match part { speedtest::Part::Download => 0, speedtest::Part::Upload => 1, speedtest::Part::Latency => return };
+        if self.speed_trace[i].len() < 600 { self.speed_trace[i].push(mbps); }
+    }
+
+    /// A test on the router tells no live speed; the WAN counters read during it do.
+    pub fn trace_router(&mut self, up: Option<f32>, down: Option<f32>) {
+        let SpeedPhase::Running { router: true, part, live: None } = self.speed else { return };
+        if let Some(v) = if part == speedtest::Part::Upload { up } else { down } { self.trace_speed(part, v); }
+    }
+
     /// Takes in news of a running speed test. True: the router could not do it, so measure
     /// from this computer instead.
     pub fn on_speed(&mut self, e: speedtest::Event) -> bool {
         let SpeedPhase::Running { router, .. } = self.speed else { return false };
         match e {
-            speedtest::Event::Progress(part, live) => self.speed = SpeedPhase::Running { router, part, live },
+            speedtest::Event::Progress(part, live) => {
+                if let Some(v) = live { self.trace_speed(part, v); }
+                self.speed = SpeedPhase::Running { router, part, live };
+            }
             speedtest::Event::Done(Ok(report)) => self.speed = SpeedPhase::Done { place: router.then(|| self.title().into()), report },
             speedtest::Event::Done(Err(e)) if router && self.speed_where == 0 => {
                 self.speed_note = Some(e);
@@ -433,6 +450,7 @@ impl App {
     fn speed_test(&mut self, ctx: &egui::Context) {
         if std::mem::take(&mut self.st.speed_start) && !matches!(self.st.speed, SpeedPhase::Running { .. }) {
             self.st.speed_note = None;
+            self.st.speed_trace = Default::default();
             match (&self.worker, self.st.speed_where) {
                 (Some(w), 0 | 1) if self.sim.real.is_some() && !self.st.sample => {
                     w.send(openwrt::Cmd::SpeedTest);
@@ -565,6 +583,8 @@ impl App {
                     self.st.ow_ok = Some(true);
                     self.st.hostname = snap.hostname.clone();
                     self.receive(Ok(Reading::OpenWrt(Box::new(snap))), Instant::now(), now_t);
+                    // a new reading of the WAN counters shows what a test on the router moves
+                    if let Some(rate) = self.sim.real.as_ref().map(|r| r.rate) { self.st.trace_router(rate.0, rate.1); }
                 }
                 openwrt::Msg::Snapshot(Err(e)) => {
                     self.st.ow_status = i18n::trf("Router problem: {}", &[&pages::messages::error(&e)]);
@@ -867,6 +887,13 @@ fn main() -> eframe::Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Without this feature copy and paste stay inside the window: pasting a password does nothing.
+    #[test]
+    fn the_system_clipboard_is_compiled_in() {
+        let eframe = include_str!("../Cargo.toml").lines().find(|l| l.starts_with("eframe")).unwrap();
+        assert!(eframe.contains(r#""clipboard""#), "{eframe}");
+    }
 
     #[test]
     fn start_options_choose_page_tab_and_theme() {
@@ -1193,6 +1220,28 @@ mod tests {
         run(None);
         assert!(!std::fs::read_to_string(&file).unwrap().contains(openwrt::MOCK_PASS), "never in the file");
         let _ = std::fs::remove_dir_all(file.parent().unwrap());
+    }
+
+    #[test]
+    fn speed_samples_are_kept_for_the_chart() {
+        use speedtest::{Event, Part};
+        let mut st = State { speed: SpeedPhase::Running { router: false, part: Part::Latency, live: None }, ..Default::default() };
+        for (part, live) in [(Part::Latency, Some(3.0)), (Part::Download, None), (Part::Download, Some(90.0)), (Part::Upload, Some(20.0))] {
+            st.on_speed(Event::Progress(part, live));
+        }
+        assert_eq!(st.speed_trace, [vec![90.0], vec![20.0]], "a missing value is no sample");
+    }
+
+    #[test]
+    fn a_test_on_the_router_draws_from_the_counters_read_during_it() {
+        use speedtest::Part;
+        let mut st = State::default();
+        st.trace_router(Some(1.0), Some(2.0));
+        for (router, part) in [(true, Part::Latency), (false, Part::Download), (true, Part::Download), (true, Part::Upload)] {
+            st.speed = SpeedPhase::Running { router, part, live: None };
+            st.trace_router(Some(30.0), Some(200.0));
+        }
+        assert_eq!(st.speed_trace, [vec![200.0], vec![30.0]]);
     }
 
     #[test]
