@@ -5,6 +5,7 @@
 use super::flows::Store;
 use super::pcap;
 use std::io::Read;
+use std::net::IpAddr;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -15,6 +16,91 @@ use std::time::Duration;
 pub const MAX_RUN: Duration = Duration::from_secs(600);
 /// How much of `tcpdump`'s error output is kept.
 const STDERR_LIMIT: usize = 2048;
+
+/// What a capture is narrowed to. There are no free-form expressions: a preset is built
+/// from parsed values only, and printed again from them for `tcpdump`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Preset {
+    #[default]
+    All,
+    Ip(IpAddr),
+    Mac([u8; 6]),
+    Dns,
+    Port(u16),
+}
+
+fn mac(s: &str) -> Option<[u8; 6]> {
+    let mut parts = s.split(':');
+    let mut out = [0u8; 6];
+    for b in &mut out {
+        let p = parts.next().filter(|p| p.len() == 2 && p.bytes().all(|c| c.is_ascii_hexdigit()))?;
+        *b = u8::from_str_radix(p, 16).ok()?;
+    }
+    parts.next().is_none().then_some(out)
+}
+
+impl Preset {
+    /// From the two words of a request: kind `all`, `device` (IP or MAC address), `dns` or
+    /// `port`. Anything unexpected is an error, never "capture everything".
+    pub fn parse(kind: &str, value: &str) -> Result<Preset, String> {
+        let no_value = |p| if value.is_empty() { Ok(p) } else { Err("this preset takes no value".to_string()) };
+        match kind {
+            "all" => no_value(Preset::All),
+            "dns" => no_value(Preset::Dns),
+            "device" => value
+                .parse()
+                .ok()
+                .map(Preset::Ip)
+                .or_else(|| mac(value).map(Preset::Mac))
+                .ok_or_else(|| "type an IP or MAC address".to_string()),
+            "port" => value
+                .bytes()
+                .all(|c| c.is_ascii_digit())
+                .then(|| value.parse::<u16>().ok())
+                .flatten()
+                .filter(|p| *p > 0)
+                .map(Preset::Port)
+                .ok_or_else(|| "type a port number from 1 to 65535".to_string()),
+            _ => Err("unknown capture preset".into()),
+        }
+    }
+
+    pub fn kind(self) -> &'static str {
+        match self {
+            Preset::All => "all",
+            Preset::Ip(_) | Preset::Mac(_) => "device",
+            Preset::Dns => "dns",
+            Preset::Port(_) => "port",
+        }
+    }
+
+    /// The value as `parse` takes it; empty when there is none.
+    pub fn value(self) -> String {
+        match self {
+            Preset::All | Preset::Dns => String::new(),
+            Preset::Ip(ip) => ip.to_string(),
+            Preset::Mac(m) => m.map(|b| format!("{b:02x}")).join(":"),
+            Preset::Port(p) => p.to_string(),
+        }
+    }
+
+    /// The `tcpdump` filter, one word per argument. Our own port is always left out.
+    pub fn filter(self, skip_port: u16) -> Vec<String> {
+        let mut words = vec!["not".to_string(), "port".into(), skip_port.to_string()];
+        let more: &[&str] = match self {
+            Preset::All => &[],
+            Preset::Ip(_) => &["and", "host"],
+            Preset::Mac(_) => &["and", "ether", "host"],
+            Preset::Dns => &["and", "port", "53"],
+            Preset::Port(_) => &["and", "port"],
+        };
+        words.extend(more.iter().map(|w| w.to_string()));
+        if matches!(self, Preset::Ip(_) | Preset::Mac(_) | Preset::Port(_)) {
+            words.push(self.value());
+        }
+        words
+    }
+}
 
 /// The running program (or a stand-in) behind a capture.
 pub trait Proc: Send + Sync {
@@ -33,7 +119,7 @@ pub struct Session {
 /// Where pcap bytes come from. Replaced by a fake in tests.
 pub trait Source: Send + Sync {
     /// Starts capturing on `iface`, leaving out traffic of `skip_port` (our own).
-    fn open(&self, iface: &str, skip_port: u16) -> Result<Session, String>;
+    fn open(&self, iface: &str, skip_port: u16, preset: Preset) -> Result<Session, String>;
 }
 
 /// The real source: the `tcpdump` program, started without a shell.
@@ -74,10 +160,10 @@ impl Drop for TcpdumpProc {
 }
 
 impl Source for Tcpdump {
-    fn open(&self, iface: &str, skip_port: u16) -> Result<Session, String> {
-        let port = skip_port.to_string();
+    fn open(&self, iface: &str, skip_port: u16, preset: Preset) -> Result<Session, String> {
         let mut child = Command::new(&self.program)
-            .args(["-i", iface, "-U", "-n", "-w", "-", "-s", "1600", "not", "port", &port])
+            .args(["-i", iface, "-U", "-n", "-w", "-", "-s", "1600"])
+            .args(preset.filter(skip_port))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -124,6 +210,8 @@ struct State {
     gen: u64,
     running: Option<Arc<dyn Proc>>,
     error: Option<String>,
+    /// What the latest run was started with.
+    preset: Preset,
 }
 
 #[derive(Default)]
@@ -164,14 +252,25 @@ impl Capture {
         lock(&self.inner.state).error.clone()
     }
 
-    /// Starts capturing. Does nothing if it already runs.
-    pub fn start(&self) -> Result<(), String> {
+    /// What the latest run was narrowed to.
+    pub fn preset(&self) -> Preset {
+        lock(&self.inner.state).preset
+    }
+
+    /// Starts capturing. Does nothing if it already runs with the same preset.
+    pub fn start(&self, preset: Preset) -> Result<(), String> {
         let mut st = lock(&self.inner.state);
-        if st.running.is_some() || self.shutting_down.load(Ordering::Relaxed) {
+        if self.shutting_down.load(Ordering::Relaxed) || (st.running.is_some() && st.preset == preset) {
             return Ok(());
         }
+        if st.running.is_some() {
+            return Err("a capture is already running: stop it first".into());
+        }
+        if preset == Preset::Port(self.skip_port) {
+            return Err("the agent's own port cannot be captured".into());
+        }
         let opened = if valid_iface(&self.iface) {
-            self.source.open(&self.iface, self.skip_port)
+            self.source.open(&self.iface, self.skip_port, preset)
         } else {
             Err("bad interface name (set --lan)".to_string())
         };
@@ -184,6 +283,7 @@ impl Capture {
         };
         st.gen += 1;
         st.error = None;
+        st.preset = preset;
         st.running = Some(session.proc.clone());
         let gen = st.gen;
         drop(st);
@@ -283,6 +383,7 @@ pub mod fake {
         /// The feed of the latest run; `stop` takes it away, which ends the stream.
         pub feed: Arc<Mutex<Option<Feed>>>,
         pub opened: Arc<Mutex<Vec<(String, u16)>>>,
+        pub presets: Arc<Mutex<Vec<Preset>>>,
         /// Sent at once after opening.
         pub first: Vec<u8>,
     }
@@ -319,7 +420,8 @@ pub mod fake {
     }
 
     impl Source for FakeSource {
-        fn open(&self, iface: &str, skip_port: u16) -> Result<Session, String> {
+        fn open(&self, iface: &str, skip_port: u16, preset: Preset) -> Result<Session, String> {
+            lock(&self.presets).push(preset);
             let run = {
                 let mut o = lock(&self.opened);
                 o.push((iface.to_string(), skip_port));
@@ -400,7 +502,7 @@ mod tests {
             assert!(!valid_iface(bad), "{bad:?}");
         }
         let c = Capture::new(Arc::new(FakeSource::default()), "-Z", 4180, MAX_RUN);
-        assert!(c.start().is_err() && !c.running() && c.error().is_some());
+        assert!(c.start(Preset::All).is_err() && !c.running() && c.error().is_some());
     }
 
     #[test]
@@ -409,8 +511,8 @@ mod tests {
         first.extend(record(1, &udp_frame(1000)));
         let (c, feed, opened) = capture(first, MAX_RUN);
         assert!(!c.running() && lock(&opened).is_empty());
-        c.start().unwrap();
-        c.start().unwrap(); // already running: nothing new
+        c.start(Preset::All).unwrap();
+        c.start(Preset::All).unwrap(); // already running: nothing new
         assert_eq!(*lock(&opened), vec![("br-lan".to_string(), 4180)]);
         assert!(wait_for(|| lock(&c.store).packets().len() == 1), "first packet");
         send(&feed, record(2, &udp_frame(1001)));
@@ -428,7 +530,7 @@ mod tests {
     #[test]
     fn stops_by_itself_even_without_packets() {
         let (c, feed, _) = capture(Vec::new(), Duration::from_millis(100));
-        c.start().unwrap();
+        c.start(Preset::All).unwrap();
         assert!(c.running());
         assert!(wait_for(|| !c.running() && lock(&feed).is_none()));
         assert_eq!(c.error(), None);
@@ -438,10 +540,10 @@ mod tests {
     fn an_old_run_does_not_touch_a_new_one() {
         let (c, feed, _) = capture(header(), MAX_RUN);
         for _ in 0..20 {
-            c.start().unwrap();
+            c.start(Preset::All).unwrap();
             c.stop();
         }
-        c.start().unwrap();
+        c.start(Preset::All).unwrap();
         std::thread::sleep(Duration::from_millis(100));
         assert!(c.running() && c.error().is_none());
         send(&feed, record(1, &udp_frame(1)));
@@ -451,7 +553,7 @@ mod tests {
     #[test]
     fn drop_stops_the_source() {
         let (c, feed, _) = capture(header(), MAX_RUN);
-        c.start().unwrap();
+        c.start(Preset::All).unwrap();
         drop(c);
         assert!(lock(&feed).is_none());
     }
@@ -459,10 +561,56 @@ mod tests {
     #[test]
     fn a_stream_that_ends_by_itself_is_an_error() {
         let (c, feed, _) = capture(header(), MAX_RUN);
-        c.start().unwrap();
+        c.start(Preset::All).unwrap();
         lock(&feed).take();
         assert!(wait_for(|| c.error().is_some()));
         assert!(!c.running());
+    }
+
+    #[test]
+    fn presets_accept_only_well_formed_values() {
+        let ok = |k, v| Preset::parse(k, v).unwrap();
+        assert_eq!(ok("all", ""), Preset::All);
+        assert_eq!(ok("dns", ""), Preset::Dns);
+        assert_eq!(ok("port", "443"), Preset::Port(443));
+        assert_eq!(ok("device", "192.0.2.7"), Preset::Ip("192.0.2.7".parse().unwrap()));
+        assert_eq!(ok("device", "2001:DB8::7").value(), "2001:db8::7");
+        assert_eq!(ok("device", "02:4C:AB:00:00:0A").value(), "02:4c:ab:00:00:0a");
+        for p in [Preset::All, Preset::Dns, Preset::Port(1), ok("device", "fd00::1"), ok("device", "02:4c:ab:00:00:0a")] {
+            assert_eq!(Preset::parse(p.kind(), &p.value()).unwrap(), p);
+        }
+        for (k, v) in [
+            ("", ""), ("everything", ""), ("all", "x"), ("dns", "53"), ("port", ""), ("port", "0"), ("port", "65536"), ("port", "+80"),
+            ("port", "80 or port 22"), ("device", ""), ("device", "host"), ("device", "192.0.2.7 or tcp"), ("device", "192.0.2.0/24"),
+            ("device", "02:4c:ab:00:00"), ("device", "02:4c:ab:00:00:0a:0b"), ("device", "02:4c:ab:00:00:+a"), ("device", "-w"),
+        ] {
+            assert!(Preset::parse(k, v).is_err(), "{k} {v:?}");
+        }
+    }
+
+    #[test]
+    fn each_preset_is_a_fixed_list_of_arguments() {
+        let words = |p: Preset| p.filter(4180).join("|");
+        assert_eq!(words(Preset::All), "not|port|4180");
+        assert_eq!(words(Preset::Dns), "not|port|4180|and|port|53");
+        assert_eq!(words(Preset::Port(22)), "not|port|4180|and|port|22");
+        assert_eq!(words(Preset::Ip("fd00::1".parse().unwrap())), "not|port|4180|and|host|fd00::1");
+        assert_eq!(words(Preset::Mac([2, 0x4c, 0xab, 0, 0, 10])), "not|port|4180|and|ether|host|02:4c:ab:00:00:0a");
+    }
+
+    #[test]
+    fn a_running_capture_is_not_silently_given_another_preset() {
+        let src = FakeSource { first: header(), ..Default::default() };
+        let presets = src.presets.clone();
+        let c = Capture::new(Arc::new(src), "br-lan", 4180, MAX_RUN);
+        assert!(c.start(Preset::Port(4180)).is_err() && !c.running());
+        c.start(Preset::Dns).unwrap();
+        c.start(Preset::Dns).unwrap();
+        assert!(c.start(Preset::All).unwrap_err().contains("stop it first"));
+        assert_eq!((c.preset(), c.running()), (Preset::Dns, true));
+        c.stop();
+        c.start(Preset::All).unwrap();
+        assert_eq!(*lock(&presets), vec![Preset::Dns, Preset::All]);
     }
 
     #[cfg(unix)]
@@ -488,14 +636,26 @@ mod tests {
         #[test]
         fn a_missing_program_is_named() {
             let c = real("/nonexistent/tcpdump".into(), MAX_RUN);
-            assert!(c.start().unwrap_err().contains("not installed"));
+            assert!(c.start(Preset::All).unwrap_err().contains("not installed"));
             assert!(c.error().unwrap().contains("tcpdump") && !c.running());
+        }
+
+        #[test]
+        fn the_program_gets_the_preset_as_separate_arguments() {
+            let out = std::env::temp_dir().join(format!("rustylab-args-{}", std::process::id()));
+            let body = format!("printf '%s\\n' \"$@\" > '{0}.tmp'\nmv '{0}.tmp' '{0}'\nexec sleep 60", out.display());
+            let c = real(script("args", &body), MAX_RUN);
+            c.start(Preset::Mac([2, 0, 0, 0, 0, 1])).unwrap();
+            assert!(wait_for(|| out.exists()));
+            let args = std::fs::read_to_string(&out).unwrap();
+            assert_eq!(args.lines().collect::<Vec<_>>().join("|"), "-i|br-lan|-U|-n|-w|-|-s|1600|not|port|4180|and|ether|host|02:00:00:00:00:01");
+            let _ = std::fs::remove_file(out);
         }
 
         #[test]
         fn its_error_output_reaches_the_status() {
             let c = real(script("denied", "echo 'br-lan: You don'\\''t have permission to capture' >&2\nhead -c 100000 /dev/zero >&2\nexit 1"), MAX_RUN);
-            c.start().unwrap();
+            c.start(Preset::All).unwrap();
             assert!(wait_for(|| c.error().is_some()));
             let e = c.error().unwrap();
             assert!(e.contains("permission"), "{e}");
@@ -509,7 +669,7 @@ mod tests {
                 let _ = std::fs::remove_file(&pidfile);
                 let body = format!("echo $$ > '{0}.tmp'\nmv '{0}.tmp' '{0}'\nexec sleep 60", pidfile.display());
                 let c = real(script(tag, &body), if how == 2 { Duration::from_secs(1) } else { MAX_RUN });
-                c.start().unwrap();
+                c.start(Preset::All).unwrap();
                 assert!(wait_for(|| pidfile.exists()), "{tag}: not started");
                 let pid = std::fs::read_to_string(&pidfile).unwrap().trim().to_string();
                 assert!(alive(&pid));

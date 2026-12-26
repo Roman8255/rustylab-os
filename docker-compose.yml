@@ -1,5 +1,6 @@
 # Everything below runs without any real router:
 #   docker compose --profile test run --rm test       run the automated tests
+#   scripts/e2e-capture.sh                            packet capture with a real tcpdump
 #   docker compose up mock-openwrt                    a pretend OpenWrt router on :8080
 #   docker compose --profile shot run --rm app-shot   start the app against it, save out/shot.png
 # With a real OpenWrt system image (downloads packages, needs internet):
@@ -32,6 +33,10 @@ services:
     entrypoint: ["xvfb-run", "-a", "-s", "-screen 0 1280x820x24", "rustylab-os", "--screenshot", "/out/shot.png"]
     volumes: ["./out:/out"]
     profiles: ["shot"]
+
+  capture-e2e:
+    build: { context: ., dockerfile: docker/capture-e2e.Dockerfile }
+    profiles: ["e2e"]
 
   openwrt:
     build: { context: ./docker, dockerfile: openwrt.Dockerfile }
