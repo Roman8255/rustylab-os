@@ -96,9 +96,31 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  packages:
+    name: OpenWrt packages
+    needs: agent
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: agent-*
+          path: agents
+          merge-multiple: true
+      - name: Pack the agents built above, once per architecture name of OpenWrt
+        run: |
+          scripts/package-openwrt.sh x86_64 agents/rustylab-agent-*-linux-x86_64
+          scripts/package-openwrt.sh aarch64 agents/rustylab-agent-*-linux-aarch64
+          scripts/check-package.sh dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: packages
+          path: dist/*
+          if-no-files-found: error
+
   scan:
     name: antivirus and checksums
-    needs: [app, agent]
+    needs: [app, agent, packages]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -118,7 +140,7 @@ jobs:
 
   publish:
     needs: [version, checks, scan]
-    if: github.ref_type == 'tag'
+    if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-latest
     permissions:
       contents: write

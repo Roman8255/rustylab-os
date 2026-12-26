@@ -1,0 +1,35 @@
+#!/bin/sh
+# ubus object "rustylab" for the LuCI page. The password goes in and never comes out;
+# it is read from standard input, so it is not in the process list.
+
+INIT=/etc/init.d/rustylab-agent
+
+yes_no() { if "$@" >/dev/null 2>&1; then echo true; else echo false; fi; }
+
+status() {
+  . /lib/functions/network.sh
+  net="$(uci -q get rustylab.agent.interface)"
+  port="$(uci -q get rustylab.agent.port)"
+  network_get_ipaddr addr "${net:-lan}" || addr=""
+  case "$port" in ''|*[!0-9]*) port=4180 ;; esac
+  printf '{"running":%s,"password":%s,"address":"%s","port":%s}\n' \
+    "$(yes_no "$INIT" running)" "$(yes_no test -s /etc/rustylab/password)" "$addr" "$port"
+}
+
+set_password() {
+  pw="$(jsonfilter -e '@.password')"
+  case "$pw" in
+    *'
+'*) printf '{"ok":false}\n'; return ;;
+  esac
+  printf '{"ok":%s}\n' "$(printf '%s\n' "$pw" | yes_no "$INIT" set_password)"
+}
+
+case "$1" in
+  list) echo '{"status":{},"set_password":{"password":"text"}}' ;;
+  call)
+    case "$2" in
+      status) status ;;
+      set_password) set_password ;;
+    esac ;;
+esac

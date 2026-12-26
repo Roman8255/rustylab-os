@@ -1,0 +1,77 @@
+#!/bin/sh
+# Runs once after the installation. Takes over the settings of the first installer
+# (/etc/rustylab/agent.env). That file is only read as text, never run.
+
+DIR=/etc/rustylab
+OLD=$DIR/agent.env
+
+# old_value <NAME> : prints the value; fails when it is missing or only a shell could read it
+old_value() {
+  local v
+  v="$(sed -n "s/^[[:space:]]*\(export[[:space:]]\{1,\}\)\{0,1\}$1=//p" "$OLD" | tail -n 1)"
+  v="${v%"${v##*[![:space:]]}"}"
+  case "$v" in
+    \'*\') v="${v#\'}"; v="${v%\'}"; case "$v" in *\'*) return 1 ;; esac ;;
+    \"*\") v="${v#\"}"; v="${v%\"}"; case "$v" in *[\"\\\$\`]*) return 1 ;; esac ;;
+    *[\'\"\\\$\`\;\&\|\<\>\(\)#[:space:]]*) return 1 ;;
+  esac
+  [ -n "$v" ] || return 1
+  printf '%s\n' "$v"
+}
+
+# done_with <NAME> : removes the setting from the old file
+done_with() {
+  sed -i "/^[[:space:]]*\(export[[:space:]]\{1,\}\)\{0,1\}$1=/d" "$OLD"
+}
+
+take_over() {
+  local v net host
+  . /lib/functions/network.sh
+  chmod 600 "$OLD"
+
+  if [ -s "$DIR/password" ]; then
+    done_with RUSTYLAB_PASSWORD
+  elif v="$(old_value RUSTYLAB_PASSWORD)"; then
+    rm -f "$DIR/password.new"
+    printf '%s\n' "$v" > "$DIR/password.new" && mv "$DIR/password.new" "$DIR/password" && done_with RUSTYLAB_PASSWORD
+  fi
+
+  if v="$(old_value RUSTYLAB_LISTEN)"; then
+    host="${v%:*}"
+    v="${v##*:}"
+    case "$v" in
+      *[!0-9]*|'') ;;
+      *) uci -q set rustylab.agent.port="$v" && done_with RUSTYLAB_LISTEN ;;
+    esac
+    case "$host" in
+      127.*) uci -q set rustylab.agent.interface=loopback ;;
+    esac
+  fi
+
+  # the old file named devices, the new settings name the home network
+  if v="$(old_value RUSTYLAB_LAN)"; then
+    for net in $(ubus call network.interface dump | jsonfilter -e "@.interface[@.l3_device='$v'].interface"); do
+      [ "$(uci -q get rustylab.agent.interface)" = loopback ] || uci -q set rustylab.agent.interface="$net"
+      done_with RUSTYLAB_LAN
+      break
+    done
+  fi
+
+  if v="$(old_value RUSTYLAB_WAN)"; then
+    uci -q set rustylab.agent.wan="$v" && done_with RUSTYLAB_WAN
+  fi
+  uci -q commit rustylab
+
+  # What is left was not understood: keep it for the owner to look at.
+  if grep -q '^[[:space:]]*[^#[:space:]]' "$OLD"; then
+    logger -s -t rustylab-agent "some lines of $OLD could not be taken over, please check them"
+  else
+    rm -f "$OLD"
+  fi
+}
+
+umask 077
+mkdir -p "$DIR"
+chmod 700 "$DIR"
+[ -f "$OLD" ] && take_over
+exit 0

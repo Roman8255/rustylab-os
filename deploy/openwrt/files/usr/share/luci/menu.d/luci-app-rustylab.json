@@ -1,0 +1,14 @@
+{
+	"admin/services/rustylab": {
+		"title": "RustyLab OS",
+		"order": 60,
+		"action": {
+			"type": "view",
+			"path": "rustylab/settings"
+		},
+		"depends": {
+			"acl": [ "luci-app-rustylab" ],
+			"uci": { "rustylab": true }
+		}
+	}
+}
