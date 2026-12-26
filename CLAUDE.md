@@ -33,6 +33,8 @@ cargo test                                  # all tests (window + agent code)
 cargo test --no-default-features --target-dir target-agent    # agent-only build and tests
 cargo build --profile agent --no-default-features --target-dir target-agent   # small router binary
 cargo run -- --screenshot shots/now.png     # draw ~120 frames, save PNG, exit
+cargo run -- --page topology --tab 2 --dark # start on a page (Module name), tab (from 1), theme
+scripts/screenshots.sh                      # all README pictures; CI pushes them to branch `screenshots`
 cargo run -- --mock-openwrt 8080            # pretend router (user root, password rustylab)
 ```
 

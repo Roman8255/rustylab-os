@@ -14,6 +14,6 @@ case "${1:-}" in
   agent) exec docker compose --profile agent up --build agent-demo ;;
   mock)  exec docker compose up --build mock-openwrt ;;
   real)  mkdir -p out; docker compose --profile real up -d --build openwrt && exec docker compose --profile real run --rm --build app-shot-real ;;
-  down)  exec docker compose --profile test --profile shot --profile agent --profile real down ;;
+  down)  exec docker compose --profile test --profile shot --profile agent --profile real --profile e2e down ;;
   *) echo "Usage: scripts/docker.sh test|shot|agent|mock|real|down" >&2; exit 2 ;;
 esac
