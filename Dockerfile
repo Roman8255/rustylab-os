@@ -3,13 +3,13 @@
 #           runtime  -> the app itself (GUI runs in a virtual screen, or as a stand-in router)
 FROM rust:1-bookworm AS build
 WORKDIR /src
-COPY Cargo.toml Cargo.lock* ./
+COPY Cargo.toml Cargo.lock ./
 COPY src ./src
 COPY lang ./lang
-RUN cargo build --release
+RUN cargo build --locked --release
 
 FROM build AS test
-CMD ["cargo", "test", "--release"]
+CMD ["cargo", "test", "--locked", "--release"]
 
 FROM debian:bookworm-slim AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends \
