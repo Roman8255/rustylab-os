@@ -76,6 +76,14 @@ mod tests {
     }
 
     #[test]
+    fn the_drawn_router_has_no_sockets_of_its_own() {
+        let page = asset("/").unwrap().1;
+        assert!(page.contains(r#"<g id="sockets"></g>"#));
+        assert!(!page.contains(r##"y="54.5""##), "sockets come from the ports the router reports");
+        assert!(asset("/overview.js").unwrap().1.contains("/api/ports"));
+    }
+
+    #[test]
     fn nothing_is_loaded_from_elsewhere() {
         let mut all = scripts();
         all.push(("index.html", asset("/").unwrap().1));
