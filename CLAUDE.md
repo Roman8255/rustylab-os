@@ -16,6 +16,8 @@ The window app shows only real data from a connected router. The made-up sample 
 | `src/pages/*.rs` | One file per page (overview, clients, hardware, topology, traffic, timeline, proxy, policy, speed, docker, drive, console, settings). |
 | `src/pages/messages.rs` | Translates finished sentences from `openwrt.rs` and `connect/` (errors, command names) at the place of drawing. A new error text there needs a line in `TEMPLATES` and in all `lang/` files. |
 | `src/widgets.rs`, `icons.rs`, `theme.rs` | Shared widgets, painted icons and device glyphs, light/dark palettes. |
+| `src/settings.rs` | What the window app remembers between starts (JSON in the user's config folder). Only what the user changed, never passwords; start options and `RUSTYLAB_*` are not saved. A new setting goes into `values` and `apply`. |
+| `src/watch.rs` | Compares readings of the connected router for the notifications. |
 | `src/sim.rs` | Sample data. Curves are pure functions of time (`T0` keeps "seconds ago" positive). |
 | `src/openwrt.rs` | ubus client, background worker, commands, and the stand-in router (`--mock-openwrt`) used by tests and Docker. No window code. |
 | `src/connect/*.rs` | Read-only connectors for other routers (UPnP, TP-Link, Huawei, SNMP), one file each behind `Connector`. No window code. |
