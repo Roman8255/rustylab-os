@@ -1,0 +1,114 @@
+# The console on an OpenWrt router
+
+The router agent installs like any other OpenWrt package. OpenWrt keeps doing the routing, firewall, DHCP
+and LuCI; the package adds one service, its web console on port 4180 and a page in LuCI.
+
+## Which file
+
+| OpenWrt | Package manager | File |
+|---|---|---|
+| 23.05, 24.10 | `opkg` | `rustylab-agent_<version>_<architecture>.ipk` |
+| 25.12 and newer | `apk` | `rustylab-agent_<version>_<architecture>.apk` |
+
+The architecture is `DISTRIB_ARCH` in `/etc/openwrt_release` on the router. There are packages for `x86_64`,
+`aarch64_generic`, `aarch64_cortex-a53`, `aarch64_cortex-a72` and `aarch64_cortex-a76`. MIPS and 32-bit ARM
+routers are not supported. The package takes about 0.75 MB to download and 1.5 MB unpacked.
+
+**The packages are not signed.** Compare the file with `SHA256SUMS` of the release, or check where it was built:
+`gh attestation verify <file> --repo Roman8255/rustylab-os`.
+
+## Install
+
+From a computer with this repository (picks the fitting package; over SSH):
+
+```sh
+scripts/package-openwrt.sh all                                 # or put the files of a release into dist/
+scripts/deploy-router.sh root@192.168.1.1 'choose-a-password'
+```
+
+Or by hand: copy the file to `/tmp` on the router, then there
+
+```sh
+opkg install /tmp/rustylab-agent_*.ipk                         # 23.05, 24.10
+apk add --allow-untrusted /tmp/rustylab-agent_*.apk            # 25.12 and newer
+```
+
+`--allow-untrusted` is needed because the package is not signed.
+
+For live packet capture (Traffic page) also install `tcpdump`.
+
+## The first password
+
+Without a password the service does not start and nothing listens. Set one in **LuCI → Services → RustyLab OS**, or on the router:
+
+```sh
+/etc/init.d/rustylab-agent set_password
+```
+
+It is kept in `/etc/rustylab/password`, readable for root only. It is not in the UCI settings, because LuCI can read those,
+and not in the process list. The page in LuCI can set it but never shows it.
+
+Then open `http://192.168.1.1:4180/` (the address of your router). User: anything, password: the one you chose.
+
+## On a phone
+
+Join the home Wi-Fi, open the same address in the browser and add the page to the home screen. Away from home use a VPN
+into your home network (for example WireGuard on the router). Do not forward port 4180.
+
+## Settings
+
+`/etc/config/rustylab`, also on the page in LuCI:
+
+| Option | Default | Meaning |
+|---|---|---|
+| `enabled` | `1` | `0` keeps the service off |
+| `interface` | `lan` | the console listens only on the IPv4 address of this network |
+| `port` | `4180` | |
+| `wan` | `auto` | whose traffic counts as internet traffic: `auto` (the network with the default route), a network (`wan`) or a device (`eth1`) |
+
+After a change by hand: `/etc/init.d/rustylab-agent reload`. A reload restarts the agent only when something
+that matters to it changed; a running packet capture would be lost by a restart. An internet line that drops and comes back
+does not restart it. Messages: `logread -e rustylab`.
+
+## Upgrade
+
+Install the newer file the same way. Settings and password stay. When the default settings differ from yours, the package manager
+puts them beside as `/etc/config/rustylab-opkg` or `/etc/config/rustylab.apk-new`; you can delete that file.
+
+**After a firmware upgrade** (`sysupgrade`) the settings and the password are still there, but the package is not: OpenWrt
+replaces the whole system. Install the package again and it takes up the old settings. *Attended Sysupgrade* builds images
+from the official OpenWrt packages only and does not know this one, so it cannot put it into the new image.
+
+**From the first installer** (before there was a package): install the package over it. It takes over password, port and
+networks from `/etc/rustylab/agent.env` and removes that file. Only what it cannot read as plain text stays there. The agent then
+listens on the LAN address only, no longer on all addresses.
+
+## Remove
+
+```sh
+opkg remove rustylab-agent        # 23.05, 24.10
+apk del rustylab-agent            # 25.12 and newer
+```
+
+Devices you paused stay paused: their firewall rules (`rustylab_pause_…`) are named during the removal, not deleted. To let one back:
+
+```sh
+uci delete firewall.rustylab_pause_024CAB00000A
+uci commit firewall
+/etc/init.d/firewall reload
+```
+
+The password stays in `/etc/rustylab`, changed settings in `/etc/config/rustylab`; delete them if you do not want them any more.
+
+## Limits
+
+- Plain HTTP with a password: anyone who can listen in on the network can read both. Use it in the home network only.
+- One password for everyone, with full rights: who has it can pause devices and restart the router.
+- The console uses the first IPv4 address of the network, no IPv6.
+- Tested in containers with the real OpenWrt 23.05, 24.10 and 25.12 systems (`scripts/e2e-package.sh`), not on every router.
+
+## Build and test
+
+`scripts/package-openwrt.sh` needs Docker, not the OpenWrt SDK. `scripts/check-package.sh` checks contents, owners and modes,
+`scripts/e2e-package.sh` installs, uses, upgrades and removes the packages on real OpenWrt systems.
+The files of the package are in `deploy/openwrt/files`, the scripts of the package managers in `deploy/openwrt/package`.

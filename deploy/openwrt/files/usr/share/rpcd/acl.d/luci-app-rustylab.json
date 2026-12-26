@@ -1,0 +1,17 @@
+{
+	"luci-app-rustylab": {
+		"description": "RustyLab OS: settings of the router agent",
+		"read": {
+			"ubus": {
+				"rustylab": [ "status" ]
+			},
+			"uci": [ "rustylab" ]
+		},
+		"write": {
+			"ubus": {
+				"rustylab": [ "set_password" ]
+			},
+			"uci": [ "rustylab" ]
+		}
+	}
+}
