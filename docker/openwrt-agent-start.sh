@@ -40,10 +40,15 @@ set firewall.rustylab_docker.target='ACCEPT'
 commit firewall
 CONFIG
 
-# The same files deploy/openwrt/install.sh puts on a router. The traffic page watches eth0,
-# the only interface with any traffic here.
-mkdir -p /etc/rustylab
-printf "RUSTYLAB_PASSWORD='%s'\nRUSTYLAB_LAN='eth0'\n" "${RUSTYLAB_PASSWORD:-demo}" > /etc/rustylab/agent.env
+# The console listens on the address of one network, here the one Docker reaches. The service is
+# the one a router gets; eth0 is then both the uplink and what the traffic page watches.
+uci -q set rustylab.agent.interface='wan'
+uci commit rustylab
+(
+  umask 077
+  mkdir -p /etc/rustylab
+  printf '%s\n' "${RUSTYLAB_PASSWORD:-demo}" > /etc/rustylab/password
+)
 /etc/init.d/rustylab-agent enable
 
 exec /sbin/init

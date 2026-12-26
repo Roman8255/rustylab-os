@@ -1,0 +1,9 @@
+# RustyLab OS router agent. The password is not here: /etc/init.d/rustylab-agent set_password
+config agent 'agent'
+	# 0 keeps the service off
+	option enabled '1'
+	# the console listens only on the address of this network
+	option interface 'lan'
+	option port '4180'
+	# auto, or a network (wan) or device (eth1) whose traffic is the internet traffic
+	option wan 'auto'
