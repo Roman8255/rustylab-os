@@ -1,0 +1,90 @@
+name: Translations
+
+# Fills in texts that are missing in lang/*.txt and offers them as a pull request; nothing goes to the
+# branch directly. Runs after a change on main, or by hand on any branch (Actions > Translations > Run workflow).
+# Needs the repository secret ANTHROPIC_API_KEY; without it the missing texts are only listed.
+# Never run this on pull_request: it holds a key and a token that can write.
+on:
+  push:
+    branches: [main]
+    paths: ["src/**", "lang/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: translations-${{ github.ref }}
+
+jobs:
+  translate:
+    if: github.ref_type == 'branch' && !startsWith(github.ref_name, 'translations/')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write # to start CI on the new branch
+    env:
+      BASE: ${{ github.ref_name }}
+      BRANCH: translations/${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Continue in the open pull request, if there is one
+        id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          number=$(gh pr list --head "$BRANCH" --base "$BASE" --state open --json number,isCrossRepository --jq 'map(select(.isCrossRepository | not)) | .[0].number // empty')
+          echo "number=$number" >> "$GITHUB_OUTPUT"
+          git switch -c work
+          if [ -n "$number" ]; then
+            # Both sides add lines at the end of the same files: keep both.
+            echo 'lang/*.txt merge=union' >> .git/info/attributes
+            gh auth setup-git
+            git fetch origin "$BRANCH"
+            git reset --hard FETCH_HEAD
+            git merge --no-edit "$GITHUB_SHA"
+            # Push the merge even when nothing new is missing, or the pull request stays in conflict.
+            [ "$(git rev-parse HEAD)" = "$(git rev-parse FETCH_HEAD)" ] || echo "merged=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: What is missing
+        id: check
+        run: |
+          if scripts/translate.sh --check; then echo "missing=false"; else echo "missing=true"; fi | tee -a "$GITHUB_STEP_SUMMARY" | tail -1 >> "$GITHUB_OUTPUT"
+      - name: Translate
+        id: translate
+        if: steps.check.outputs.missing == 'true'
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          if [ -z "$ANTHROPIC_API_KEY" ]; then
+            echo "::warning::Some texts are not translated and ANTHROPIC_API_KEY is not set. The list is in the run summary."
+            exit 0
+          fi
+          scripts/translate.sh
+          scripts/translate.sh --check
+          git add lang
+          git commit -m "Translate new interface texts"
+          echo "done=true" >> "$GITHUB_OUTPUT"
+      - name: Push and open a pull request
+        if: steps.translate.outputs.done == 'true' || steps.pr.outputs.merged == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ steps.pr.outputs.number }}
+        run: |
+          gh auth setup-git
+          if [ -n "$NUMBER" ]; then
+            git push origin "HEAD:refs/heads/$BRANCH"
+          else
+            git push --force origin "HEAD:refs/heads/$BRANCH" # leftovers of an earlier, closed pull request
+            gh pr create --base "$BASE" --head "$BRANCH" --title "Translate new interface texts" \
+              --body "Machine translation of texts that were missing in \`lang/\`. Please read them before merging; corrections can go straight to this branch." \
+              || echo "::warning::GitHub did not let the workflow open a pull request (Settings > Actions > General > Allow GitHub Actions to create and approve pull requests). Open it here: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/$BASE...$BRANCH?expand=1"
+          fi
+          # What a workflow pushes does not start CI by itself, and main asks for the ci-ok check.
+          gh workflow run ci.yml --ref "$BRANCH"
