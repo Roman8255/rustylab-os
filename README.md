@@ -156,7 +156,13 @@ docker compose up mock-openwrt                      # pretend OpenWrt on :8080  
 docker compose --profile shot run --rm app-shot     # app in a virtual screen, picture in out/shot.png
 ```
 
-To run the router agent inside a real OpenWrt system (`make docker-openwrt`):
+One command for the router and the window app connected to it (`make openwrt-up`):
+
+```sh
+scripts/openwrt-up.sh                               # closing the window removes the router; --keep leaves it
+```
+
+To run only the router with the agent inside (`make docker-openwrt`):
 
 ```sh
 scripts/docker.sh openwrt                           # agent on http://localhost:4180 (password: demo), ubus on :8081 (root / rustylab)
@@ -184,6 +190,7 @@ Everything above has a short script in `scripts/` (and a `make` name — run `ma
 | `scripts/screenshot.sh [file] [options]` | Save a picture of the window |
 | `scripts/screenshots.sh [folder]` | Draw all README pictures (default `shots/readme/`) |
 | `scripts/docker.sh test\|shot\|agent\|openwrt\|mock\|real\|down` | Docker shortcuts |
+| `scripts/openwrt-up.sh [--keep]` | OpenWrt in Docker and the window app connected to it, in one command |
 | `scripts/package-router.sh [target]` | Build the static router binary in Docker → `dist/rustylab-os` |
 | `scripts/deploy-router.sh root@host 'password'` | Copy the agent to an OpenWrt router and start it |
 | `scripts/allow-speed-test.sh root@host` | Let the window app run the speed test on an OpenWrt router |
