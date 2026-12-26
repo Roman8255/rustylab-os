@@ -13,7 +13,7 @@ start_service() {
     return 1
   fi
   procd_open_instance
-  procd_set_param command /usr/bin/rustylab-os --serve --listen "${RUSTYLAB_LISTEN:-0.0.0.0:4180}" --wan "${RUSTYLAB_WAN:-eth0}"
+  procd_set_param command /usr/bin/rustylab-os --serve --listen "${RUSTYLAB_LISTEN:-0.0.0.0:4180}" --wan "${RUSTYLAB_WAN:-eth0}" --lan "${RUSTYLAB_LAN:-br-lan}"
   procd_set_param env RUSTYLAB_PASSWORD="$RUSTYLAB_PASSWORD"
   procd_set_param respawn 3600 5 0
   procd_set_param stdout 1

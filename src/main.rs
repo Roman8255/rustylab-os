@@ -9,6 +9,7 @@ mod connect;
 mod openwrt;
 mod server;
 mod speedtest;
+mod traffic;
 
 #[cfg(feature = "gui")]
 include!("gui_main.rs");

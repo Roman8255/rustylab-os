@@ -68,8 +68,9 @@ pub fn from_openwrt(s: &Snapshot) -> Status {
 /// Whether a page has something to show. The menu greys out the ones that do not.
 /// Before the first reading, pages the router may still fill stay open.
 pub fn available(sim: &Sim, st: &State, m: Module) -> bool {
-    // the speed test measures from this computer when no router can
-    if st.sample || matches!(m, Module::Overview | Module::Speed | Module::Settings) {
+    // the speed test measures from this computer when no router can; the traffic inspector
+    // opens capture files and connects to the agent by itself
+    if st.sample || matches!(m, Module::Overview | Module::Traffic | Module::Speed | Module::Settings) {
         return true;
     }
     let Some((kind, live)) = &st.rt else { return false };
@@ -93,6 +94,7 @@ pub fn real(ui: &mut Ui, sim: &mut Sim, st: &mut State) {
     let kind = st.rt.as_ref().map(|(k, _)| *k);
     match (kind, st.module) {
         (_, Module::Speed) => super::speed::show(ui, sim, st),
+        (_, Module::Traffic) => super::traffic::show(ui, sim, st, st.tab[Module::Traffic.idx()]),
         (None, _) => welcome(ui, st),
         (Some(_), Module::Overview | Module::Clients | Module::Docker) => show(ui, sim, st),
         (Some(None), Module::Console) => super::console::show(ui, sim, st),
