@@ -1,5 +1,6 @@
 mod i18n;
 mod icons;
+mod keychain;
 mod pages;
 mod search;
 mod settings;
@@ -103,6 +104,12 @@ pub struct State {
     pub speed: SpeedPhase,
     pub speed_where: usize,
     pub speed_start: bool,
+    /// Keep the router's password in the system's safe, and connect with it at the start.
+    pub remember: bool,
+    /// The router was connected and the user did not disconnect.
+    pub reconnect: bool,
+    /// This system has a safe for passwords.
+    pub keychain: bool,
     /// The live values of the running or last test, download and upload, oldest first.
     pub speed_trace: [Vec<f32>; 2],
     /// Why the router could not run the test and this computer did.
@@ -153,7 +160,7 @@ impl Default for State {
             module: Module::Overview, tab: [0; 13], dark: false, theme_pref: 1, live: true,
             search_open: false, search: String::new(), search_sel: 0, settings_focus: None, lang: 0, ov_wan: 0, ov_band: 0, cl_filter: 0, cl_query: String::new(),
             cl_sel: None, proxy_chart: 0, dk_sel: 0, dr_path: vec![], speed: SpeedPhase::Idle, speed_where: 0,
-            speed_start: false, speed_trace: Default::default(), speed_note: None, toast: None, confirm: None, tl_pos: 1.0,
+            speed_start: false, speed_trace: Default::default(), remember: true, reconnect: false, keychain: false, speed_note: None, toast: None, confirm: None, tl_pos: 1.0,
             zone: [[true, true, true, true], [false, true, true, true], [false, false, true, true], [false, false, false, true]],
             notify: [true, true, false], gw_name: String::new(), hostname: String::new(),
             tokens: vec![("Dashboard widget".into(), "read-only · 30 days".into()), ("Automation script".into(), "read + control · 7 days".into())],
@@ -306,6 +313,7 @@ struct App {
     watch: watch::Watch,
     /// `None`: nothing is remembered (screenshots, tests).
     store: Option<settings::Store>,
+    memory: keychain::Memory,
 }
 
 impl App {
@@ -328,13 +336,19 @@ impl App {
             st.search_open = true;
             st.search = args.get(i + 1).filter(|q| !q.starts_with("--")).cloned().unwrap_or_default();
         }
-        App { shot, store, ..App::with_state(st) }
+        // a router given by a start option or variable is not remembered, and nothing replaces it
+        let given = ["RUSTYLAB_OPENWRT_URL", "RUSTYLAB_OPENWRT_PASS", "RUSTYLAB_ROUTER_HOST", "RUSTYLAB_ROUTER_PASS"].iter().any(|n| env(n).is_some())
+            || args.iter().any(|a| a == "--router");
+        let vault = if store.is_some() && !given { keychain::system() } else { None };
+        let ctx = cc.egui_ctx.clone();
+        let memory = keychain::Memory::start(vault, &mut st, move || ctx.request_repaint());
+        App { shot, store, memory, ..App::with_state(st) }
     }
 
     fn with_state(st: State) -> Self {
         App {
             sample_sim: Sim::new(), sim: Sim::empty(), st, last: Instant::now(), frame: 0, shot: None, shot_requested: false, worker: None,
-            speed_rx: None, other: None, detecting: None, held: Held::default(), watch: Default::default(), store: None,
+            memory: Default::default(), speed_rx: None, other: None, detecting: None, held: Held::default(), watch: Default::default(), store: None,
         }
     }
 
@@ -353,7 +367,17 @@ impl App {
     /// Takes in an answer of the router. While paused the screen keeps what it shows and the
     /// newest reading waits; only the very first one is shown, it is what the user waits for.
     fn receive(&mut self, answer: Result<Reading, String>, at: Instant, now: f64) {
-        if let Ok(r) = &answer { self.tell_news(r, at, now); }
+        match &answer {
+            Ok(r) => {
+                self.tell_news(r, at, now);
+                self.memory.worked(&mut self.st);
+            }
+            // the screen keeps saying why; only the asking stops
+            Err(e) => if self.memory.failed(&mut self.st, e) {
+                self.worker = None;
+                self.other = None;
+            },
+        }
         let Some((_, live)) = &mut self.st.rt else { return };
         if self.st.live || live.status.is_none() {
             return self.show(answer, at);
@@ -502,6 +526,7 @@ impl App {
                     self.st.ow_connect = Some(false);
                 }
                 let c = ctx.clone();
+                self.memory.connecting(&self.st, Some(kind));
                 self.other = Some(connect::worker::Worker::start(kind, config, move || c.request_repaint()));
                 self.st.rt = Some((Some(kind), Default::default()));
                 self.st.go(Module::Overview, 0);
@@ -530,6 +555,7 @@ impl App {
         }
         match self.st.ow_connect.take() {
             Some(true) => {
+                self.memory.connecting(&self.st, None);
                 self.worker = Some(openwrt::Worker::start(self.st.ow_url.clone(), self.st.ow_user.clone(), self.st.ow_pass.clone(), self.st.ow_dev.clone(), { let c = ctx.clone(); move || c.request_repaint() }));
                 self.st.ow_status = "Connecting…".into();
                 self.st.rt = Some((None, Default::default()));
@@ -597,6 +623,7 @@ impl App {
             self.sample_sim.time += dt;
         }
         self.show_held();
+        self.memory.poll(&mut self.st);
         self.auto_link(ctx);
         self.other_link(ctx);
         self.router_link(ctx);
@@ -1149,6 +1176,50 @@ mod tests {
             st.speed = s;
             let _ = crate::draw_frame(&ctx, egui::RawInput::default(), |ui| { egui::CentralPanel::default().show(ui, |ui| pages::show(ui, &mut sim, &mut st)); });
         }
+    }
+
+    #[derive(Default)]
+    struct FakeVault(std::sync::Mutex<std::collections::HashMap<String, String>>);
+    impl keychain::Vault for FakeVault {
+        fn get(&self, key: &str) -> Option<String> { self.0.lock().unwrap().get(key).cloned() }
+        fn set(&self, key: &str, password: &str) -> Result<(), String> { self.0.lock().unwrap().insert(key.into(), password.into()); Ok(()) }
+        fn delete(&self, key: &str) -> Result<(), String> { self.0.lock().unwrap().remove(key); Ok(()) }
+    }
+
+    /// Connect, quit, start again: the second app connects on its own.
+    #[test]
+    fn after_a_restart_the_router_is_connected_again() {
+        let url = format!("http://{}", openwrt::serve_mock("127.0.0.1:0").unwrap());
+        let vault = std::sync::Arc::new(FakeVault::default());
+        let ctx = egui::Context::default();
+        let file = std::env::temp_dir().join(format!("rustylab-restart-{}", std::process::id())).join("settings.json");
+        let run = |typed: Option<&str>| {
+            let mut st = State::default();
+            let mut store = settings::Store::load(file.clone(), &mut st);
+            store.begin(&st);
+            let memory = keychain::Memory::start(Some(vault.clone()), &mut st, || {});
+            let mut app = App { store: Some(store), memory, ..App::with_state(st) };
+            if let Some(password) = typed {
+                (app.st.rt_kind, app.st.ow_url, app.st.ow_pass, app.st.ow_connect) = (1, url.clone(), password.into(), Some(true));
+            }
+            let began = Instant::now();
+            while app.st.ow_ok != Some(true) && began.elapsed() < std::time::Duration::from_secs(10) {
+                app.tick(&ctx);
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            assert_eq!(app.st.ow_ok, Some(true), "{}", app.st.ow_status);
+            assert_eq!(app.st.ow_pass, openwrt::MOCK_PASS);
+            app.tick(&ctx);
+            app.store.as_mut().unwrap().flush();
+        };
+        run(Some(openwrt::MOCK_PASS));
+        let began = Instant::now();
+        while vault.0.lock().unwrap().is_empty() && began.elapsed() < std::time::Duration::from_secs(5) {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        run(None);
+        assert!(!std::fs::read_to_string(&file).unwrap().contains(openwrt::MOCK_PASS), "never in the file");
+        let _ = std::fs::remove_dir_all(file.parent().unwrap());
     }
 
     #[test]
