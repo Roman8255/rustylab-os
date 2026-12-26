@@ -306,7 +306,9 @@ mod tests {
 
     #[test]
     fn no_server_is_a_clean_error() {
-        assert!(run("http://127.0.0.1:9", QUICK, &mut |_| {}).unwrap_err().contains("cannot reach"));
+        // Windows tries a refused port for about two seconds; the test ends as soon as it gives up
+        let plan = Plan { measure: Duration::from_secs(8), ..QUICK };
+        assert!(run("http://127.0.0.1:9", plan, &mut |_| {}).unwrap_err().contains("cannot reach"));
     }
 
     #[test]

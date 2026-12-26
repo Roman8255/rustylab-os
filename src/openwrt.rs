@@ -518,6 +518,8 @@ pub struct MockState {
     pub deny_speed: bool,
     /// Size of the upload file, while it exists.
     pub speed_file: Option<u64>,
+    /// Added to every transfer of the speed test, for a router that is slow to start programs.
+    pub speed_delay: Duration,
 }
 
 /// How long a pretend transfer takes: 100 Mbps down and 40 Mbps up for each connection.
@@ -529,7 +531,7 @@ fn mock_delay(req: &Value, st: &Mutex<MockState>) -> Duration {
         Some((_, n)) => n.parse::<f64>().unwrap_or(0.0) / 12.5e6,
         None => st.lock().unwrap().speed_file.unwrap_or(0) as f64 / 5.0e6,
     };
-    Duration::from_secs_f64(secs.min(10.0))
+    Duration::from_secs_f64(secs.min(10.0)) + st.lock().unwrap().speed_delay
 }
 
 fn mock_reply(req: &Value, started: Instant, st: &Mutex<MockState>) -> Value {
@@ -861,7 +863,9 @@ mod tests {
 
     #[test]
     fn the_worker_keeps_polling_during_a_speed_test() {
-        let addr = serve_mock("127.0.0.1:0").unwrap();
+        let (addr, st) = serve_mock_state("127.0.0.1:0").unwrap();
+        // at least four transfers one after another, so longer than the second between two polls
+        st.lock().unwrap().speed_delay = Duration::from_millis(700);
         let w = Worker::start(format!("http://{addr}"), MOCK_USER.into(), MOCK_PASS.into(), "eth0".into(), || {});
         w.send(Cmd::SpeedTest);
         let (mut started, mut polls) = (false, 0);
