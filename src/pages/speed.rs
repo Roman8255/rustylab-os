@@ -21,6 +21,44 @@ fn dial_top(v: f32) -> f32 {
     [10.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1000.0, 2500.0, 5000.0, 10_000.0].into_iter().find(|t| v <= *t).unwrap_or(v)
 }
 
+/// How far the needle gets towards its goal in `dt` seconds: fast at first, then gently.
+fn ease(shown: f32, goal: f32, dt: f32) -> f32 {
+    let next = shown + (goal - shown) * (1.0 - (-dt / 0.22).exp());
+    if (goal - next).abs() < goal.abs() * 0.002 + 0.01 { goal } else { next }
+}
+
+/// The value and the end of the dial as drawn now, which follow the measured ones smoothly.
+fn glide(ui: &Ui, value: Option<f32>) -> (Option<f32>, f32) {
+    let id = egui::Id::unique("speed-dial");
+    let (mut shown, mut top) = ui.data(|d| d.get_temp::<(f32, f32)>(id)).unwrap_or((0.0, 10.0));
+    let goal = value.map_or(0.0, |v| v.max(0.0));
+    let goal_top = value.map_or(10.0, dial_top);
+    let dt = ui.input(|i| i.stable_dt).min(0.05);
+    // a missing value starts from the bottom again
+    shown = if value.is_none() { 0.0 } else { ease(shown, goal, dt) };
+    top = if value.is_none() { goal_top } else { ease(top, goal_top, dt) };
+    ui.data_mut(|d| d.insert_temp(id, (shown, top)));
+    if shown != goal || top != goal_top { ui.ctx().request_repaint(); }
+    (value.map(|_| shown), top.max(shown))
+}
+
+/// Upload goes up in blue, download goes down in green: one 2 px bar per sample, newest on the right.
+fn trace(ui: &mut Ui, samples: &[Vec<f32>; 2]) {
+    let p = pal(ui);
+    let (r, _) = ui.allocate_exact_size(vec2(320.0, 56.0), Sense::hover());
+    if samples.iter().all(Vec::is_empty) { return; }
+    let max = samples.iter().flatten().fold(1.0f32, |a, v| a.max(*v));
+    let mid = r.center().y;
+    ui.painter().hline(r.x_range(), mid, Stroke::new(1.0, p.track));
+    for (i, color, way) in [(1, p.up, -1.0), (0, p.down, 1.0)] {
+        for (n, v) in samples[i].iter().rev().take(64).enumerate() {
+            let x = r.right() - 2.0 - n as f32 * 5.0;
+            let h = (v / max * (r.height() / 2.0 - 2.0)).max(1.0);
+            ui.painter().line_segment([pos2(x, mid + way), pos2(x, mid + way * (1.0 + h))], Stroke::new(2.0, color));
+        }
+    }
+}
+
 pub fn show(ui: &mut Ui, sim: &mut Sim, st: &mut State) {
     let p = pal(ui);
     super::body(ui, |ui| {
@@ -57,8 +95,16 @@ pub fn show(ui: &mut Ui, sim: &mut Sim, st: &mut State) {
                     }
                 }
             };
+            let (value, top) = glide(ui, value);
+            // nothing to show a speed for while the latency is measured: a piece of the arc travels
+            if matches!(st.speed, SpeedPhase::Running { part: Part::Latency, .. }) {
+                let at = (ui.input(|i| i.time) as f32 * 2.4).sin() * 0.5 + 0.5;
+                let a0 = PI * 0.85 + PI * 1.05 * at;
+                ui.painter().add(egui::Shape::line(arc(a0, a0 + PI * 0.25), Stroke::new(14.0, color)));
+            }
+            if running { ui.ctx().request_repaint(); }
             if let Some(v) = value.filter(|v| *v > 0.0) {
-                let a1 = PI * 0.85 + PI * 1.3 * (v / dial_top(v)).clamp(0.0, 1.0);
+                let a1 = PI * 0.85 + PI * 1.3 * (v / top).clamp(0.0, 1.0);
                 ui.painter().add(egui::Shape::line(arc(PI * 0.85, a1), Stroke::new(14.0, color)));
             }
             ui.painter().text(pos2(c.x, c.y - 56.0), Align2::CENTER_CENTER, num(value), FontId::proportional(54.0), p.ink);
@@ -68,15 +114,25 @@ pub fn show(ui: &mut Ui, sim: &mut Sim, st: &mut State) {
             let word = match st.speed { SpeedPhase::Running { .. } => "Testing…", SpeedPhase::Idle => "Start test", _ => "Run again" };
             if ui.add_enabled_ui(!running, |ui| button(ui, word, true)).inner.clicked() { st.speed_start = true; }
             ui.add_space(24.0);
-            if let SpeedPhase::Done { place, report } = &st.speed {
+            // the three results have their places from the start, so nothing jumps when they arrive
+            let results = match &st.speed {
+                SpeedPhase::Done { report, .. } => Some((report.down_mbps, report.up_mbps, report.latency_ms)),
+                SpeedPhase::Running { part, .. } => Some((st.speed_trace[0].last().copied().filter(|_| *part == Part::Upload), None, None)),
+                _ => None,
+            };
+            if let Some((down, up, latency)) = results {
+                trace(ui, &st.speed_trace);
+                ui.add_space(14.0);
                 ui.horizontal(|ui| {
                     ui.add_space((ui.available_width() - 480.0).max(0.0) / 2.0);
-                    let latency = report.latency_ms.map_or("–".into(), |v| format!("{v:.1} ms"));
+                    let latency = latency.map_or("–".into(), |v| format!("{v:.1} ms"));
                     let speed = |v: Option<f32>| if v.is_some() { format!("{} Mbps", num(v)) } else { num(v) };
-                    for (l, v, c) in [("Download", speed(report.down_mbps), p.down), ("Upload", speed(report.up_mbps), p.up), ("Latency", latency, p.ink)] {
+                    for (l, v, c) in [("Download", speed(down), p.down), ("Upload", speed(up), p.up), ("Latency", latency, p.ink)] {
                         ui.vertical(|ui| { ui.set_width(160.0); ui.label(rt(l, 12.5, p.ink3)); ui.label(rt(v, 22.0, c).strong()); });
                     }
                 });
+            }
+            if let SpeedPhase::Done { place, report } = &st.speed {
                 ui.add_space(16.0);
                 ui.label(rt(match place { Some(n) => trf("Measured on the router {}", &[n]), None => tr("Measured from this computer") }, 13.0, p.ink2));
                 if let Some(e) = &report.problem { ui.label(rt(trf("Not everything could be measured: {}", &[e]), 12.5, p.ink3)); }
@@ -97,5 +153,14 @@ mod tests {
     fn missing_values_and_the_dial() {
         assert_eq!((num(None), num(Some(3.24)), num(Some(431.6))), ("–".into(), "3.2".into(), "432".into()));
         assert_eq!((dial_top(9.0), dial_top(300.0), dial_top(20_000.0)), (10.0, 500.0, 20_000.0));
+    }
+
+    #[test]
+    fn the_needle_glides_and_arrives() {
+        let one = ease(0.0, 100.0, 1.0 / 60.0);
+        assert!(one > 1.0 && one < 15.0, "no jump in one frame: {one}");
+        let mut v = 0.0;
+        for _ in 0..120 { v = ease(v, 100.0, 1.0 / 60.0); }
+        assert_eq!(v, 100.0);
     }
 }
