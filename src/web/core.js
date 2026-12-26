@@ -97,13 +97,15 @@ theme.use(theme.get());
 // ---- pages. show() runs when a page opens, every() once a second while it is seen. Both return a promise.
 const ORDER=["overview","clients","containers","traffic","network","system"],SVG="http://www.w3.org/2000/svg";
 const pages=new Map();
+// "#/clients": with the slash it is not the id of an element, which the browser would scroll to
+const idIn=a=>a.hash.replace(/^#\/?/,"");
 let current="";
 function page(id,title,{show,every}){
   const a=el("a"),s=document.createElementNS(SVG,"svg"),u=document.createElementNS(SVG,"use"),at=i=>(ORDER.indexOf(i)+100)%100; // unknown ones last
  
   u.setAttribute("href","#i-"+($("i-"+id)?id:"other"));s.setAttribute("aria-hidden","true");s.append(u);
-  a.href="#"+id;a.append(s,el("span",title));pages.set(id,{a,title,show,every});
-  $("nav").insertBefore(a,[...$("nav").children].find(n=>at(n.hash.slice(1))>at(id))||null);
+  a.href="#/"+id;a.append(s,el("span",title));pages.set(id,{a,title,show,every});
+  $("nav").insertBefore(a,[...$("nav").children].find(n=>at(idIn(n))>at(id))||null);
 }
 // At most one load per page is on its way. With again, a call in between makes it load once more.
 function tick(p,fn,again){
@@ -127,7 +129,7 @@ function useStatus(draw){
   return{show:()=>{if(useStatus.last)draw(useStatus.last);return load()},every:load};
 }
 function route(){
-  const want=location.hash.slice(1);current=pages.has(want)?want:"overview";
+  const want=idIn(location);current=pages.has(want)?want:"overview";
   for(const[id,p]of pages){$(id).hidden=id!==current;if(id===current)p.a.setAttribute("aria-current","page");else p.a.removeAttribute("aria-current")}
   document.title=pages.get(current).title+" · RustyLab OS";conn.trouble="";conn.draw();scrollTo(0,0);refresh();
 }
