@@ -5,6 +5,37 @@ use crate::widgets::*;
 use crate::State;
 use egui::{Align, Layout, Ui};
 
+#[derive(Debug, PartialEq)]
+enum Link {
+    Off,
+    Connecting,
+    /// Why, already translated.
+    Failed(String),
+    /// To what, already translated.
+    Connected(String),
+}
+
+/// How the connection chosen in the selector is doing. `kind` as in `router_card`.
+fn link_state(st: &State, auto: bool, kind: Option<crate::connect::Kind>) -> Link {
+    if auto {
+        return match st.auto_status.as_str() {
+            "" => Link::Off,
+            crate::LOOKING => Link::Connecting,
+            e => Link::Failed(e.into()),
+        };
+    }
+    let Some((_, live)) = st.rt.as_ref().filter(|(k, _)| *k == kind) else { return Link::Off };
+    match (&live.error, &live.status) {
+        (Some(e), _) => Link::Failed(crate::i18n::trf("Router problem: {}", &[&crate::i18n::tr(e)])),
+        (None, None) => Link::Connecting,
+        (None, Some(_)) if kind.is_none() => Link::Connected(st.ow_status.clone()),
+        (None, Some(s)) => Link::Connected(match &s.model {
+            Some(m) => crate::i18n::trf("Connected to {}", &[m]),
+            None => crate::i18n::tr("Connected"),
+        }),
+    }
+}
+
 fn focus(ui: &mut Ui, st: &mut State, card: usize) {
     if st.settings_focus == Some(card) {
         ui.scroll_to_cursor(Some(Align::TOP));
@@ -36,33 +67,36 @@ fn router_card(ui: &mut Ui, st: &mut State) {
         muted(ui, "Experimental: not yet tried on real hardware. It only reads and changes nothing on the router.");
     }
     ui.add_space(8.0);
-    let field = |ui: &mut Ui, label: &str, value: &mut String, secret: bool| {
+    let hinted = |ui: &mut Ui, label: &str, value: &mut String, secret: bool, hint: &str| {
         ui.label(rt(label, 13.0, p.ink2));
-        ui.add(egui::TextEdit::singleline(value).password(secret).desired_width(280.0));
+        ui.add(egui::TextEdit::singleline(value).password(secret).hint_text(rt(hint, 13.0, p.ink3)).desired_width(280.0));
         ui.end_row();
     };
+    let field = |ui: &mut Ui, label: &str, value: &mut String, secret: bool| hinted(ui, label, value, secret, "");
     egui::Grid::new("router-fields").num_columns(2).spacing([14.0, 8.0]).show(ui, |ui| match kind {
         _ if auto => {
             field(ui, "Address", &mut st.rt_host, false);
-            field(ui, "User", &mut st.rt_user, false);
+            hinted(ui, "User", &mut st.rt_user, false, "Automatic");
             field(ui, "Password", &mut st.rt_pass, true);
         }
         None => {
             field(ui, "Address", &mut st.ow_url, false);
             field(ui, "User", &mut st.ow_user, false);
             field(ui, "Password", &mut st.ow_pass, true);
-            field(ui, "WAN device", &mut st.ow_dev, false);
+            hinted(ui, "WAN device", &mut st.ow_dev, false, "Automatic");
         }
         Some(kind) => {
             field(ui, "Address", &mut st.rt_host, false);
             if matches!(kind, Kind::TpLink | Kind::Huawei | Kind::HuaweiOnt) {
-                field(ui, "User", &mut st.rt_user, false);
+                hinted(ui, "User", &mut st.rt_user, false, "admin");
             }
             if kind != Kind::Upnp {
                 field(ui, if kind == Kind::Snmp { "Community" } else { "Password" }, &mut st.rt_pass, true);
             }
         }
     });
+    ui.add_space(4.0);
+    muted(ui, "Passwords are not saved; type them again after a restart.");
     ui.add_space(8.0);
     ui.horizontal(|ui| {
         if button(ui, "Connect", true).clicked() {
@@ -80,19 +114,14 @@ fn router_card(ui: &mut Ui, st: &mut State) {
             st.ow_connect = Some(false);
             st.auto_connect = Some(false);
         }
-        match kind {
-            _ if auto => {
-                ui.label(rt(&st.auto_status, 12.5, p.ink2));
-            }
-            None => {
-                dot(ui, match st.ow_ok { Some(true) => p.ok, Some(false) => p.bad, None => p.offline });
-                ui.label(rt(&st.ow_status, 12.5, p.ink2));
-            }
-            Some(_) => {
-                let ok = st.rt.as_ref().filter(|(k, _)| *k == kind).map(|(_, live)| live.status.is_some() && live.error.is_none());
-                dot(ui, match ok { Some(true) => p.ok, Some(false) => p.bad, None => p.offline });
-            }
-        }
+        let (color, text) = match link_state(st, auto, kind) {
+            Link::Off => (p.offline, crate::i18n::tr("Not connected.")),
+            Link::Connecting => (p.warn, crate::i18n::tr(if auto { crate::LOOKING } else { "Connecting…" })),
+            Link::Failed(e) => (p.bad, e),
+            Link::Connected(to) => (p.ok, to),
+        };
+        dot(ui, color);
+        ui.add(egui::Label::new(egui::RichText::new(text).size(12.5).color(p.ink2)).wrap());
     });
 }
 
@@ -111,8 +140,7 @@ pub fn show(ui: &mut Ui, _sim: &mut Sim, st: &mut State) {
                 let mut s = st.theme_pref;
                 if seg(ui, &mut s, &["System", "Light", "Dark"], false) {
                     st.theme_pref = s;
-                    st.dark = s == 2;
-                    theme::apply(ui.ctx(), st.dark);
+                    theme::apply_choice(ui.ctx(), s);
                 }
             });
             ui.add_space(8.0);
@@ -133,7 +161,9 @@ pub fn show(ui: &mut Ui, _sim: &mut Sim, st: &mut State) {
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 ui.label(rt("Gateway name", 13.0, p.ink2));
-                ui.add(egui::TextEdit::singleline(&mut st.gw_name).desired_width(220.0));
+                // left empty, the router's own name is shown
+                let own = st.own_name().to_string();
+                ui.add(egui::TextEdit::singleline(&mut st.gw_name).hint_text(egui::RichText::new(own).color(p.ink3)).desired_width(220.0));
             });
             ui.add_space(4.0);
             ui.checkbox(&mut st.live, crate::i18n::tr("Live refresh"));
@@ -154,7 +184,7 @@ pub fn show(ui: &mut Ui, _sim: &mut Sim, st: &mut State) {
         card(ui, |ui| {
             title(ui, "Notifications");
             ui.add_space(6.0);
-            for (i, n) in ["New device joins the network", "WAN reconnects", "Container stops unexpectedly", "Disk above 90% full"].iter().enumerate() {
+            for (i, n) in ["New device joins the network", "Internet drops or comes back", "Container stops unexpectedly"].iter().enumerate() {
                 ui.checkbox(&mut st.notify[i], crate::i18n::tr(n));
             }
         });
@@ -197,4 +227,29 @@ pub fn show(ui: &mut Ui, _sim: &mut Sim, st: &mut State) {
             kv(ui, "Data", val(ui, data));
         });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::connect::{worker::Live, Kind, Status};
+
+    #[test]
+    fn the_connection_has_three_states_and_tells_why_it_failed() {
+        let now = std::time::Instant::now();
+        for kind in [None, Some(Kind::Upnp)] {
+            let mut st = State::default();
+            assert_eq!(link_state(&st, false, kind), Link::Off);
+            st.rt = Some((kind, Live::default()));
+            assert_eq!(link_state(&st, false, kind), Link::Connecting);
+            assert_eq!(link_state(&st, false, Some(Kind::Snmp)), Link::Off, "another kind is connected");
+            let mut update = |r| st.rt.as_mut().unwrap().1.update(r, now);
+            update(Ok(Status { model: Some("Box".into()), ..Default::default() }));
+            assert!(matches!(link_state(&st, false, kind), Link::Connected(_)));
+            st.rt.as_mut().unwrap().1.update(Err("no answer".into()), now);
+            assert!(matches!(link_state(&st, false, kind), Link::Failed(e) if e.contains("no answer")));
+        }
+        let auto = |text: &str| link_state(&State { auto_status: text.into(), ..State::default() }, true, None);
+        assert_eq!((auto(""), auto(crate::LOOKING), auto("x")), (Link::Off, Link::Connecting, Link::Failed("x".into())));
+    }
 }

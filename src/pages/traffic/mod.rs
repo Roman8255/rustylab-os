@@ -185,6 +185,16 @@ impl TrafficState {
         }
     }
 
+    /// Another router, or none: what the old one's agent captured does not belong to it.
+    /// An address the user typed stays connected, and so does an opened file.
+    pub fn router_changed(&mut self) {
+        if self.source == Source::Agent && self.url.is_none() {
+            self.link = Link::default();
+            self.store.set_home_prefixes(&[]);
+            self.reset();
+        }
+    }
+
     fn push(&mut self, raw: RawPacket) {
         self.start_us.get_or_insert(raw.ts_us);
         self.store.push(raw);
@@ -713,6 +723,17 @@ mod tests {
         t.shown = vec![1, 2];
         t.set_source(Source::File);
         assert!(t.selected.is_none() && t.shown.is_empty() && t.store.packets().is_empty());
+    }
+
+    #[test]
+    fn a_router_switch_drops_its_agent_and_packets() {
+        for (source, url, kept) in [(Source::Agent, None, 0), (Source::Agent, Some("http://192.0.2.7:4180"), 1), (Source::File, None, 1)] {
+            let mut t = TrafficState { source, url: url.map(String::from), ..Default::default() };
+            t.link.answered = true;
+            t.push(some_packet().packet.raw);
+            t.router_changed();
+            assert_eq!((t.store.packets().len(), t.link.answered), (kept, kept == 1), "{source:?} {url:?}");
+        }
     }
 
     #[test]
