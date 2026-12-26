@@ -96,7 +96,14 @@ fn router_card(ui: &mut Ui, st: &mut State) {
         }
     });
     ui.add_space(4.0);
-    muted(ui, "Passwords are not saved; type them again after a restart.");
+    if st.keychain && !auto && kind != Some(Kind::Upnp) {
+        ui.checkbox(&mut st.remember, crate::i18n::tr("Remember password"));
+    }
+    muted(ui, if st.keychain && st.remember {
+        "The password is kept in the macOS Keychain, and the router is connected again at start."
+    } else {
+        "Passwords are not saved; type them again after a restart."
+    });
     ui.add_space(8.0);
     ui.horizontal(|ui| {
         if button(ui, "Connect", true).clicked() {
@@ -113,6 +120,7 @@ fn router_card(ui: &mut Ui, st: &mut State) {
             st.rt_connect = Some(false);
             st.ow_connect = Some(false);
             st.auto_connect = Some(false);
+            st.reconnect = false;
         }
         let (color, text) = match link_state(st, auto, kind) {
             Link::Off => (p.offline, crate::i18n::tr("Not connected.")),
