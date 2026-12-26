@@ -65,6 +65,28 @@ pub fn from_openwrt(s: &Snapshot) -> Status {
     }
 }
 
+/// Whether a page has something to show. The menu greys out the ones that do not.
+/// Before the first reading, pages the router may still fill stay open.
+pub fn available(sim: &Sim, st: &State, m: Module) -> bool {
+    if st.sample || matches!(m, Module::Overview | Module::Settings) {
+        return true;
+    }
+    let Some((kind, live)) = &st.rt else { return false };
+    match m {
+        Module::Clients => live.status.as_ref().is_none_or(|s| s.clients.is_some()),
+        Module::Docker => kind.is_none() && sim.real.as_ref().is_none_or(|r| r.snap.containers.is_some()),
+        Module::Console => kind.is_none(),
+        _ => false,
+    }
+}
+
+/// Go back to the overview when the open page has nothing (more) to show.
+pub fn leave_empty_page(sim: &Sim, st: &mut State) {
+    if !available(sim, st, st.module) {
+        st.go(Module::Overview, 0);
+    }
+}
+
 /// Every page but Settings while sample data is switched off.
 pub fn real(ui: &mut Ui, sim: &mut Sim, st: &mut State) {
     let kind = st.rt.as_ref().map(|(k, _)| *k);
