@@ -42,6 +42,15 @@ close => zavrieť
 Switch light / dark theme => Prepnúť svetlú / tmavú tému
 Pause / resume live refresh => Pozastaviť / obnoviť živú aktualizáciu
 # traffic: decode
+Filter help => Pomoc k filtru
+Filter by this => Filtrovať podľa tohto
+A protocol or a port => Protokol alebo port
+An address or a network => Adresa alebo sieť
+Part of a name => Časť názvu
+A field that differs from a value => Pole, ktoré sa líši od hodnoty
+A flag that is set => Nastavený príznak
+Terms joined with and, or, not and brackets => Výrazy spojené cez and, or, not a zátvorky
+Right-click a field of a packet to filter by it. => Kliknutím pravým tlačidlom na pole paketu podľa neho filtrujete.
 # --- Prehľad ---
 Live internet throughput => Rýchlosť internetu naživo
 24-hour total => Za 24 hodín

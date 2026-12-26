@@ -95,6 +95,8 @@ pub struct TrafficState {
     applied_text: String,
     filter: Filter,
     filter_error: Option<String>,
+    /// The filter examples are shown.
+    filter_help: bool,
     /// Sequence numbers of the kept packets that match the filter.
     shown: Vec<u64>,
     /// First sequence number not yet checked against the filter.
