@@ -1,5 +1,6 @@
 mod i18n;
 mod icons;
+mod keychain;
 mod pages;
 mod search;
 mod settings;
@@ -103,6 +104,14 @@ pub struct State {
     pub speed: SpeedPhase,
     pub speed_where: usize,
     pub speed_start: bool,
+    /// The live values of the running or last test, download and upload, oldest first.
+    pub speed_trace: [Vec<f32>; 2],
+    /// Keep the router's password in the system's safe, and connect with it at the start.
+    pub remember: bool,
+    /// The router was connected and the user did not disconnect.
+    pub reconnect: bool,
+    /// This system has a safe for passwords.
+    pub keychain: bool,
     /// Why the router could not run the test and this computer did.
     pub speed_note: Option<String>,
     pub toast: Option<(String, f64)>,
@@ -151,7 +160,7 @@ impl Default for State {
             module: Module::Overview, tab: [0; 13], dark: false, theme_pref: 1, live: true,
             search_open: false, search: String::new(), search_sel: 0, settings_focus: None, lang: 0, ov_wan: 0, ov_band: 0, cl_filter: 0, cl_query: String::new(),
             cl_sel: None, proxy_chart: 0, dk_sel: 0, dr_path: vec![], speed: SpeedPhase::Idle, speed_where: 0,
-            speed_start: false, speed_note: None, toast: None, confirm: None, tl_pos: 1.0,
+            speed_start: false, speed_trace: Default::default(), remember: true, reconnect: false, keychain: false, speed_note: None, toast: None, confirm: None, tl_pos: 1.0,
             zone: [[true, true, true, true], [false, true, true, true], [false, false, true, true], [false, false, false, true]],
             notify: [true, true, false], gw_name: String::new(), hostname: String::new(),
             tokens: vec![("Dashboard widget".into(), "read-only · 30 days".into()), ("Automation script".into(), "read + control · 7 days".into())],
@@ -220,12 +229,21 @@ impl State {
         }
         Ok(())
     }
+    /// One sample for the chart of the test; the latency has no speed to draw.
+    pub fn trace_speed(&mut self, part: speedtest::Part, mbps: f32) {
+        let i = match part { speedtest::Part::Download => 0, speedtest::Part::Upload => 1, speedtest::Part::Latency => return };
+        if self.speed_trace[i].len() < 600 { self.speed_trace[i].push(mbps); }
+    }
+
     /// Takes in news of a running speed test. True: the router could not do it, so measure
     /// from this computer instead.
     pub fn on_speed(&mut self, e: speedtest::Event) -> bool {
         let SpeedPhase::Running { router, .. } = self.speed else { return false };
         match e {
-            speedtest::Event::Progress(part, live) => self.speed = SpeedPhase::Running { router, part, live },
+            speedtest::Event::Progress(part, live) => {
+                if let Some(v) = live { self.trace_speed(part, v); }
+                self.speed = SpeedPhase::Running { router, part, live };
+            }
             speedtest::Event::Done(Ok(report)) => self.speed = SpeedPhase::Done { place: router.then(|| self.title().into()), report },
             speedtest::Event::Done(Err(e)) if router && self.speed_where == 0 => {
                 self.speed_note = Some(e);
@@ -289,6 +307,7 @@ struct App {
     watch: watch::Watch,
     /// `None`: nothing is remembered (screenshots, tests).
     store: Option<settings::Store>,
+    memory: keychain::Memory,
 }
 
 impl App {
@@ -311,13 +330,19 @@ impl App {
             st.search_open = true;
             st.search = args.get(i + 1).filter(|q| !q.starts_with("--")).cloned().unwrap_or_default();
         }
-        App { shot, store, ..App::with_state(st) }
+        // a router given by a start option or variable is not remembered, and nothing replaces it
+        let given = ["RUSTYLAB_OPENWRT_URL", "RUSTYLAB_OPENWRT_PASS", "RUSTYLAB_ROUTER_HOST", "RUSTYLAB_ROUTER_PASS"].iter().any(|n| env(n).is_some())
+            || args.iter().any(|a| a == "--router");
+        let vault = if store.is_some() && !given { keychain::system() } else { None };
+        let ctx = cc.egui_ctx.clone();
+        let memory = keychain::Memory::start(vault, &mut st, move || ctx.request_repaint());
+        App { shot, store, memory, ..App::with_state(st) }
     }
 
     fn with_state(st: State) -> Self {
         App {
             sample_sim: Sim::new(), sim: Sim::empty(), st, last: Instant::now(), frame: 0, shot: None, shot_requested: false, worker: None,
-            speed_rx: None, other: None, detecting: None, held: Held::default(), watch: Default::default(), store: None,
+            memory: Default::default(), speed_rx: None, other: None, detecting: None, held: Held::default(), watch: Default::default(), store: None,
         }
     }
 
@@ -336,7 +361,17 @@ impl App {
     /// Takes in an answer of the router. While paused the screen keeps what it shows and the
     /// newest reading waits; only the very first one is shown, it is what the user waits for.
     fn receive(&mut self, answer: Result<Reading, String>, at: Instant, now: f64) {
-        if let Ok(r) = &answer { self.tell_news(r, at, now); }
+        match &answer {
+            Ok(r) => {
+                self.tell_news(r, at, now);
+                self.memory.worked(&mut self.st);
+            }
+            // the screen keeps saying why; only the asking stops
+            Err(e) => if self.memory.failed(&mut self.st, e) {
+                self.worker = None;
+                self.other = None;
+            },
+        }
         let Some((_, live)) = &mut self.st.rt else { return };
         if self.st.live || live.status.is_none() {
             return self.show(answer, at);
@@ -409,6 +444,7 @@ impl App {
     fn speed_test(&mut self, ctx: &egui::Context) {
         if std::mem::take(&mut self.st.speed_start) && !matches!(self.st.speed, SpeedPhase::Running { .. }) {
             self.st.speed_note = None;
+            self.st.speed_trace = Default::default();
             match (&self.worker, self.st.speed_where) {
                 (Some(w), 0 | 1) if self.sim.real.is_some() && !self.st.sample => {
                     w.send(openwrt::Cmd::SpeedTest);
@@ -484,6 +520,7 @@ impl App {
                     self.st.ow_connect = Some(false);
                 }
                 let c = ctx.clone();
+                self.memory.connecting(&self.st, Some(kind));
                 self.other = Some(connect::worker::Worker::start(kind, config, move || c.request_repaint()));
                 self.st.rt = Some((Some(kind), Default::default()));
                 self.st.go(Module::Overview, 0);
@@ -512,6 +549,7 @@ impl App {
         }
         match self.st.ow_connect.take() {
             Some(true) => {
+                self.memory.connecting(&self.st, None);
                 self.worker = Some(openwrt::Worker::start(self.st.ow_url.clone(), self.st.ow_user.clone(), self.st.ow_pass.clone(), self.st.ow_dev.clone(), { let c = ctx.clone(); move || c.request_repaint() }));
                 self.st.ow_status = "Connecting…".into();
                 self.st.rt = Some((None, Default::default()));
@@ -545,7 +583,13 @@ impl App {
                     self.st.ow_ok = Some(false);
                     self.receive(Err(e), Instant::now(), now_t);
                 }
-                openwrt::Msg::Speed(e) => if self.st.on_speed(e) { self.speed_test_here(ctx); },
+                openwrt::Msg::Speed(e) => {
+                    // a router tells no live speed; its WAN counters show what goes through
+                    if let (speedtest::Event::Progress(part, None), Some(rate)) = (&e, self.sim.real.as_ref().map(|r| r.rate)) {
+                        if let Some(v) = if *part == speedtest::Part::Upload { rate.0 } else { rate.1 } { self.st.trace_speed(*part, v); }
+                    }
+                    if self.st.on_speed(e) { self.speed_test_here(ctx); }
+                }
                 openwrt::Msg::Done(label, r) => self.st.notify_toast(now_t, pages::messages::done(&label, &r)),
             }
         }
@@ -577,6 +621,7 @@ impl App {
             self.sample_sim.time += dt;
         }
         self.show_held();
+        self.memory.poll(&mut self.st);
         self.auto_link(ctx);
         self.other_link(ctx);
         self.router_link(ctx);
@@ -1129,6 +1174,16 @@ mod tests {
             st.speed = s;
             let _ = crate::draw_frame(&ctx, egui::RawInput::default(), |ui| { egui::CentralPanel::default().show(ui, |ui| pages::show(ui, &mut sim, &mut st)); });
         }
+    }
+
+    #[test]
+    fn speed_samples_are_kept_for_the_chart() {
+        use speedtest::{Event, Part};
+        let mut st = State { speed: SpeedPhase::Running { router: false, part: Part::Latency, live: None }, ..Default::default() };
+        for (part, live) in [(Part::Latency, Some(3.0)), (Part::Download, None), (Part::Download, Some(90.0)), (Part::Upload, Some(20.0))] {
+            st.on_speed(Event::Progress(part, live));
+        }
+        assert_eq!(st.speed_trace, [vec![90.0], vec![20.0]], "a missing value is no sample");
     }
 
     #[test]

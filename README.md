@@ -123,7 +123,9 @@ cargo run --release -- --screenshot shot.png   # draw ~120 frames, save a PNG, e
 cargo run --release -- --page topology --tab 2 --dark   # open a certain page, tab and theme
 ```
 
-The app remembers its settings (theme, language, router address and user, notifications, …) but never a password:
+The app remembers its settings (theme, language, router address and user, notifications, …). On macOS it also
+keeps the router's password in the Keychain and connects again at start (Settings → "Remember password" switches
+that off); the settings file never holds a password. It is at:
 `~/Library/Application Support/RustyLab OS/settings.json` on macOS, `~/.config/rustylab-os/settings.json` on Linux,
 `%APPDATA%\RustyLab OS\settings.json` on Windows. Start options win over the file and are not saved.
 
@@ -205,6 +207,7 @@ Everything above has a short script in `scripts/` (and a `make` name — run `ma
 | `scripts/package-openwrt.sh [x86_64\|aarch64\|all] [binary]` | Pack the agent for OpenWrt → `dist/*.ipk`, `dist/*.apk` (Docker) |
 | `scripts/check-package.sh [folder]` | Check contents, owners and modes of these packages (Docker) |
 | `scripts/e2e-package.sh [binary] [version…]` | Install, use, upgrade and remove them on real OpenWrt systems (Docker) |
+| `scripts/bundle-macos.sh` | macOS app `dist/RustyLab OS.app`, signed with `SIGN_IDENTITY` |
 | `scripts/deploy-router.sh root@host ['password'] [file]` | Install or upgrade the agent on an OpenWrt router; settings stay |
 | `scripts/allow-speed-test.sh root@host` | Let the window app run the speed test and read ports and Wi-Fi on an OpenWrt router |
 | `scripts/virus-scan.sh [path…]` | Antivirus check with ClamAV (the source tree by default) |
