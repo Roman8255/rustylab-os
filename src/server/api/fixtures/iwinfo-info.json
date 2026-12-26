@@ -1,0 +1,5 @@
+{
+  "phy": "phy0", "ssid": "Home <b>2.4</b>", "bssid": "02:4C:AB:00:00:20", "country": "SK", "mode": "Master", "channel": 6,
+  "frequency": 2437, "txpower": 20, "quality": 60, "quality_max": 70, "signal": -50, "noise": -95, "bitrate": 143300,
+  "encryption": {"enabled": true, "wpa": [2], "authentication": ["psk"], "ciphers": ["ccmp"]}, "htmode": "HE20", "hwmode": "ax"
+}

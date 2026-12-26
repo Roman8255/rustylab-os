@@ -1,0 +1,11 @@
+{
+  "umount": {"stop": 90, "enabled": false},
+  "sysctl": {"start": 11, "enabled": true},
+  "dnsmasq": {"start": 19, "enabled": true, "running": true},
+  "network": {"start": 20, "stop": 90, "enabled": true, "running": true},
+  "firewall": {"start": 19, "enabled": true, "running": true},
+  "rustylab-agent": {"start": 95, "enabled": true, "running": true},
+  "sysntpd": {"start": 98, "enabled": true, "running": false},
+  "../../tmp/x": {"start": 1, "enabled": true, "running": true},
+  "-x": {"start": 1, "enabled": true, "running": true}
+}

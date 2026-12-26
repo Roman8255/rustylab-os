@@ -1,0 +1,21 @@
+{
+  "br-lan": {
+    "external": false, "present": true, "type": "bridge", "up": true, "carrier": true, "speed": "1000F", "autoneg": false,
+    "devtype": "bridge", "bridge-members": ["lan1", "lan2"], "mtu": 1500, "macaddr": "02:4c:ab:00:00:01",
+    "statistics": {"rx_bytes": 7000, "rx_packets": 55, "tx_bytes": 2808, "tx_packets": 20}
+  },
+  "eth1": {
+    "external": false, "present": true, "type": "Network device", "up": true, "carrier": true, "speed": "100H", "autoneg": true,
+    "devtype": "ethernet", "macaddr": "02:4c:ab:00:00:02",
+    "statistics": {"rx_bytes": 15452, "tx_bytes": 9000000000}
+  },
+  "lan2": {
+    "external": false, "present": true, "type": "Network device", "up": true, "carrier": false, "speed": "-1F",
+    "devtype": "dsa", "statistics": {"rx_bytes": 0, "tx_bytes": 0}
+  },
+  "lo": {
+    "external": false, "present": true, "type": "Network device", "up": true, "carrier": true,
+    "statistics": {"rx_bytes": 1, "tx_bytes": 1}
+  },
+  "usb0": {"external": false, "present": false, "type": "Network device"}
+}
