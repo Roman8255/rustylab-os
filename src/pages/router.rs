@@ -435,7 +435,7 @@ fn dashboard(ui: &mut Ui, sim: &Sim, st: &mut State) {
         ui.add_space(20.0);
     };
 
-    egui::SidePanel::left("rt_left").exact_width(380.0).resizable(false).frame(egui::Frame::new().fill(p.canvas)).show_inside(ui, |ui| {
+    egui::Panel::left("rt_left").exact_size(380.0).resizable(false).frame(egui::Frame::new().fill(p.canvas)).show(ui, |ui| {
         let r = ui.max_rect();
         ui.painter().line_segment([pos2(r.right(), r.top()), pos2(r.right(), r.bottom())], egui::Stroke::new(1.0_f32, p.hairline));
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
@@ -445,7 +445,7 @@ fn dashboard(ui: &mut Ui, sim: &Sim, st: &mut State) {
             });
         });
     });
-    egui::CentralPanel::default().frame(egui::Frame::new().fill(p.canvas)).show_inside(ui, |ui| {
+    egui::CentralPanel::default().frame(egui::Frame::new().fill(p.canvas)).show(ui, |ui| {
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             egui::Frame::new().inner_margin(egui::Margin { left: 32, right: 30, top: 0, bottom: 0 }).show(ui, |ui| {
                 ui.set_width(ui.available_width());

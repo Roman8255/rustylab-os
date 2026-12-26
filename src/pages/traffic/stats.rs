@@ -187,7 +187,7 @@ fn export_row(ui: &mut Ui, state: &mut InsightUi, buttons: &[&str]) -> Option<us
     let p = pal(ui);
     let mut pressed = None;
     ui.horizontal_wrapped(|ui| {
-        ui.add(egui::TextEdit::singleline(&mut state.csv_path).hint_text(tr("Export to file, e.g. ~/traffic.csv")).desired_width(280.0).min_size(vec2(0.0, 32.0)).vertical_align(Align::Center));
+        ui.add(egui::TextEdit::singleline(&mut state.csv_path).hint_text(tr("Export to file, e.g. ~/traffic.csv")).desired_width(280.0).min_size(vec2(0.0, 32.0)));
         for (i, label) in buttons.iter().enumerate() {
             if button(ui, label, false).clicked() {
                 pressed = Some(i);
@@ -373,8 +373,8 @@ mod tests {
 
     fn draw(ctx: &egui::Context, sim: &mut Sim, st: &mut State) {
         let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(920.0, 580.0))), ..Default::default() };
-        let _ = ctx.run(input, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| crate::pages::show(ui, sim, st));
+        let _ = crate::draw_frame(&ctx, input, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| crate::pages::show(ui, sim, st));
         });
     }
 
