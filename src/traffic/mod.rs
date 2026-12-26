@@ -13,7 +13,9 @@
 pub mod capture;
 pub mod conntrack;
 pub mod dissect;
+pub mod exchanges;
 pub mod filter;
+pub mod follow;
 pub mod flows;
 pub mod pcap;
 pub mod remote;
