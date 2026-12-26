@@ -53,6 +53,8 @@ pub struct Snapshot {
     pub conntrack_asked: bool,
     /// The LAN's public IPv6 /64s.
     pub lan6: Vec<Ipv6Addr>,
+    /// Whether flow offloading is on; `None` when the firewall could not be read.
+    pub offload: Option<bool>,
 }
 
 /// Things the UI can ask the router to do.
@@ -229,6 +231,17 @@ pub fn pause_section(mac: &str) -> String {
     format!("{PAUSE_PREFIX}{}", mac_key(mac))
 }
 
+/// Whether flow offloading is on, from the sections of ubus `uci get` of the firewall.
+pub fn offload_from_sections(v: &Value) -> Option<bool> {
+    let map = v.get("values")?.as_object()?;
+    Some(map.values().any(|s| s["flow_offloading"] == "1"))
+}
+
+/// The same from `uci show firewall`.
+pub fn parse_uci_offload(text: &str) -> bool {
+    text.lines().filter_map(|l| l.split_once('=')).any(|(k, v)| k.ends_with(".flow_offloading") && v.trim().trim_matches('\'') == "1")
+}
+
 /// Section names such as `rustylab_pause_024CAB00000A` back to `02:4C:AB:00:00:0A`.
 pub fn paused_from_sections(v: &Value) -> Vec<String> {
     let Some(map) = v.get("values").and_then(|x| x.as_object()) else { return vec![] };
@@ -315,12 +328,14 @@ impl Client {
             .unwrap_or((0, 0));
         let wan_ip = self.call("network.interface.wan", "status", json!({})).ok().and_then(|v| parse_wan_ip(&v));
         let lan6 = self.call("network.interface.lan", "status", json!({})).map(|v| parse_lan_status(&v)).unwrap_or_default();
-        let paused = self.call("uci", "get", json!({"config": "firewall"})).map(|v| paused_from_sections(&v)).unwrap_or_default();
+        let firewall = self.call("uci", "get", json!({"config": "firewall"})).ok();
+        let paused = firewall.as_ref().map(paused_from_sections).unwrap_or_default();
+        let offload = firewall.as_ref().and_then(offload_from_sections);
         let containers = if with_docker { self.docker_ps().ok() } else { None };
         // `file.read` silently cuts /proc files at 4096 bytes; command output may be 256 KiB.
         // Asked for as rarely as the containers, the reply can be large.
         let conntrack = if with_docker { self.exec("/bin/cat", &["/proc/net/nf_conntrack"]).ok() } else { None };
-        Ok(Snapshot { hostname, model, release, uptime_s, load1, mem_total, mem_free, leases, rx_bytes, tx_bytes, wan_ip, temp_c, paused, containers, conntrack, conntrack_asked: with_docker, lan6 })
+        Ok(Snapshot { hostname, model, release, uptime_s, load1, mem_total, mem_free, leases, rx_bytes, tx_bytes, wan_ip, temp_c, paused, containers, conntrack, conntrack_asked: with_docker, lan6, offload })
     }
 
     fn reload_firewall(&self) -> Result<(), String> {
@@ -451,6 +466,7 @@ ipv4     2 tcp      6 431999 ESTABLISHED src=192.168.1.12 dst=203.0.113.200 spor
 #[derive(Default)]
 pub struct MockState {
     pub rules: Vec<String>,
+    pub offload: bool,
     pub containers: Vec<(String, bool)>,
     pub log: Vec<String>,
 }
@@ -525,6 +541,7 @@ fn mock_reply(req: &Value, started: Instant, st: &Mutex<MockState>) -> Value {
         }
         ("uci", "get") => {
             let mut values = serde_json::Map::new();
+            values.insert("cfg01".into(), json!({".type": "defaults", "flow_offloading": if s.offload { "1" } else { "0" }}));
             for r in &s.rules {
                 values.insert(r.clone(), json!({".type": "rule", "name": r, "target": "REJECT"}));
             }
@@ -663,6 +680,19 @@ mod tests {
         let v = json!({"ipv6-address": [{"address": "2001:db8:5::7", "mask": 64}], "ipv6-prefix-assignment": [{"address": "2001:db8:6::", "mask": 64}, {"address": "fd00::", "mask": 64}]});
         assert_eq!(parse_lan_status(&v), vec!["2001:db8:5::".parse::<Ipv6Addr>().unwrap(), "2001:db8:6::".parse().unwrap()]);
         assert!(parse_lan_status(&json!(null)).is_empty());
+    }
+
+    #[test]
+    fn notices_flow_offloading() {
+        assert!(parse_uci_offload("firewall.@defaults[0].input='ACCEPT'\nfirewall.@defaults[0].flow_offloading='1'\n"));
+        assert!(parse_uci_offload("firewall.cfg01e63d.flow_offloading='1'"));
+        assert!(!parse_uci_offload("firewall.cfg01.flow_offloading='0'\nfirewall.cfg01.flow_offloading_hw='1'\n"));
+        assert_eq!(offload_from_sections(&json!({})), None);
+        let (addr, st) = serve_mock_state("127.0.0.1:0").unwrap();
+        let c = logged_in(addr);
+        assert_eq!(c.snapshot(false).unwrap().offload, Some(false));
+        st.lock().unwrap().offload = true;
+        assert_eq!(c.snapshot(false).unwrap().offload, Some(true));
     }
 
     #[test]

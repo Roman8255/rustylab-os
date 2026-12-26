@@ -188,6 +188,8 @@ pub struct Status {
     pub lan6: Vec<Ipv6Addr>,
     pub leases: Vec<Lease>,
     pub paused: Vec<String>,
+    /// `None` when the firewall could not be read.
+    pub offload: Option<bool>,
     pub containers: Option<Vec<ContainerInfo>>,
     pub hist: VecDeque<(f32, f32)>,
     last: Option<(u64, u64, Instant)>,
@@ -233,7 +235,9 @@ impl Shared {
         s.temp_c = h.read("/sys/class/thermal/thermal_zone0/temp").and_then(|t| openwrt::parse_temp(&t));
         s.leases = h.read("/tmp/dhcp.leases").map(|t| openwrt::parse_leases(&t)).unwrap_or_default();
         s.wan_ip = h.runner.run("ip", &["-4", "-o", "addr", "show", "dev", &h.wan]).ok().and_then(|t| parse_ip_addr(&t));
-        s.paused = h.runner.run("uci", &["show", "firewall"]).map(|t| parse_uci_paused(&t)).unwrap_or_default();
+        let firewall = h.runner.run("uci", &["show", "firewall"]).ok();
+        s.paused = firewall.as_deref().map(parse_uci_paused).unwrap_or_default();
+        s.offload = firewall.as_deref().map(openwrt::parse_uci_offload);
         s.containers = h
             .runner
             .run("docker", &["ps", "-a", "--format", "{{.Names}}|{{.Image}}|{{.State}}|{{.Ports}}|{{.Status}}"])
@@ -435,10 +439,10 @@ fn flow_json(f: &traffic::Flow) -> Value {
 impl Shared {
     fn traffic_status(&self) -> Value {
         // ask the capture first: it takes its own lock before the store's
-        let (running, error) = (self.traffic.running(), self.traffic.error());
+        let (running, error, preset) = (self.traffic.running(), self.traffic.error(), self.traffic.preset());
+        let offload = self.status.lock().unwrap_or_else(|e| e.into_inner()).offload;
         let store = self.store();
-        let preset = self.traffic.preset();
-        json!({"running": running, "iface": self.traffic.iface, "error": error,
+        json!({"offload": offload, "running": running, "iface": self.traffic.iface, "error": error,
             "preset": {"kind": preset.kind(), "value": preset.value()},
             "home6": store.home_prefixes().iter().map(Ipv6Addr::to_string).collect::<Vec<_>>(),
             "count": store.packets().len(), "next_seq": store.next_seq(), "dropped": store.dropped()})
@@ -736,7 +740,7 @@ nav{display:flex;gap:4px}nav button[aria-selected=true],.tabs button[aria-select
 header nav button{width:auto;height:34px;padding:0 12px}
 [hidden]{display:none!important}
 #traffic{padding:20px 28px}#traffic .bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px}
-#tstate{color:var(--ink2)}.err{color:var(--bad)}.muted{color:var(--ink3)}a{color:var(--blue)}
+#tstate{color:var(--ink2)}.err{color:var(--bad)}.warn{color:#b45309;margin-top:6px}.muted{color:var(--ink3)}a{color:var(--blue)}
 .tabs{display:flex;gap:4px;margin-bottom:12px;border-bottom:1px solid var(--line);padding-bottom:8px}
 select,#tvalue{font:inherit;color:var(--ink);background:var(--surface);border:1px solid var(--line);border-radius:9px;padding:6px 8px}
 input[type=search]{font:inherit;color:var(--ink);background:var(--surface);border:1px solid var(--line);border-radius:9px;padding:6px 10px;flex:1;min-width:220px}
@@ -775,6 +779,7 @@ pre{margin:0;font:12px/1.6 ui-monospace,Menlo,Consolas,monospace}pre .hl{backgro
  <div class="bar"><h2 style="margin:0 8px 0 0">Traffic</h2><select id="tpreset" aria-label="What to capture"><option value="all">Everything</option><option value="device">One device</option><option value="dns">DNS only</option><option value="port">One port</option></select><input id="tvalue" maxlength="45" aria-label="Preset value" hidden><button class="p" id="tstart">Start</button><button id="tstop">Stop</button><button id="tclear">Clear</button>
   <span id="tstate">-</span><span style="flex:1"></span><a href="/api/traffic/pcap" download="rustylab.pcap">Download pcap</a></div>
  <div class="err" id="terr"></div>
+ <div class="warn" id="toffload" hidden>Flow offloading is on: the router passes much traffic around the capture, so packets and byte counts are missing.</div>
  <p class="muted">Captures contain other people's traffic. Tell the people who use your network. A capture stops by itself after 10 minutes.</p>
  <div class="tabs" role="tablist"><button data-tab="packets">Packets</button><button data-tab="connections">Connections</button><button data-tab="statistics">Statistics</button></div>
  <div id="tab-packets">
@@ -923,7 +928,7 @@ async function poll(){
   try{
     const s=await getJson("/api/traffic/status");
     $("tstate").textContent=(s.running?"Capturing on "+s.iface:"Stopped")+presetText(s.preset)+" · "+s.count+" packets"+(s.dropped?" · "+s.dropped+" older ones discarded":"");
-    $("terr").textContent=s.error||"";$("tstart").disabled=s.running;$("tstop").disabled=!s.running;$("tpreset").disabled=$("tvalue").disabled=s.running;
+    $("terr").textContent=s.error||"";$("toffload").hidden=s.offload!==true;$("tstart").disabled=s.running;$("tstop").disabled=!s.running;$("tpreset").disabled=$("tvalue").disabled=s.running;
     if(tab==="packets"){if(!s.count&&$("plist").childElementCount)resetList();await packets()}
     else{const j=await getJson("/api/traffic/flows");tab==="connections"?connections(j):statistics(j)}
   }catch(e){$("terr").textContent="Cannot reach the router: "+e.message}
@@ -952,7 +957,7 @@ mod tests {
             self.0.lock().unwrap().push(format!("{cmd} {}", args.join(" ")));
             match (cmd, args.first().copied()) {
                 ("docker", Some("ps")) => Ok("web|nginx|running|0.0.0.0:8080->80/tcp|Up 2 hours\n".into()),
-                ("uci", Some("show")) => Ok("firewall.cfg1=defaults\nfirewall.rustylab_pause_024CAB00000A=rule\nfirewall.rustylab_pause_024CAB00000A.name='x'\n".into()),
+                ("uci", Some("show")) => Ok("firewall.cfg1=defaults\nfirewall.cfg1.flow_offloading='1'\nfirewall.rustylab_pause_024CAB00000A=rule\nfirewall.rustylab_pause_024CAB00000A.name='x'\n".into()),
                 ("ip", Some("-6")) => Ok("4: br-lan    inet6 2001:db8:1:10::1/60 scope global dynamic\n".into()),
                 ("ip", _) => Ok("2: eth0    inet 203.0.113.9/24 brd 203.0.113.255 scope global eth0\n".into()),
                 _ => Ok(String::new()),
@@ -1241,6 +1246,40 @@ mod tests {
         assert_eq!((missed(0), missed(3), missed(6)), ("0".into(), "2".into(), "0".into()));
         sh.traffic.clear();
         assert_eq!(missed(3), "0");
+    }
+
+    #[test]
+    fn flow_offloading_is_reported_or_unknown() {
+        let (addr, _, _) = up_traffic("offload", 0);
+        assert_eq!(get_json(addr, "/api/traffic/status")["offload"], true);
+        struct Broken;
+        impl Runner for Broken {
+            fn run(&self, _: &str, _: &[&str]) -> Result<String, String> {
+                Err("no".into())
+            }
+        }
+        let (addr, _) = start(host("offload-unknown", Box::new(Broken), Default::default()), "pw".into(), "127.0.0.1:0").unwrap();
+        assert_eq!(get_json(addr, "/api/traffic/status")["offload"], Value::Null);
+    }
+
+    #[test]
+    fn status_does_not_block_a_busy_capture() {
+        let source = FakeSource { first: header(), ..Default::default() };
+        let feed = source.feed.clone();
+        let (addr, sh) = start(host("busy", Box::new(Rec(Default::default())), source), "pw".into(), "127.0.0.1:0").unwrap();
+        traffic_post(addr, "start").unwrap();
+        let tx = feed.lock().unwrap().clone().expect("running");
+        let writer = std::thread::spawn(move || (0..20_000).for_each(|i| { let _ = tx.send(record(i, &udp_frame(1))); }));
+        let shared = sh.clone();
+        let (done, finished) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            while shared.store().next_seq() <= 20_000 {
+                shared.traffic_status();
+            }
+            let _ = done.send(());
+        });
+        assert!(finished.recv_timeout(Duration::from_secs(30)).is_ok(), "status and the capture block each other");
+        writer.join().unwrap();
     }
 
     #[test]

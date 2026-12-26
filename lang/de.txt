@@ -214,6 +214,7 @@ read-only => schreibgeschützt
 read / write => lesen / schreiben
 Uploads never overwrite existing files => Uploads überschreiben nie vorhandene Dateien
 # traffic: capture
+Flow offloading is on: the router passes much traffic around the capture, so packets and byte counts are missing. => Flow Offloading ist aktiv: Der Router leitet viel Verkehr am Mitschnitt vorbei, daher fehlen Pakete und Byte-Zahlen.
 Packets waiting until you resume: {} => Pakete, die auf das Fortsetzen warten: {}
 Packets missing because the buffer was full: {} => Wegen vollem Puffer fehlende Pakete: {}
 Everything => Alles

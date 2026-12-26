@@ -214,6 +214,7 @@ read-only => pouze pro čtení
 read / write => čtení a zápis
 Uploads never overwrite existing files => Nahrávání nikdy nepřepíše existující soubory
 # traffic: capture
+Flow offloading is on: the router passes much traffic around the capture, so packets and byte counts are missing. => Flow offloading je zapnutý: router posílá velkou část provozu mimo zachytávání, takže pakety a počty bajtů chybí.
 Packets waiting until you resume: {} => Pakety čekající na pokračování: {}
 Packets missing because the buffer was full: {} => Pakety chybějící kvůli plné vyrovnávací paměti: {}
 Everything => Vše

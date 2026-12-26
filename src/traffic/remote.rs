@@ -18,8 +18,8 @@ pub enum RemoteMsg {
     Packets(Vec<RawPacket>),
     /// Capture state on the router; `error` is why it stopped, if it failed. `preset` is
     /// what the latest run was narrowed to, `None` if the agent does not say.
-    /// `home6` are the LAN's public IPv6 prefixes.
-    Status { running: bool, error: Option<String>, preset: Option<Preset>, home6: Vec<Ipv6Addr> },
+    /// `home6` are the LAN's public IPv6 prefixes; `offload` says that flow offloading is on.
+    Status { running: bool, error: Option<String>, preset: Option<Preset>, home6: Vec<Ipv6Addr>, offload: bool },
     /// The agent did not do what was asked; stays true after the next status.
     Refused(String),
     /// The agent could not be reached or refused.
@@ -152,7 +152,7 @@ impl Link {
         let word = |k: &str| v["preset"][k].as_str().unwrap_or("");
         let preset = Preset::parse(word("kind"), word("value")).ok();
         let home6 = v["home6"].as_array().into_iter().flatten().filter_map(|a| a.as_str()?.parse().ok()).take(16).collect();
-        send(RemoteMsg::Status { running, error: v["error"].as_str().map(String::from), preset, home6 });
+        send(RemoteMsg::Status { running, error: v["error"].as_str().map(String::from), preset, home6, offload: v["offload"] == true });
 
         let r = self.get(&format!("/api/traffic/pcap?since={}&limit={BATCH}", self.since))?;
         let next: u64 = r.header("X-Next-Seq").and_then(|h| h.parse().ok()).ok_or("bad answer from the agent")?;

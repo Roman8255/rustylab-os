@@ -34,7 +34,7 @@ nf_conntrack ──> conntrack::parse ──> Flow ──> Connections
 
 | Request | Answer |
 |---|---|
-| `GET /api/traffic/status` | `{"running","iface","preset":{"kind","value"},"home6":[..],"error","count","next_seq","dropped"}` |
+| `GET /api/traffic/status` | `{"running","iface","preset":{"kind","value"},"home6":[..],"offload":true\|false\|null,"error","count","next_seq","dropped"}` |
 | `POST /api/traffic` `{"action":"start"\|"stop"\|"clear"}`, with `start` optionally `"preset":"all"\|"device"\|"dns"\|"port"` and `"value"` | `{"ok"}` |
 | `GET /api/traffic/packets?since=&filter=&limit=` | `{"next","packets":[{"seq","t_us","len","src","dst","src_name","dst_name","proto","info"}]}` |
 | `GET /api/traffic/packet?seq=` | `{"seq","layers":[{"name","range","fields":[{"name","value","range"}]}],"hex"}` |
@@ -66,5 +66,6 @@ nf_conntrack ──> conntrack::parse ──> Flow ──> Connections
 * No TLS decryption (only the server name from the handshake is visible).
 * No TCP stream reassembly: a header split over several packets is not decoded.
 * Only traffic that crosses the router's LAN bridge is seen; device-to-device traffic
-  through a switch is not. Flow offloading hides packets from capture.
+  through a switch is not. Flow offloading hides packets from capture:
+  the window app and the web page warn when the firewall has `flow_offloading` on.
 * Wi-Fi monitor mode is not supported.

@@ -59,6 +59,8 @@ struct Link {
     refused: Option<String>,
     /// What the agent's capture is narrowed to.
     preset: Preset,
+    /// The agent's router has flow offloading on.
+    offload: bool,
 }
 
 /// Choice and value in the preset controls; the value is what was typed.
@@ -248,7 +250,8 @@ impl TrafficState {
                     }
                 }
                 RemoteMsg::Missed(n) => self.lost = self.lost.saturating_add(n),
-                RemoteMsg::Status { running, error, preset, home6 } => {
+                RemoteMsg::Status { running, error, preset, home6, offload } => {
+                    self.link.offload = offload;
                     self.store.set_home_prefixes(&home6);
                     self.link.preset = preset.unwrap_or_default();
                     self.link.answered = true;
@@ -329,6 +332,12 @@ impl TrafficState {
                 Err(e) => Note { text: trf("Could not save: {}", &[&e.to_string()]), bad: true },
             }
         });
+    }
+
+    /// Whether the router behind the shown data moves traffic past the capture.
+    fn offloading(&self, sim: &Sim) -> bool {
+        let router = sim.real.as_ref().is_some_and(|r| r.snap.offload == Some(true));
+        matches!(self.source, Source::Agent) && (router || self.link.offload)
     }
 
     /// Sends a command to the connected agent; an earlier refusal is forgotten.
@@ -449,6 +458,12 @@ pub fn show(ui: &mut Ui, sim: &mut Sim, st: &mut State, tab: usize) {
         }
     }
     st.traffic.poll(sim, st.live);
+    if st.traffic.offloading(sim) {
+        let p = pal(ui);
+        egui::TopBottomPanel::top("traffic offload").frame(egui::Frame::new().inner_margin(egui::Margin { left: 28, right: 34, top: 10, bottom: 0 })).show_separator_line(false).show_inside(ui, |ui| {
+            ui.label(txt(tr("Flow offloading is on: the router passes much traffic around the capture, so packets and byte counts are missing."), 12.5, p.warn));
+        });
+    }
     match tab {
         1 => connections(ui, sim, st),
         2 => statistics(ui, sim, st),
@@ -735,6 +750,28 @@ mod tests {
         assert_eq!((t.held.len(), t.lost), (16, 27));
         t.reset();
         assert_eq!((t.held.len(), t.lost), (0, 0));
+    }
+
+    #[test]
+    fn flow_offloading_is_warned_about() {
+        let mut sim = Sim::new();
+        let mut t = TrafficState::default();
+        t.link.offload = true;
+        assert!(!t.offloading(&sim), "sample data has no router");
+        t.set_source(Source::Agent);
+        t.link.offload = true;
+        assert!(t.offloading(&sim));
+        t.link.offload = false;
+        assert!(!t.offloading(&sim));
+        sim.real = Some(crate::openwrt::Real::new(crate::openwrt::Snapshot { offload: Some(true), ..Default::default() }));
+        assert!(t.offloading(&sim));
+        let ctx = egui::Context::default();
+        let mut st = State::default();
+        st.traffic = t;
+        for tab in 0..3 {
+            st.go(Module::Traffic, tab);
+            draw(&ctx, &mut sim, &mut st, vec2(920.0, 580.0));
+        }
     }
 
     #[test]
