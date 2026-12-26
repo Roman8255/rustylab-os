@@ -1,12 +1,12 @@
 //! The "Packets" tab: list, detail tree and hex view.
-use super::{source_bar, txt, Selected, TrafficState, ROW_H};
+use super::{follow, source_bar, txt, Selected, TrafficState, ROW_H};
 use crate::i18n::{tr, trf};
 use crate::theme::{pal, Pal};
 use crate::traffic::filter::Filter;
 use crate::traffic::{Layer, Packet, Proto};
 use crate::widgets::*;
 use crate::State;
-use egui::{pos2, vec2, Align, Align2, Color32, FontId, Frame, Layout, Margin, Rect, ScrollArea, Sense, TextEdit, Ui};
+use egui::{pos2, vec2, Align, Align2, Color32, FontId, Frame, Key, Layout, Margin, Modifiers, Rect, ScrollArea, Sense, TextEdit, Ui};
 
 impl TrafficState {
     /// Re-reads the filter text and brings `shown` up to date. Returns how many
@@ -39,9 +39,50 @@ impl TrafficState {
         gone
     }
 
-    fn packet(&self, seq: u64) -> Option<&Packet> {
+    pub(super) fn packet(&self, seq: u64) -> Option<&Packet> {
         let packets = self.store.packets();
         packets.get(packets.partition_point(|p| p.seq < seq)).filter(|p| p.seq == seq)
+    }
+
+    /// Moves the selection by `by` rows of the list. A selected packet that is not in the
+    /// list (filtered out or dropped) counts from where it would be; without a selection it
+    /// starts at the newest row, or at the first visible one when the list was scrolled.
+    fn move_selection(&mut self, by: isize) {
+        let Some(last) = self.shown.len().checked_sub(1) else { return };
+        let row = match &self.selected {
+            Some(s) => {
+                let at = self.shown.partition_point(|&x| x < s.packet.seq);
+                let there = self.shown.get(at) == Some(&s.packet.seq);
+                // between two rows the next one down is `at` itself
+                at.saturating_add_signed(if by > 0 && !there { by - 1 } else { by })
+            }
+            None if self.at_end => last,
+            None => (self.scroll_y / ROW_H).ceil() as usize,
+        };
+        let seq = self.shown.get(row.min(last)).copied();
+        if let Some(packet) = seq.and_then(|s| self.packet(s)).map(Selected::new) {
+            self.selected = Some(packet);
+            self.mark = None;
+            self.reveal = true;
+        }
+    }
+
+    /// Arrow keys, unless a text field or another control has the keyboard.
+    pub(super) fn arrow_keys(&mut self, ui: &Ui) {
+        if ui.memory(|m| m.focused().is_some()) {
+            return;
+        }
+        let (down, up) = ui.input_mut(|i| (i.count_and_consume_key(Modifiers::NONE, Key::ArrowDown), i.count_and_consume_key(Modifiers::NONE, Key::ArrowUp)));
+        if down != up {
+            self.move_selection(down as isize - up as isize);
+        }
+    }
+
+    /// Where the list must be scrolled to for the selected row to be seen, starting from `y`.
+    pub(super) fn revealed(&self, y: f32, view_h: f32) -> Option<f32> {
+        let seq = self.selected.as_ref()?.packet.seq;
+        let top = self.shown.binary_search(&seq).ok()? as f32 * ROW_H;
+        Some(y.min(top).max(top + ROW_H - view_h).max(0.0))
     }
 }
 
@@ -52,6 +93,7 @@ pub(super) fn packets(ui: &mut Ui, st: &mut State) {
         source_bar(ui, st);
         let t = &mut st.traffic;
         let gone = t.refresh_shown();
+        t.arrow_keys(ui);
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
             // fields as tall as the button beside them
@@ -139,12 +181,17 @@ fn table(ui: &mut Ui, t: &mut TrafficState, gone: usize, height: f32, p: &'stati
     let follow = t.selected.is_none();
     let mut area = ScrollArea::vertical().id_salt("packets").auto_shrink([false, false]).max_height(view_h).stick_to_bottom(follow);
     ui.spacing_mut().item_spacing.y = 0.0;
-    if t.jump {
+    let kept_y = (t.scroll_y - gone as f32 * ROW_H).max(0.0);
+    let reveal = std::mem::take(&mut t.reveal).then(|| t.revealed(kept_y, view_h)).flatten();
+    if let Some(y) = reveal {
+        t.jump = false;
+        area = area.vertical_scroll_offset(y);
+    } else if t.jump {
         t.jump = false;
         area = area.vertical_scroll_offset((n as f32 * ROW_H - view_h).max(0.0));
     } else if gone > 0 && !(follow && t.at_end) {
         // keep the rows under the pointer while old packets leave the list
-        area = area.vertical_scroll_offset((t.scroll_y - gone as f32 * ROW_H).max(0.0));
+        area = area.vertical_scroll_offset(kept_y);
     }
     let start = t.start_us.unwrap_or(0);
     let mut clicked = None;
@@ -178,11 +225,16 @@ fn details(ui: &mut Ui, t: &mut TrafficState) {
     let pk = &sel.packet;
     let mut mark = t.mark;
     let mut close = false;
+    let mut open_stream = false;
     ui.horizontal(|ui| {
         ui.label(txt(trf("Packet {}", &[&pk.seq.to_string()]), 13.0, p.ink).strong());
         ui.label(txt(trf("{} bytes on the wire, {} captured", &[&pk.raw.orig_len.to_string(), &pk.raw.data.len().to_string()]), 12.0, p.ink3));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             close = link(ui, "Close").clicked();
+            if follow::ends(pk).is_some() {
+                ui.add_space(8.0);
+                open_stream = link(ui, "Follow stream").clicked();
+            }
         });
     });
     let size = vec2(ui.available_width(), ui.available_height().max(90.0));
@@ -212,6 +264,9 @@ fn details(ui: &mut Ui, t: &mut TrafficState) {
         });
     });
     t.mark = mark;
+    if open_stream {
+        t.follow_selected();
+    }
     if close {
         t.selected = None;
         t.mark = None;
@@ -269,6 +324,13 @@ fn hex_line(data: &[u8], line: usize, per_line: usize, mark: Option<(usize, usiz
         add(c.encode_utf8(&mut [0; 4]), p.ink2, marked(start + k));
     }
     job
+}
+
+/// The bytes of one line as hex pairs and as printable ASCII, padded to `per_line`.
+pub(super) fn hex_cells(line: &[u8], per_line: usize) -> (String, String) {
+    let mut bytes: String = line.iter().map(|b| format!("{b:02x} ")).collect();
+    bytes.extend(std::iter::repeat_n("   ", per_line.saturating_sub(line.len())));
+    (bytes, line.iter().map(|&b| if (0x20..0x7f).contains(&b) { b as char } else { '.' }).collect())
 }
 
 fn hex(ui: &mut Ui, data: &[u8], mark: Option<(usize, usize)>, per_line: usize) {

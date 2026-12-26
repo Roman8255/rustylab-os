@@ -1,16 +1,16 @@
 //! "Follow stream": one TCP connection put back together from the kept packets, and the
-//! timings that come with it. Worked out on demand, so nothing is stored twice.
+//! timings that come with it. Worked out on demand from the packets of that connection.
 //!
 //! The bytes of TLS are marked as such and are never offered as text.
-use super::dissect::layers;
+use super::dissect::{layers, server_name};
 use super::streams::{End, ACK, FIN, RST, SYN};
-use super::{Packet, Proto, TcpSeg};
+use super::{Packet, TcpSeg};
 use std::collections::BTreeMap;
 
 /// Most stream bytes put together for one connection.
 pub const FOLLOW_BYTES: usize = 256 * 1024;
 /// Most marked packets remembered; the counts go on.
-const MAX_MARKS: usize = 500;
+pub const MAX_MARKS: usize = 500;
 /// Ports that carry TLS from the first byte.
 const TLS_PORTS: [u16; 5] = [443, 465, 853, 993, 995];
 
@@ -31,6 +31,17 @@ impl Mark {
             Mark::Reset => "Reset",
         }
     }
+}
+
+/// A packet that tells something about the connection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Marked {
+    pub seq: u64,
+    pub mark: Mark,
+    /// Sent by the client.
+    pub client: bool,
+    /// How many chunks there were when it came: it belongs right after them.
+    pub at: usize,
 }
 
 /// The header of one TLS record; what is inside stays closed.
@@ -90,21 +101,60 @@ pub struct Conversation {
     pub client: End,
     pub server: End,
     pub chunks: Vec<Chunk>,
-    pub marks: Vec<(u64, Mark)>,
+    pub marks: Vec<Marked>,
     pub retransmissions: usize,
     pub out_of_order: usize,
     pub duplicate_acks: usize,
     pub resets: usize,
     pub packets: usize,
+    /// Time of the first packet.
+    pub start_us: u64,
+    /// Stream bytes seen on the wire, shown or not (client, server).
+    pub wire: [u64; 2],
     pub rtt: Rtt,
     /// The handshake of a side that sent data is not among the kept packets.
     pub start_missing: bool,
+    /// Chosen by the server in its TLS hello.
+    pub tls_version: Option<String>,
     /// Bytes after the byte limit were left out.
     pub cut: bool,
     /// Bytes known to exist after the last ones shown (client, server).
     pub missing_end: [u64; 2],
     /// A side has said it is done, so the lengths are final (client, server).
     pub finished: [bool; 2],
+}
+
+impl Conversation {
+    /// From the first bytes of the client to the first bytes that came back after them.
+    pub fn first_answer_us(&self) -> Option<u64> {
+        let asked = self.chunks.iter().position(|c| c.client)?;
+        let (question, rest) = self.chunks.get(asked..)?.split_first()?;
+        rest.iter().find(|c| !c.client)?.ts_us.checked_sub(question.ts_us)
+    }
+
+    /// The server name in the ClientHello, also when several packets carry it.
+    pub fn tls_name(&self) -> Option<String> {
+        self.chunks.iter().find(|c| c.tls && c.client).filter(|c| c.data.first() == Some(&22)).and_then(|c| server_name(&c.data))
+    }
+}
+
+/// The TLS version the server chose, read from the packet with its hello. A hello that is
+/// not all there tells nothing: the version may be in the missing part.
+fn tls_version(items: &[Item], server: End) -> Option<String> {
+    let whole = |b: &[u8]| match b {
+        [22, 3, _, _, _, 2, x, y, z, rest @ ..] => rest.len() >= u32::from_be_bytes([0, *x, *y, *z]) as usize,
+        _ => false,
+    };
+    items
+        .iter()
+        .filter(|(p, from, t)| *from == server && whole(payload(p, t)))
+        .find_map(|(p, ..)| layers(&p.raw.data).into_iter().flat_map(|l| l.fields).find(|f| f.name == "Negotiated version"))
+        .map(|f| f.value)
+}
+
+/// Whether `p` is a TCP packet between these two ends.
+pub fn is_between(p: &Packet, a: End, b: End) -> bool {
+    ends_of(p).is_some_and(|(from, to, _)| (from, to) == (a, b) || (from, to) == (b, a))
 }
 
 struct Dir<'a> {
@@ -197,10 +247,7 @@ fn connection<'a>(packets: impl Iterator<Item = &'a Packet>, a: End, b: End, aro
     let mut current: Vec<Item> = Vec::new();
     let mut isn = None;
     for p in packets {
-        let Some((from, to, t)) = ends_of(p) else { continue };
-        if !((from, to) == (a, b) || (from, to) == (b, a)) {
-            continue;
-        }
+        let Some((from, _, t)) = ends_of(p).filter(|_| is_between(p, a, b)) else { continue };
         if t.flags & (SYN | ACK) == SYN {
             if !current.is_empty() && isn != Some(t.seq) {
                 if chosen.is_empty() || current.first().is_some_and(|c| c.0.seq <= around) {
@@ -221,7 +268,7 @@ fn connection<'a>(packets: impl Iterator<Item = &'a Packet>, a: End, b: End, aro
 /// Puts together the connection between `a` and `b` that packet `around` is part of.
 pub fn follow<'a>(packets: impl Iterator<Item = &'a Packet>, a: End, b: End, around: u64) -> Option<Conversation> {
     let items = connection(packets, a, b, around);
-    let (_, first_from, _) = *items.first()?;
+    let (first, first_from, _) = *items.first()?;
     let other = |e: End| if e == a { b } else { a };
     // who opened the connection, or failing that who has the temporary port
     let client = items
@@ -259,8 +306,11 @@ pub fn follow<'a>(packets: impl Iterator<Item = &'a Packet>, a: End, b: End, aro
         duplicate_acks: 0,
         resets: 0,
         packets: items.len(),
+        start_us: first.raw.ts_us,
+        wire: [0; 2],
         rtt: Rtt::default(),
         start_missing,
+        tls_version: None,
         cut: false,
         missing_end: [0; 2],
         finished: [false; 2],
@@ -351,7 +401,7 @@ pub fn follow<'a>(packets: impl Iterator<Item = &'a Packet>, a: End, b: End, aro
                 Mark::Reset => c.resets += 1,
             }
             if c.marks.len() < MAX_MARKS {
-                c.marks.push((p.seq, m));
+                c.marks.push(Marked { seq: p.seq, mark: m, client: side == 0, at: out.chunks.len() });
             }
         }
     }
@@ -370,9 +420,15 @@ pub fn follow<'a>(packets: impl Iterator<Item = &'a Packet>, a: End, b: End, aro
     for (missing, d) in c.missing_end.iter_mut().zip(&dirs) {
         *missing = d.high.saturating_sub(d.next);
     }
+    for (wire, d) in c.wire.iter_mut().zip(&dirs) {
+        *wire = d.high;
+    }
     c.cut = out.cut;
     c.chunks = out.chunks;
-    mark_tls(&mut c);
+    mark_tls(&mut c, items.iter().any(|(p, _, t)| record_header(payload(p, t))));
+    if c.chunks.iter().any(|x| x.tls) {
+        c.tls_version = tls_version(&items, server);
+    }
     Some(c)
 }
 
@@ -389,19 +445,36 @@ fn tls_start(b: &[u8]) -> Option<usize> {
     b.windows(6).position(|w| matches!(w, [22, 3, 0..=4, _, _, 1]))
 }
 
+/// Whether two records follow each other somewhere in `b`, which may begin inside one.
+fn has_records(b: &[u8]) -> bool {
+    b.windows(5).enumerate().any(|(i, w)| {
+        let &[_, _, _, hi, lo] = w else { return false };
+        let next = i + 5 + usize::from(u16::from_be_bytes([hi, lo]));
+        record_header(w) && b.get(next..next.saturating_add(3)).is_some_and(record_header)
+    })
+}
+
 /// Flags the TLS part of the stream: everything from where it begins, in both directions.
-fn mark_tls(c: &mut Conversation) {
+/// `segment`: some packet begins with a record, which a chunk picked up half way hides.
+fn mark_tls(c: &mut Conversation, segment: bool) {
     let by_port = TLS_PORTS.contains(&c.server.1);
-    let found = c.chunks.iter().enumerate().find_map(|(i, ch)| tls_start(&ch.data).map(|at| (i, at)));
+    let found = c.chunks.iter().enumerate().find_map(|(i, ch)| {
+        // after a hole the hello may be what is missing
+        let inside = ch.gap > 0 && has_records(&ch.data);
+        if inside { Some((i, 0)) } else { tls_start(&ch.data).map(|at| (i, at)) }
+    });
     let from = match found {
         // the earlier bytes of a stream picked up half way are TLS as well
-        _ if by_port || (found.is_some() && c.start_missing) => 0,
+        _ if by_port || (c.start_missing && (segment || found.is_some() || c.chunks.iter().any(|ch| has_records(&ch.data)))) => 0,
         None => return,
         Some((i, 0)) => i,
         Some((i, at)) => {
             if let Some(ch) = c.chunks.get_mut(i) {
                 let rest = Chunk { data: ch.data.split_off(at.min(ch.data.len())), gap: 0, records: Vec::new(), ..*ch };
                 c.chunks.insert(i + 1, rest);
+                for m in c.marks.iter_mut().filter(|m| m.at > i) {
+                    m.at += 1;
+                }
             }
             i + 1
         }
@@ -445,45 +518,6 @@ fn mark_tls(c: &mut Conversation) {
             head.clear();
         }
     }
-}
-
-/// When a DNS question was answered.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DnsTime {
-    /// Microseconds from question to answer; `None` if the clock went backwards.
-    Answered(Option<u64>),
-    NoAnswer,
-    NoQuestion,
-}
-
-/// (transaction ID, is a response)
-fn dns_id(p: &Packet) -> Option<(u16, bool)> {
-    let at = layers(&p.raw.data).iter().find(|l| l.name == "DNS")?.range.0;
-    let &[a, b, flags] = p.raw.data.get(at..at.checked_add(3)?)? else { return None };
-    Some((u16::from_be_bytes([a, b]), flags & 0x80 != 0))
-}
-
-/// The response time of the unicast DNS question or answer in `selected`.
-pub fn dns_time<'a>(packets: impl Iterator<Item = &'a Packet>, selected: &Packet) -> Option<DnsTime> {
-    if selected.d.proto != Proto::Dns {
-        return None;
-    }
-    let (id, response) = dns_id(selected)?;
-    let ends = |p: &Packet| ((p.d.src_ip, p.d.src_port), (p.d.dst_ip, p.d.dst_port));
-    let (from, to) = ends(selected);
-    let mut partners = packets.filter(|p| p.d.proto == Proto::Dns && ends(p) == (to, from)).filter(|p| dns_id(p) == Some((id, !response)));
-    Some(if response {
-        // the last time it was asked before this answer
-        match partners.take_while(|p| p.seq < selected.seq).last() {
-            Some(q) => DnsTime::Answered(selected.raw.ts_us.checked_sub(q.raw.ts_us)),
-            None => DnsTime::NoQuestion,
-        }
-    } else {
-        match partners.find(|p| p.seq > selected.seq) {
-            Some(r) => DnsTime::Answered(r.raw.ts_us.checked_sub(selected.raw.ts_us)),
-            None => DnsTime::NoAnswer,
-        }
-    })
 }
 
 #[cfg(test)]
@@ -556,6 +590,7 @@ pub(crate) mod tests {
         assert!(!c.start_missing && !c.cut && c.marks.is_empty() && c.chunks.iter().all(|x| !x.tls && x.gap == 0));
         assert_eq!((c.rtt.server_us, c.rtt.device_us, c.rtt.total_us()), (Some(1000), Some(1000), Some(2000)));
         assert_eq!(c.finished, [true, false]);
+        assert_eq!((c.wire, c.start_us, c.first_answer_us()), ([13, 10], 1_001_000, Some(2000)));
     }
 
     #[test]
@@ -571,7 +606,7 @@ pub(crate) mod tests {
         let c = t.follow();
         assert_eq!(stream(&c, true), b"hello world! again");
         assert_eq!((c.out_of_order, c.retransmissions), (1, 2));
-        assert_eq!(c.marks.iter().map(|m| m.1).collect::<Vec<_>>(), [Mark::OutOfOrder, Mark::Retransmission, Mark::Retransmission]);
+        assert_eq!(c.marks.iter().map(|m| m.mark).collect::<Vec<_>>(), [Mark::OutOfOrder, Mark::Retransmission, Mark::Retransmission]);
     }
 
     #[test]
@@ -687,12 +722,48 @@ pub(crate) mod tests {
             assert!(plain.starts_with(connect), "{glued}");
             assert!(!plain.windows(11).any(|w| w == b"certificate"), "{glued}");
             assert!(plain.len() < 70, "{glued} {}", plain.len());
+            assert_eq!(c.tls_name().as_deref(), Some("secret.example.net"), "{glued}");
         }
         // picked up half way: nothing before the first record header is shown as text either
         let mut t = Talk::new(8443);
         t.send(false, PSH, b"tail of a certificate");
         t.send(true, PSH, &[23, 3, 3, 0, 1, 0]);
         assert!(t.follow().chunks.iter().all(|x| x.tls));
+        // only the server is heard, from the middle of a record: a later packet begins with a
+        // record, or records begin inside the packets
+        for body in [&b"rest"[..], b"rest\x17\x03\x03\x00\x02ab"] {
+            let mut t = Talk::new(8443);
+            t.send(false, PSH, body);
+            t.send(false, PSH, b"\x17\x03\x03\x00\x03abc");
+            assert!(t.follow().chunks.iter().all(|x| x.tls));
+        }
+        let mut t = Talk::new(8443);
+        t.send(false, PSH, b"rest\x17\x03\x03\x00\x02ab\x17\x03\x03\x00\x09abc");
+        assert!(t.follow().chunks.iter().all(|x| x.tls));
+        // the hello is missing in the middle of a connection seen from its start
+        let mut t = Talk::new(8443);
+        t.open();
+        t.seq[1] = t.seq[1].wrapping_add(500);
+        t.send(false, PSH, b"rest\x17\x03\x03\x00\x02ab\x17\x03\x03\x00\x09abc");
+        assert!(t.follow().chunks.iter().all(|x| x.tls));
+        // plain text picked up half way stays text
+        let mut t = Talk::new(8080);
+        t.send(false, PSH, b"tail of a page");
+        assert!(t.follow().chunks.iter().all(|x| !x.tls));
+    }
+
+    #[test]
+    fn a_hello_that_is_cut_short_tells_no_version() {
+        // TLS 1.3 says so in an extension at the very end
+        let mut hello = vec![22, 3, 3, 0, 50, 2, 0, 0, 46, 3, 3];
+        hello.extend([9; 32]);
+        hello.extend([0, 0x13, 1, 0, 0, 6, 0, 43, 0, 2, 3, 4]);
+        for (cut, want) in [(0, Some("TLS 1.3 (0x0304)")), (6, None)] {
+            let mut t = Talk::new(443);
+            t.open();
+            t.send(false, PSH, &hello[..hello.len() - cut]);
+            assert_eq!(t.follow().tls_version.as_deref(), want, "{cut}");
+        }
     }
 
     #[test]
@@ -705,24 +776,6 @@ pub(crate) mod tests {
         let c = t.follow();
         assert!(c.cut);
         assert_eq!(stream(&c, false).len(), FOLLOW_BYTES);
-    }
-
-    #[test]
-    fn dns_response_times() {
-        let mut store = Store::default();
-        for raw in crate::traffic::sample::packets(1_000_000_000, 1_005_000_000) {
-            store.push(raw);
-        }
-        let dns: Vec<&Packet> = store.packets().iter().filter(|p| p.d.proto == Proto::Dns).collect();
-        let query = dns.iter().find(|p| p.d.dst_port == Some(53)).unwrap();
-        let Some(DnsTime::Answered(Some(us))) = dns_time(store.packets().iter(), query) else { panic!("{query:?}") };
-        assert!((12_000..20_000).contains(&us), "{us}");
-        let answer = dns.iter().find(|p| p.d.src_port == Some(53) && p.d.dst_port == query.d.src_port).unwrap();
-        assert_eq!(dns_time(store.packets().iter(), answer), Some(DnsTime::Answered(Some(us))));
-        assert_eq!(dns_time(std::iter::once(*query), query), Some(DnsTime::NoAnswer));
-        assert_eq!(dns_time(std::iter::once(*answer), answer), Some(DnsTime::NoQuestion));
-        let not_dns = store.packets().iter().find(|p| p.d.proto != Proto::Dns).unwrap();
-        assert_eq!(dns_time(store.packets().iter(), not_dns), None);
     }
 
     #[test]
