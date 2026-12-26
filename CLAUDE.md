@@ -5,7 +5,7 @@ Native console for a home gateway and home server, written in Rust. One program,
 - **Window app** (default feature `gui`): egui/eframe desktop console. Talks to an OpenWrt router over its ubus JSON-RPC web interface, or shows sample data.
 - **Router agent** (`--serve`, built with `--no-default-features`): small program that runs *on* the router, reads its own system files and serves a web console plus a JSON API on port 4180.
 
-All data in the window app is a made-up sample home (`src/sim.rs`) until a router is connected (Settings → OpenWrt router). The speed test is the exception: it is always a real measurement.
+The window app shows only real data from a connected router. The made-up sample home (`src/sim.rs`) appears only when switched on (Settings → General, or `--sample`); never show it otherwise. The speed test is always a real measurement, also with sample data on.
 
 ## Layout
 
@@ -17,6 +17,7 @@ All data in the window app is a made-up sample home (`src/sim.rs`) until a route
 | `src/widgets.rs`, `icons.rs`, `theme.rs` | Shared widgets, painted icons and device glyphs, light/dark palettes. |
 | `src/sim.rs` | Sample data. Curves are pure functions of time (`T0` keeps "seconds ago" positive). |
 | `src/openwrt.rs` | ubus client, background worker, commands, and the stand-in router (`--mock-openwrt`) used by tests and Docker. No window code. |
+| `src/connect/*.rs` | Read-only connectors for other routers (UPnP, TP-Link, Huawei, SNMP), one file each behind `Connector`. No window code. |
 | `src/server.rs` | Router agent: Linux file parsers, HTTP server, embedded web page. No window code. |
 | `src/speedtest.rs` | Internet speed test used by the window app and the agent. On an OpenWrt router `openwrt::Client::speed_test` runs it; `deploy/openwrt/rustylab-acl.json` must list exactly the commands it starts. No window code. |
 | `src/search.rs` | Command palette (Cmd/Ctrl+K). |

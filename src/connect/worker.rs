@@ -1,0 +1,174 @@
+//! Polls one connector in the background and keeps the speed history. No window code here.
+use super::{Config, Connector, Kind, Status};
+use std::collections::VecDeque;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc};
+use std::time::{Duration, Instant};
+
+/// Samples kept for the chart.
+pub const HISTORY: usize = 240;
+
+/// (upload, download) in Mbps. `None` means not measured, which is not the same as zero.
+pub type Rate = (Option<f32>, Option<f32>);
+
+#[derive(Default)]
+pub struct Live {
+    pub status: Option<Status>,
+    /// One entry per poll, newest last.
+    pub hist: VecDeque<Rate>,
+    pub error: Option<String>,
+    last: Option<(Option<u64>, Option<u64>, Instant)>,
+}
+
+/// A counter that went down has wrapped or was reset, so the speed is unknown.
+fn mbps(before: Option<u64>, now: Option<u64>, seconds: f32) -> Option<f32> {
+    let bytes = now?.checked_sub(before?)?;
+    (seconds > 0.2).then(|| bytes as f32 * 8.0 / seconds / 1.0e6)
+}
+
+impl Live {
+    pub fn update(&mut self, result: Result<Status, String>, at: Instant) {
+        let rate = match result {
+            Ok(s) => {
+                let rate = match self.last {
+                    Some((rx, tx, t0)) => {
+                        let dt = at.duration_since(t0).as_secs_f32();
+                        (mbps(tx, s.wan_tx_bytes, dt), mbps(rx, s.wan_rx_bytes, dt))
+                    }
+                    None => (None, None),
+                };
+                self.last = Some((s.wan_rx_bytes, s.wan_tx_bytes, at));
+                self.status = Some(s);
+                self.error = None;
+                rate
+            }
+            Err(e) => {
+                // the last reading stays on screen next to the error; the chart gets a gap
+                self.last = None;
+                self.error = Some(e);
+                (None, None)
+            }
+        };
+        self.hist.push_back(rate);
+        while self.hist.len() > HISTORY {
+            self.hist.pop_front();
+        }
+    }
+
+    /// The speed measured by the newest poll.
+    pub fn rate(&self) -> Rate {
+        self.hist.back().copied().unwrap_or((None, None))
+    }
+}
+
+/// How often each kind is asked. The two that log in are asked less often.
+pub fn interval(kind: Kind) -> Duration {
+    Duration::from_secs(match kind {
+        Kind::Upnp | Kind::Snmp => 2,
+        Kind::Huawei => 5,
+        Kind::TpLink => 15,
+        Kind::HuaweiOnt => 10,
+    })
+}
+
+/// Background poller. Dropping it ends the thread.
+pub struct Worker {
+    pub rx: mpsc::Receiver<Result<Status, String>>,
+    stop: Arc<AtomicBool>,
+}
+
+impl Worker {
+    pub fn start(kind: Kind, config: Config, repaint: impl Fn() + Send + 'static) -> Worker {
+        Worker::start_with(move || super::connect(kind, &config), interval(kind), repaint)
+    }
+
+    fn start_with(
+        open: impl FnOnce() -> Result<Box<dyn Connector>, String> + Send + 'static,
+        every: Duration,
+        repaint: impl Fn() + Send + 'static,
+    ) -> Worker {
+        let (tx, rx) = mpsc::channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = stop.clone();
+        std::thread::spawn(move || {
+            // One connector for the whole connection: it remembers a refused password
+            // (so the account is not locked) and facts such as the counter width.
+            let mut router = match open() {
+                Ok(r) => r,
+                Err(e) => {
+                    let _ = tx.send(Err(e));
+                    repaint();
+                    return;
+                }
+            };
+            while !flag.load(Ordering::Relaxed) {
+                let result = catch_unwind(AssertUnwindSafe(|| router.poll()))
+                    .unwrap_or_else(|_| Err("the reply from the router could not be read".into()));
+                let wait = if result.is_ok() { every } else { (every * 5).min(Duration::from_secs(30)).max(every) };
+                if tx.send(result).is_err() {
+                    break;
+                }
+                repaint();
+                let until = Instant::now() + wait;
+                while Instant::now() < until && !flag.load(Ordering::Relaxed) {
+                    std::thread::sleep(every.min(Duration::from_millis(100)));
+                }
+            }
+        });
+        Worker { rx, stop }
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn counters(rx: Option<u64>, tx: Option<u64>) -> Status {
+        Status { wan_rx_bytes: rx, wan_tx_bytes: tx, ..Default::default() }
+    }
+
+    #[test]
+    fn speed_is_unknown_until_two_readings_and_after_a_drop() {
+        let (mut live, t) = (Live::default(), Instant::now());
+        let at = |s| t + Duration::from_secs(s);
+        live.update(Ok(counters(Some(1000), Some(1000))), at(0));
+        assert_eq!(live.rate(), (None, None));
+        live.update(Ok(counters(Some(2_001_000), Some(1_001_000))), at(2));
+        assert_eq!(live.rate(), (Some(4.0), Some(8.0)));
+        live.update(Ok(counters(Some(5), None)), at(4));
+        assert_eq!(live.rate(), (None, None));
+        live.update(Err("gone".into()), at(6));
+        live.update(Ok(counters(Some(9_000_000), Some(9_000_000))), at(8));
+        assert_eq!(live.rate(), (None, None), "no speed across a gap");
+        assert_eq!(live.hist.len(), 5);
+    }
+
+    struct Scripted(u32);
+
+    impl Connector for Scripted {
+        fn poll(&mut self) -> Result<Status, String> {
+            self.0 += 1;
+            match self.0 {
+                1 => Ok(counters(Some(1), Some(1))),
+                2 => panic!("bad reply"),
+                n => Ok(counters(Some(n as u64), Some(n as u64))),
+            }
+        }
+    }
+
+    #[test]
+    fn worker_keeps_one_connector_and_survives_a_panic() {
+        let w = Worker::start_with(|| Ok(Box::new(Scripted(0))), Duration::from_millis(10), || {});
+        let next = || w.rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(next().is_ok());
+        assert!(next().is_err());
+        assert_eq!(next().unwrap().wan_rx_bytes, Some(3));
+    }
+}

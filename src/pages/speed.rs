@@ -28,7 +28,10 @@ pub fn show(ui: &mut Ui, sim: &mut Sim, st: &mut State) {
             let running = matches!(st.speed, SpeedPhase::Running { .. });
             ui.add_enabled_ui(!running, |ui| seg(ui, &mut st.speed_where, &SPEED_WHERE, false));
             ui.add_space(8.0);
+            let other = !st.sample && matches!(st.rt, Some((Some(_), _)));
             muted(ui, match (st.speed_where, sim.real.is_some()) {
+                (0, _) if other => "The connected router cannot run the test, so this computer does.",
+                (1, _) if other => "The connected router cannot run the test.",
                 (0, true) => "Runs on the router. If the router cannot do it, this computer does.",
                 (0, false) => "No router is connected, so this computer runs the test.",
                 (1, _) => "Runs on the router itself, so your Wi-Fi does not slow it down.",
