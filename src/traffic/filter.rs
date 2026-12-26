@@ -1,13 +1,20 @@
 //! Display filter, e.g. `dns or port 443 and not ip 10.0.0.10`.
 //!
 //! Terms: a protocol name, `ip`/`src`/`dst <address or network>`, `host <name part>`,
-//! `port <n>`, `mac <mac>`, `len > n`, `len < n`, or any other word (searched in the
-//! addresses, the info line and the server name). `not` binds tightest, then `and`
-//! (also implied between adjacent terms), then `or`.
+//! `port <n>`, `mac <mac>`, `len > n`, `len < n`, a field of the detail tree
+//! (`tls.sni == a.example.com`, `dns.name contains example`, `dns.rcode != 0`,
+//! `ip.src == 10.0.0.0/24`, `tcp.flags.syn`; the keys are in [`filter_fields`]), or any
+//! other word (searched in the addresses, the info line and the server name). `not` binds
+//! tightest, then `and` (also implied between adjacent terms), then `or`. A value with
+//! spaces goes in quotes.
+//!
+//! A packet without the field matches no comparison, `!=` included; with several values
+//! (two ports, many cipher suites) `!=` means that none of them is equal.
 //!
 //! The text can come over HTTP and the router build aborts on panic, so length and
 //! nesting are bounded. Errors are fixed English sentences (translation keys).
-use super::{Packet, Proto, Transport};
+use super::{dissect, filter_fields, Layer, Packet, Proto, Transport};
+use std::cell::OnceCell;
 use std::net::IpAddr;
 
 const MAX_LEN: usize = 1000;
@@ -35,6 +42,81 @@ enum Expr {
     Longer(u64),
     Shorter(u64),
     Word(String),
+    /// A field of the detail tree on its own: it is there (a flag: it is set).
+    Has(String),
+    Compare(String, Op, String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Op {
+    Equal,
+    NotEqual,
+    Contains,
+    Greater,
+    Less,
+    AtLeast,
+    AtMost,
+}
+
+impl Op {
+    fn parse(t: &str) -> Option<Op> {
+        Some(match t {
+            "==" => Op::Equal,
+            "!=" => Op::NotEqual,
+            ">" => Op::Greater,
+            "<" => Op::Less,
+            ">=" => Op::AtLeast,
+            "<=" => Op::AtMost,
+            _ if t.eq_ignore_ascii_case("contains") => Op::Contains,
+            _ => return None,
+        })
+    }
+}
+
+/// A decimal or `0x` number, also the one in `NXDOMAIN (3)` or `43200 s`.
+fn number(text: &str) -> Option<u64> {
+    let inner = text.strip_suffix(')').and_then(|t| t.rsplit_once('(')).map(|t| t.1);
+    let word = inner.unwrap_or_else(|| text.split(' ').next().unwrap_or(""));
+    match word.strip_prefix("0x") {
+        Some(hex) => u64::from_str_radix(hex, 16).ok(),
+        None => word.parse().ok(),
+    }
+}
+
+fn equal(value: &str, want: &str) -> bool {
+    let same = |a: &str| a.eq_ignore_ascii_case(want) || a.to_lowercase() == want.to_lowercase();
+    if same(value) {
+        return true;
+    }
+    // `NXDOMAIN (3)` is equal to the name and to the number
+    if let Some((head, tail)) = value.strip_suffix(')').and_then(|v| v.rsplit_once(" (")) {
+        if same(head) || same(tail) {
+            return true;
+        }
+    }
+    if let (Some(net), Ok(ip)) = (Net::parse(want), value.parse::<IpAddr>()) {
+        return net.contains(Some(ip));
+    }
+    if let (Some(a), Some(b)) = (normal_mac(value), normal_mac(want)) {
+        return a == b;
+    }
+    number(want).is_some_and(|w| number(value) == Some(w))
+}
+
+fn compare(values: &[&str], op: Op, want: &str) -> bool {
+    let ordered = |test: fn(u64, u64) -> bool| number(want).is_some_and(|w| values.iter().any(|v| number(v).is_some_and(|v| test(v, w))));
+    match op {
+        Op::Equal => values.iter().any(|v| equal(v, want)),
+        Op::NotEqual => !values.is_empty() && !values.iter().any(|v| equal(v, want)),
+        Op::Contains => {
+            let want = want.to_lowercase();
+            values.iter().any(|v| v.to_lowercase().contains(&want))
+        }
+        Op::Greater => ordered(|a, b| a > b),
+        Op::Less => ordered(|a, b| a < b),
+        Op::AtLeast => ordered(|a, b| a >= b),
+        Op::AtMost => ordered(|a, b| a <= b),
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -79,43 +161,76 @@ fn normal_mac(text: &str) -> Option<String> {
     ok.then(|| parts.join(":").to_ascii_lowercase())
 }
 
-fn tokens(text: &str) -> Vec<&str> {
-    let mut out = Vec::new();
-    for word in text.split_whitespace() {
-        let mut rest = word;
-        while let Some(at) = rest.find(['(', ')', '<', '>']) {
-            // All four are one byte, so `at + 1` is a character boundary.
-            let (head, tail) = rest.split_at(at);
-            let (mark, tail) = tail.split_at(1);
-            if !head.is_empty() {
-                out.push(head);
-            }
-            out.push(mark);
-            rest = tail;
-        }
-        if !rest.is_empty() {
-            out.push(rest);
+struct Token {
+    text: String,
+    /// A quoted token is always a value, never a keyword or an operator.
+    quoted: bool,
+}
+
+/// Words, parentheses, comparison operators and `"quoted values"` (with `\"` and `\\`).
+/// A single `=` belongs to its word, as in `seq=5`.
+fn tokens(text: &str) -> Result<Vec<Token>, String> {
+    fn end(word: &mut String, out: &mut Vec<Token>) {
+        if !word.is_empty() {
+            out.push(Token { text: std::mem::take(word), quoted: false });
         }
     }
-    out
+    let mut out = Vec::new();
+    let mut word = String::new();
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' | '\'' if word.is_empty() => {
+                let mut value = String::new();
+                loop {
+                    match chars.next() {
+                        Some(x) if x == c => break,
+                        Some('\\') => value.extend(chars.next()),
+                        Some(x) => value.push(x),
+                        None => return Err("A quoted value is not closed.".into()),
+                    }
+                }
+                out.push(Token { text: value, quoted: true });
+            }
+            '(' | ')' => {
+                end(&mut word, &mut out);
+                out.push(Token { text: c.into(), quoted: false });
+            }
+            '<' | '>' => {
+                end(&mut word, &mut out);
+                let text = if chars.next_if_eq(&'=').is_some() { format!("{c}=") } else { c.into() };
+                out.push(Token { text, quoted: false });
+            }
+            '=' | '!' if chars.peek() == Some(&'=') => {
+                chars.next();
+                end(&mut word, &mut out);
+                out.push(Token { text: format!("{c}="), quoted: false });
+            }
+            c if c.is_whitespace() => end(&mut word, &mut out),
+            c => word.push(c),
+        }
+    }
+    end(&mut word, &mut out);
+    Ok(out)
 }
 
 fn is_mark(t: &str) -> bool {
-    matches!(t, "(" | ")" | "<" | ">")
+    matches!(t, "(" | ")" | "<" | ">" | "==" | "!=" | ">=" | "<=")
 }
 
-struct Parser<'a> {
-    tokens: Vec<&'a str>,
+struct Parser {
+    tokens: Vec<Token>,
     at: usize,
     depth: usize,
 }
 
-impl<'a> Parser<'a> {
-    fn peek(&self) -> Option<&'a str> {
-        self.tokens.get(self.at).copied()
+impl Parser {
+    /// The next token if it can be a keyword or an operator.
+    fn peek(&self) -> Option<&str> {
+        self.tokens.get(self.at).filter(|t| !t.quoted).map(|t| t.text.as_str())
     }
-    fn take(&mut self) -> Option<&'a str> {
-        let t = self.peek();
+    fn take(&mut self) -> Option<(String, bool)> {
+        let t = self.tokens.get(self.at).map(|t| (t.text.clone(), t.quoted));
         if t.is_some() {
             self.at += 1;
         }
@@ -128,9 +243,12 @@ impl<'a> Parser<'a> {
         }
         found
     }
-    /// The value after a keyword.
-    fn value(&mut self, error: &str) -> Result<&'a str, String> {
-        self.take().filter(|t| !is_mark(t)).ok_or_else(|| error.to_string())
+    /// The value after a keyword or an operator.
+    fn value(&mut self, error: &str) -> Result<String, String> {
+        match self.take() {
+            Some((t, quoted)) if quoted || !is_mark(&t) => Ok(t),
+            _ => Err(error.to_string()),
+        }
     }
     fn deeper(&mut self) -> Result<(), String> {
         self.depth += 1;
@@ -155,10 +273,10 @@ impl<'a> Parser<'a> {
                 parts.push(self.unary()?);
                 continue;
             }
-            match self.peek() {
-                Some(t) if t != ")" && !t.eq_ignore_ascii_case("or") => parts.push(self.unary()?),
-                _ => break,
+            if self.at >= self.tokens.len() || matches!(self.peek(), Some(t) if t == ")" || t.eq_ignore_ascii_case("or")) {
+                break;
             }
+            parts.push(self.unary()?);
         }
         Ok(single_or(parts, Expr::All))
     }
@@ -170,8 +288,28 @@ impl<'a> Parser<'a> {
             self.depth -= 1;
             return Ok(Expr::Not(Box::new(inner)));
         }
-        let Some(token) = self.take() else { return Err("The filter ends too early.".into()) };
+        let Some((token, quoted)) = self.take() else { return Err("The filter ends too early.".into()) };
         let word = token.to_lowercase();
+        if quoted {
+            return Ok(Expr::Word(word));
+        }
+        if let Some(op) = self.peek().and_then(Op::parse) {
+            // `len > n` keeps its own meaning below
+            if word != "len" && !is_mark(&word) {
+                if !filter_fields::known(&word) {
+                    return Err("Unknown field name.".into());
+                }
+                self.at += 1;
+                let value = self.value("Expected a value after the operator.")?;
+                if matches!(op, Op::Greater | Op::Less | Op::AtLeast | Op::AtMost) && number(&value).is_none() {
+                    return Err("Expected a number.".into());
+                }
+                return Ok(Expr::Compare(word, op, value));
+            }
+        }
+        if filter_fields::known(&word) {
+            return Ok(Expr::Has(word));
+        }
         Ok(match word.as_str() {
             "(" => {
                 self.deeper()?;
@@ -182,21 +320,13 @@ impl<'a> Parser<'a> {
                 }
                 inner
             }
-            ")" | "<" | ">" | "and" | "or" => return Err("An operator is in the wrong place.".into()),
+            ")" | "<" | ">" | "==" | "!=" | ">=" | "<=" | "and" | "or" => return Err("An operator is in the wrong place.".into()),
             "tcp" => Expr::Transport(Transport::Tcp),
             "udp" => Expr::Transport(Transport::Udp),
             "icmp" => Expr::Transport(Transport::Icmp),
-            "arp" => Expr::Proto(Proto::Arp),
-            "dns" => Expr::Proto(Proto::Dns),
-            "mdns" => Expr::Proto(Proto::Mdns),
-            "dhcp" => Expr::Proto(Proto::Dhcp),
-            "ntp" => Expr::Proto(Proto::Ntp),
-            "tls" => Expr::Proto(Proto::Tls),
-            "quic" => Expr::Proto(Proto::Quic),
-            "http" => Expr::Proto(Proto::Http),
             "ip" | "src" | "dst" => {
                 let error = "Expected an IP address or network.";
-                let net = Net::parse(self.value(error)?).ok_or_else(|| error.to_string())?;
+                let net = Net::parse(&self.value(error)?).ok_or_else(|| error.to_string())?;
                 match word.as_str() {
                     "ip" => Expr::Ip(net),
                     "src" => Expr::Src(net),
@@ -210,19 +340,22 @@ impl<'a> Parser<'a> {
             }
             "mac" => {
                 let error = "Expected a MAC address.";
-                Expr::Mac(normal_mac(self.value(error)?).ok_or_else(|| error.to_string())?)
+                Expr::Mac(normal_mac(&self.value(error)?).ok_or_else(|| error.to_string())?)
             }
             "len" => {
                 let error = "Expected len > number or len < number.";
                 let longer = match self.take() {
-                    Some(">") => true,
-                    Some("<") => false,
+                    Some((t, false)) if t == ">" => true,
+                    Some((t, false)) if t == "<" => false,
                     _ => return Err(error.into()),
                 };
                 let n = self.value(error)?.parse().map_err(|_| error.to_string())?;
                 if longer { Expr::Longer(n) } else { Expr::Shorter(n) }
             }
-            _ => Expr::Word(word),
+            _ => match filter_fields::proto_word(&word) {
+                Some(proto) => Expr::Proto(proto),
+                None => Expr::Word(word),
+            },
         })
     }
 }
@@ -239,13 +372,15 @@ fn single_or(mut parts: Vec<Expr>, many: fn(Vec<Expr>) -> Expr) -> Expr {
 }
 
 impl Expr {
-    fn matches(&self, p: &Packet) -> bool {
+    /// `tree` is filled on the first field term and shared by the others.
+    fn matches(&self, p: &Packet, tree: &OnceCell<Vec<Layer>>) -> bool {
+        let layers = || tree.get_or_init(|| dissect::layers(&p.raw.data)).as_slice();
         let d = &p.d;
         let has = |text: &str, part: &str| text.to_lowercase().contains(part);
         match self {
-            Expr::All(parts) => parts.iter().all(|e| e.matches(p)),
-            Expr::Any(parts) => parts.iter().any(|e| e.matches(p)),
-            Expr::Not(e) => !e.matches(p),
+            Expr::All(parts) => parts.iter().all(|e| e.matches(p, tree)),
+            Expr::Any(parts) => parts.iter().any(|e| e.matches(p, tree)),
+            Expr::Not(e) => !e.matches(p, tree),
             Expr::Proto(x) => d.proto == *x,
             Expr::Transport(x) => d.transport == *x,
             Expr::Ip(n) => n.contains(d.src_ip) || n.contains(d.dst_ip),
@@ -259,6 +394,11 @@ impl Expr {
             Expr::Word(x) => {
                 has(&d.src(), x) || has(&d.dst(), x) || has(&d.info, x) || d.server_name.as_deref().is_some_and(|s| has(s, x))
             }
+            Expr::Has(key) => {
+                let flag = filter_fields::is_flag(key);
+                filter_fields::values(key, layers()).iter().any(|v| !flag || *v == "1")
+            }
+            Expr::Compare(key, op, want) => compare(&filter_fields::values(key, layers()), *op, want),
         }
     }
 }
@@ -269,20 +409,20 @@ impl Filter {
         if text.len() > MAX_LEN {
             return Err("The filter is too long.".into());
         }
-        let mut p = Parser { tokens: tokens(text), at: 0, depth: 0 };
+        let mut p = Parser { tokens: tokens(text)?, at: 0, depth: 0 };
         if p.tokens.is_empty() {
             return Ok(Filter::default());
         }
         let root = p.any()?;
         // Only a stray `)` can stop the parser before the end.
-        if p.peek().is_some() {
+        if p.at < p.tokens.len() {
             return Err("There is an extra closing parenthesis.".into());
         }
         Ok(Filter { root: Some(root) })
     }
 
     pub fn matches(&self, p: &Packet) -> bool {
-        self.root.as_ref().is_none_or(|e| e.matches(p))
+        self.root.as_ref().is_none_or(|e| e.matches(p, &OnceCell::new()))
     }
 }
 
@@ -365,5 +505,88 @@ mod tests {
         assert!(Filter::parse("žltý<<").is_err());
         assert!(!hit("žltý"));
         assert!(hit(&format!("{}tcp{}", "(".repeat(MAX_DEPTH), ")".repeat(MAX_DEPTH))));
+    }
+
+    fn real(data: Vec<u8>) -> Packet {
+        let d = dissect::dissect(&data);
+        Packet { seq: 1, raw: RawPacket { ts_us: 0, orig_len: data.len() as u32, data }, d }
+    }
+
+    fn sample() -> Vec<Packet> {
+        crate::traffic::sample::packets(1_000_000_000, 1_120_000_000).into_iter().map(|p| real(p.data)).collect()
+    }
+
+    fn count(list: &[Packet], text: &str) -> usize {
+        let f = Filter::parse(text).unwrap_or_else(|e| panic!("{text}: {e}"));
+        list.iter().filter(|p| f.matches(p)).count()
+    }
+
+    #[test]
+    fn field_terms() {
+        let list = sample();
+        for t in [
+            "tls.sni == video.example.net", "dns.name contains example", "dns.name == VIDEO.example.net", "http.method == GET",
+            "dns.rcode != 0", "dns.rcode == 3", "dns.rcode == NXDOMAIN", "tcp.flags.syn", "tcp.flags.rst == 1", "ip.src == 10.0.0.0/24",
+            "ip.addr==203.0.113.10", "tcp.port == 443", "tcp.srcport > 49000", "tls.cipher == 0x1301", "tls.cipher contains aes_128",
+            "tls.alpn == h2", "tls.version == 0x0304", "tls.ja4 contains t13d", "http.status >= 400", "tls.alert == handshake_failure",
+            "tls.cert.san contains updates", "igmp.group == 239.255.255.250", "mqtt.topic contains kitchen", "ssh.banner",
+            "stun.mapped == 203.0.113.77", "dhcp.type == ACK", "dns.a == 192.0.2.33", "eth.src == 02-4C-AB-00-00-01",
+            "http.user_agent == \"home-device/1.0\"", "http.method == POST and ip.dst == 198.51.100.133", "not tcp.flags.syn and tcp",
+            "icmpv6", "igmp", "ssdp", "llmnr", "nbns", "ssh", "mqtt", "stun",
+        ] {
+            assert!(count(&list, t) > 0, "{t}");
+        }
+        for t in ["tls.sni == nowhere.example.com", "dns.a == 2001:db8::1", "ip.src == 192.0.2.0/24 and ip.dst == 192.0.2.0/24", "http.status == 500"] {
+            assert_eq!(count(&list, t), 0, "{t}");
+        }
+        // an absent field matches nothing, not even "is not"
+        assert_eq!(count(&list, "arp and dns.rcode != 0"), 0);
+        assert_eq!(count(&list, "tcp.port != 443 and tcp.port == 443"), 0);
+        assert!(count(&list, "not dns.rcode != 0") > count(&list, "dns.rcode == 0"));
+    }
+
+    #[test]
+    fn free_text_keeps_working_and_bad_field_terms_are_errors() {
+        for t in ["media.example", "\"Client Hello\"", "'and'"] {
+            Filter::parse(t).unwrap_or_else(|e| panic!("{t}: {e}"));
+        }
+        assert!(hit("\"client hello\"") && !hit("\"and\""));
+        assert!(!hit("seq=5"), "a single = stays in its word");
+        for t in ["nope.field == 1", "foo == 1", "tls.sni ==", "tls.sni == )", "tcp.port > x", "== 3", "tls.sni == \"open", "tls.sni contains"] {
+            assert!(Filter::parse(t).is_err(), "{t}");
+        }
+    }
+
+    #[test]
+    fn every_protocol_is_a_filter_word() {
+        for proto in Proto::ALL.into_iter().filter(|p| *p != Proto::Other) {
+            let mut p = packet();
+            p.d.proto = proto;
+            p.d.transport = match proto {
+                Proto::Udp => Transport::Udp,
+                Proto::Icmp => Transport::Icmp,
+                _ => Transport::Tcp,
+            };
+            assert!(Filter::parse(proto.label()).is_ok_and(|f| f.matches(&p)), "{}", proto.label());
+        }
+    }
+
+    /// "Filter by this" must select the packet it was taken from.
+    #[test]
+    fn the_term_of_every_field_matches_its_packet() {
+        let mut keys = std::collections::HashSet::new();
+        for p in sample() {
+            for layer in dissect::layers(&p.raw.data) {
+                for f in &layer.fields {
+                    let Some(term) = filter_fields::term(layer.name, f.name, &f.value) else { continue };
+                    let filter = Filter::parse(&term).unwrap_or_else(|e| panic!("{term}: {e}"));
+                    assert!(filter.matches(&p), "{term} from {} {}: {}", layer.name, f.name, f.value);
+                    keys.insert(term.split(' ').next().unwrap_or_default().to_string());
+                }
+            }
+        }
+        assert!(keys.len() > 60, "{}", keys.len());
+        let nasty = filter_fields::term("HTTP", "User-Agent", "a \"b\" \\ (c) == d").unwrap();
+        assert!(Filter::parse(&nasty).is_ok(), "{nasty}");
     }
 }
