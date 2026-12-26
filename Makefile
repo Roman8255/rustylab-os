@@ -1,5 +1,5 @@
 # Short names for the scripts in scripts/. Run `make help`.
-.PHONY: help run demo build build-app build-agent test test-docker start-agent stop-agent start-mock stop-mock status screenshot screenshots docker-test docker-shot docker-agent package-router clean
+.PHONY: help run demo build build-app build-agent test test-docker test-capture start-agent stop-agent start-mock stop-mock status screenshot screenshots docker-test docker-shot docker-agent package-router allow-speed-test clean
 
 help:
 	@echo "make run             window app"
@@ -7,6 +7,7 @@ help:
 	@echo "make build           build window app and router agent"
 	@echo "make test            all tests"
 	@echo "make test-docker     all tests inside Docker"
+	@echo "make test-capture    packet capture with a real tcpdump (Docker)"
 	@echo "make start-agent     router agent web console in the background (http://127.0.0.1:4180)"
 	@echo "make stop-agent      stop it"
 	@echo "make start-mock      pretend OpenWrt router (port 8080)"
@@ -15,6 +16,7 @@ help:
 	@echo "make screenshot      save shots/now.png"
 	@echo "make screenshots     the README pictures -> shots/readme/"
 	@echo "make package-router  static agent for a router -> dist/rustylab-os (Docker)"
+	@echo "make allow-speed-test HOST=root@192.168.1.1   let the speed test run on a router"
 	@echo "make virus-scan      antivirus check of the source (ClamAV)"
 	@echo "make clean           stop everything and remove build output"
 
@@ -25,6 +27,7 @@ build-app:      ; @scripts/build.sh app
 build-agent:    ; @scripts/build.sh agent
 test:           ; @scripts/test.sh
 test-docker:    ; @scripts/test.sh --docker
+test-capture:   ; @scripts/e2e-capture.sh
 start-agent:    ; @scripts/start-agent.sh
 stop-agent:     ; @scripts/stop-agent.sh
 start-mock:     ; @scripts/start-mock-router.sh
@@ -36,5 +39,6 @@ docker-test:    ; @scripts/docker.sh test
 docker-shot:    ; @scripts/docker.sh shot
 docker-agent:   ; @scripts/docker.sh agent
 package-router: ; @scripts/package-router.sh
+allow-speed-test: ; @scripts/allow-speed-test.sh $(HOST)
 virus-scan:     ; @scripts/virus-scan.sh
 clean:          ; @scripts/clean.sh
