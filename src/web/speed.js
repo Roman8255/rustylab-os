@@ -14,5 +14,5 @@ function draw(j){
   setText($("spdnote"),done?"Measured on the router "+(j.hostname||"")+(r.problem?". Not everything could be measured: "+r.problem:""):"");
 }
 $("spdgo").onclick=()=>post("/api/speedtest",{},{label:"Speed test",lost:"The speed test has started."});
-page("speed","Speed test",{tabs:["Instant test"],...useStatus(draw)});
+page("speed","Speed test",{tabs:["Instant test"],always:true,...useStatus(draw)});
 }
