@@ -10,11 +10,12 @@
 //! cross-site without a permission check that this server never grants. Packet capture is
 //! off until someone starts it, and its interface comes from the command line only.
 use crate::openwrt::{self, ContainerInfo, Lease};
+use crate::speedtest;
 use crate::traffic::{self, capture, conntrack, dissect, filter::Filter, flows, pcap};
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{Ipv6Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -184,14 +185,28 @@ pub struct Status {
     pub mem_free: u64,
     pub temp_c: Option<f32>,
     pub wan_ip: Option<String>,
+    /// The LAN's public IPv6 /64s.
+    pub lan6: Vec<Ipv6Addr>,
     pub leases: Vec<Lease>,
     pub paused: Vec<String>,
+    /// `None` when the firewall could not be read.
+    pub offload: Option<bool>,
     pub containers: Option<Vec<ContainerInfo>>,
     pub hist: VecDeque<(f32, f32)>,
     last: Option<(u64, u64, Instant)>,
 }
 
+/// The latest internet speed test, measured on this device.
+pub struct Speed {
+    pub url: String,
+    pub plan: speedtest::Plan,
+    /// Set while a test runs: the part and its speed right now.
+    running: Option<(speedtest::Part, Option<f32>)>,
+    last: Option<Result<speedtest::Report, String>>,
+}
+
 pub struct Shared {
+    pub speed: Mutex<Speed>,
     pub host: Host,
     pub password: String,
     pub status: Mutex<Status>,
@@ -199,6 +214,37 @@ pub struct Shared {
 }
 
 impl Shared {
+    /// Starts a speed test in the background; `/api/status` tells how it goes.
+    pub fn start_speed_test(self: &Arc<Self>) -> Result<(), String> {
+        let mut s = self.speed.lock().unwrap();
+        if s.running.is_some() {
+            return Err("a speed test is already running".into());
+        }
+        s.running = Some((speedtest::Part::Latency, None));
+        s.last = None;
+        let (url, plan, sh) = (s.url.clone(), s.plan, self.clone());
+        std::thread::spawn(move || {
+            let r = speedtest::run(&url, plan, &mut |e| {
+                if let speedtest::Event::Progress(part, live) = e {
+                    sh.speed.lock().unwrap().running = Some((part, live));
+                }
+            });
+            let mut s = sh.speed.lock().unwrap();
+            s.running = None;
+            s.last = Some(r);
+        });
+        Ok(())
+    }
+
+    fn speed_json(&self) -> Value {
+        let s = self.speed.lock().unwrap();
+        json!({
+            "running": s.running.map(|(p, live)| json!({"part": p.id(), "mbps": live})),
+            "result": s.last.as_ref().and_then(|r| r.as_ref().ok()).map(|r| r.json()),
+            "error": s.last.as_ref().and_then(|r| r.as_ref().err()),
+        })
+    }
+
     /// Reads the host once. `slow` also refreshes things that are costly to ask for.
     pub fn refresh(&self, slow: bool) {
         let h = &self.host;
@@ -231,12 +277,21 @@ impl Shared {
         s.temp_c = h.read("/sys/class/thermal/thermal_zone0/temp").and_then(|t| openwrt::parse_temp(&t));
         s.leases = h.read("/tmp/dhcp.leases").map(|t| openwrt::parse_leases(&t)).unwrap_or_default();
         s.wan_ip = h.runner.run("ip", &["-4", "-o", "addr", "show", "dev", &h.wan]).ok().and_then(|t| parse_ip_addr(&t));
-        s.paused = h.runner.run("uci", &["show", "firewall"]).map(|t| parse_uci_paused(&t)).unwrap_or_default();
+        let firewall = h.runner.run("uci", &["show", "firewall"]).ok();
+        s.paused = firewall.as_deref().map(parse_uci_paused).unwrap_or_default();
+        s.offload = firewall.as_deref().map(openwrt::parse_uci_offload);
         s.containers = h
             .runner
             .run("docker", &["ps", "-a", "--format", "{{.Names}}|{{.Image}}|{{.State}}|{{.Ports}}|{{.Status}}"])
             .ok()
             .map(|t| openwrt::parse_docker_ps(&t));
+        if let Ok(t) = h.runner.run("ip", &["-6", "-o", "addr", "show", "dev", &h.lan]) {
+            s.lan6 = openwrt::parse_ip6_prefixes(&t);
+        }
+        // never hold the status and the store locks together
+        let lan6 = s.lan6.clone();
+        drop(s);
+        self.store().set_home_prefixes(&lan6);
     }
 
     pub fn status_json(&self) -> Value {
@@ -246,6 +301,7 @@ impl Shared {
         json!({
             "hostname": s.hostname, "model": s.model, "uptime_s": s.uptime_s, "load1": s.load1,
             "mem_total": s.mem_total, "mem_free": s.mem_free, "temp_c": s.temp_c,
+            "speedtest": self.speed_json(),
             "wan_ip": s.wan_ip, "wan_dev": self.host.wan,
             "rate": {"up": up, "down": down}, "history": hist,
             "leases": s.leases.iter().map(|l| json!({"hostname": l.hostname, "ip": l.ip, "mac": l.mac,
@@ -426,14 +482,24 @@ fn flow_json(f: &traffic::Flow) -> Value {
 impl Shared {
     fn traffic_status(&self) -> Value {
         // ask the capture first: it takes its own lock before the store's
-        let (running, error) = (self.traffic.running(), self.traffic.error());
+        let (running, error, preset) = (self.traffic.running(), self.traffic.error(), self.traffic.preset());
+        let offload = self.status.lock().unwrap_or_else(|e| e.into_inner()).offload;
         let store = self.store();
-        json!({"running": running, "iface": self.traffic.iface, "error": error,
+        json!({"offload": offload, "running": running, "iface": self.traffic.iface, "error": error,
+            "preset": {"kind": preset.kind(), "value": preset.value()},
+            "home6": store.home_prefixes().iter().map(Ipv6Addr::to_string).collect::<Vec<_>>(),
             "count": store.packets().len(), "next_seq": store.next_seq(), "dropped": store.dropped()})
     }
 
     fn store(&self) -> std::sync::MutexGuard<'_, flows::Store> {
         self.traffic.store.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Device names from the DHCP leases, by address. Call without the store's lock.
+    fn lease_names(&self) -> HashMap<String, String> {
+        let s = self.status.lock().unwrap_or_else(|e| e.into_inner());
+        // a lease without a name carries the address in its place
+        s.leases.iter().filter(|l| l.hostname != l.ip).map(|l| (l.ip.clone(), l.hostname.clone())).collect()
     }
 
     fn traffic_packets(&self, q: &HashMap<String, String>) -> Result<Reply, (u16, String)> {
@@ -444,6 +510,7 @@ impl Shared {
             return Err((400, "filter is too long".into()));
         }
         let filter = Filter::parse(text).map_err(|e| (400, e))?;
+        let names = self.lease_names();
         let store = self.store();
         let mut list = Vec::new();
         let mut next = store.next_seq();
@@ -455,7 +522,9 @@ impl Shared {
             }
             scanned = p.seq + 1;
             if filter.matches(p) {
-                list.push(json!({"seq": p.seq, "t_us": p.raw.ts_us, "len": p.raw.orig_len, "src": p.d.src(), "dst": p.d.dst(),
+                let (src, dst) = (p.d.src(), p.d.dst());
+                list.push(json!({"seq": p.seq, "t_us": p.raw.ts_us, "len": p.raw.orig_len, "src_name": names.get(&src),
+                    "dst_name": names.get(&dst), "src": src, "dst": dst,
                     "proto": p.d.proto.label(), "info": p.d.info}));
             }
         }
@@ -490,32 +559,47 @@ impl Shared {
             None => store.next_seq(),
         };
         let body = pcap::to_bytes(wanted().take(limit).map(|p| &p.raw));
+        // packets the reader was due that the limits pushed out; a `clear` is not a gap
+        let oldest = store.packets().front().map_or(store.next_seq(), |p| p.seq);
+        let missed = if since == 0 { 0 } else { oldest.saturating_sub(since).min(store.dropped()) };
         drop(store);
-        let extra = format!("X-Next-Seq: {next}\r\nContent-Disposition: attachment; filename=\"rustylab.pcap\"\r\n");
+        let extra = format!("X-Next-Seq: {next}\r\nX-Missed: {missed}\r\nContent-Disposition: attachment; filename=\"rustylab.pcap\"\r\n");
         Ok(Reply { ctype: "application/vnd.tcpdump.pcap", body, extra })
     }
 
     /// From the captured packets, or from the kernel's table when nothing was captured.
     fn traffic_flows(&self) -> Reply {
+        let names = self.lease_names();
         let store = self.store();
         let mut list = store.flows();
         let mut protocols = store.protocols();
+        let lan6 = store.home_prefixes().to_vec();
         drop(store);
         let mut source = "capture";
         if list.is_empty() {
             source = "conntrack";
             protocols.clear();
-            list = conntrack::parse(&self.host.read_bounded("/proc/net/nf_conntrack", 4 << 20));
+            let table = self.host.read_bounded("/proc/net/nf_conntrack", 4 << 20);
+            list = conntrack::parse_with(&table, &|ip| flows::is_home(ip, &lan6));
         }
         let devices: Vec<Value> = flows::by_device(&list)
             .iter()
             .map(|d| {
-                let names: Vec<Value> = d.names.iter().take(20).map(|(n, b)| json!({"name": n, "bytes": b})).collect();
-                json!({"ip": d.ip.to_string(), "up": d.up, "down": d.down, "flows": d.flows, "names": names})
+                let talked: Vec<Value> = d.names.iter().take(20).map(|(n, b)| json!({"name": n, "bytes": b})).collect();
+                let ip = d.ip.to_string();
+                json!({"hostname": names.get(&ip), "ip": ip, "up": d.up, "down": d.down, "flows": d.flows, "names": talked})
             })
             .collect();
         let protocols: Vec<Value> = protocols.iter().map(|(p, n, b)| json!({"proto": p.label(), "packets": n, "bytes": b})).collect();
-        let list: Vec<Value> = list.iter().take(MAX_FLOWS).map(flow_json).collect();
+        let list: Vec<Value> = list
+            .iter()
+            .take(MAX_FLOWS)
+            .map(|f| {
+                let mut v = flow_json(f);
+                v["hostname"] = json!(names.get(&f.local.to_string()));
+                v
+            })
+            .collect();
         Reply::json(json!({"source": source, "flows": list, "devices": devices, "protocols": protocols}))
     }
 
@@ -531,9 +615,9 @@ impl Shared {
         }
     }
 
-    fn traffic_action(&self, action: &str) -> Result<(), String> {
-        match action {
-            "start" => self.traffic.start(),
+    fn traffic_action(&self, request: &Value) -> Result<(), String> {
+        match request.get("action").and_then(Value::as_str).unwrap_or("") {
+            "start" => self.traffic.start(preset_of(request)?),
             "stop" => {
                 self.traffic.stop();
                 Ok(())
@@ -545,6 +629,20 @@ impl Shared {
             _ => Err("unknown action".into()),
         }
     }
+}
+
+/// The preset of a start request. A field that is misspelt or of the wrong type is an
+/// error: it must never turn into "capture everything".
+fn preset_of(request: &Value) -> Result<capture::Preset, String> {
+    let unknown = || "unknown capture preset".to_string();
+    if !request.as_object().is_some_and(|o| o.keys().all(|k| ["action", "preset", "value"].contains(&k.as_str()))) {
+        return Err(unknown());
+    }
+    let word = |key, default| match request.get(key) {
+        None => Ok(default),
+        Some(v) => v.as_str().ok_or_else(unknown),
+    };
+    capture::Preset::parse(word("preset", "all")?, word("value", "")?)
 }
 
 // ------------------------------------------------------------------ routing
@@ -573,8 +671,9 @@ fn handle(stream: TcpStream, sh: Arc<Shared>) {
             let result = match p {
                 "/api/pause" => sh.host.set_paused(&s("mac"), body.get("pause").and_then(|v| v.as_bool()).unwrap_or(true)),
                 "/api/docker" => sh.host.docker(&s("name"), &s("action")),
+                "/api/speedtest" => sh.start_speed_test(),
                 "/api/action" => sh.host.action(&s("name")),
-                "/api/traffic" => sh.traffic_action(&s("action")),
+                "/api/traffic" => sh.traffic_action(&body),
                 _ => Err("unknown request".into()),
             };
             let (code, out) = match result {
@@ -600,7 +699,7 @@ pub fn start(host: Host, password: String, listen: &str) -> Result<(SocketAddr, 
     let listener = TcpListener::bind(addr).map_err(|e| format!("cannot listen on {addr}: {e}"))?;
     let bound = listener.local_addr().map_err(|e| e.to_string())?;
     let traffic = capture::Capture::new(host.capture.clone(), &host.lan, bound.port(), capture::MAX_RUN);
-    let sh = Arc::new(Shared { host, password, status: Mutex::new(Status::default()), traffic });
+    let sh = Arc::new(Shared { speed: Mutex::new(Speed { url: speedtest::base_url(), plan: speedtest::Plan::default(), running: None, last: None }), host, password, status: Mutex::new(Status::default()), traffic });
     sh.refresh(true);
     let sampler = sh.clone();
     std::thread::spawn(move || {
@@ -624,10 +723,13 @@ pub fn start(host: Host, password: String, listen: &str) -> Result<(SocketAddr, 
 // ------------------------------------------------------------------ command line
 
 pub fn wants_cli(args: &[String]) -> bool {
-    args.iter().any(|a| a == "--serve" || a == "--mock-openwrt")
+    args.iter().any(|a| a == "--serve" || a == "--mock-openwrt" || a == "--speed-test")
 }
 
 pub fn cli_main(args: &[String]) {
+    if let Some(i) = args.iter().position(|a| a == "--speed-test") {
+        std::process::exit(speedtest::cli(args.get(i + 1).map(|s| s.as_str())));
+    }
     let flag = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
     if let Some(port) = flag("--mock-openwrt").or_else(|| args.iter().any(|a| a == "--mock-openwrt").then(|| "8080".to_string())) {
         let addr = openwrt::serve_mock(&format!("0.0.0.0:{port}")).expect("cannot start the stand-in router");
@@ -685,8 +787,9 @@ nav{display:flex;gap:4px}nav button[aria-selected=true],.tabs button[aria-select
 header nav button{width:auto;height:34px;padding:0 12px}
 [hidden]{display:none!important}
 #traffic{padding:20px 28px}#traffic .bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px}
-#tstate{color:var(--ink2)}.err{color:var(--bad)}.muted{color:var(--ink3)}a{color:var(--blue)}
+#tstate{color:var(--ink2)}.err{color:var(--bad)}.warn{color:#b45309;margin-top:6px}.muted{color:var(--ink3)}a{color:var(--blue)}
 .tabs{display:flex;gap:4px;margin-bottom:12px;border-bottom:1px solid var(--line);padding-bottom:8px}
+select,#tvalue{font:inherit;color:var(--ink);background:var(--surface);border:1px solid var(--line);border-radius:9px;padding:6px 8px}
 input[type=search]{font:inherit;color:var(--ink);background:var(--surface);border:1px solid var(--line);border-radius:9px;padding:6px 10px;flex:1;min-width:220px}
 .scroll{overflow:auto;max-height:50vh;border:1px solid var(--line);border-radius:12px}
 .scroll th{position:sticky;top:0;background:var(--subtle)}.scroll td{padding:3px 8px;font-size:13px;white-space:nowrap}
@@ -714,15 +817,18 @@ pre{margin:0;font:12px/1.6 ui-monospace,Menlo,Consolas,monospace}pre .hl{backgro
 <section>
  <h2>Live internet throughput <span class="up" id="rup"></span> <span class="down" id="rdown"></span></h2>
  <canvas id="chart"></canvas>
+ <h3>Speed test</h3>
+ <div class="card"><div><div id="spd">Measured on this device, not over your Wi-Fi.</div><div id="spdnote" style="color:var(--ink3)">Contacts a public test server and uses the full line for about 15 seconds.</div></div><button id="spdgo">Start test</button></div>
  <h3>Clients</h3>
  <table><thead><tr><th>Device</th><th>IP address</th><th>MAC address</th><th></th></tr></thead><tbody id="clients"></tbody></table>
  <h3 id="ctitle">Containers</h3>
  <div id="containers"></div>
 </section></main>
 <div id="traffic" hidden>
- <div class="bar"><h2 style="margin:0 8px 0 0">Traffic</h2><button class="p" id="tstart">Start</button><button id="tstop">Stop</button><button id="tclear">Clear</button>
+ <div class="bar"><h2 style="margin:0 8px 0 0">Traffic</h2><select id="tpreset" aria-label="What to capture"><option value="all">Everything</option><option value="device">One device</option><option value="dns">DNS only</option><option value="port">One port</option></select><input id="tvalue" maxlength="45" aria-label="Preset value" hidden><button class="p" id="tstart">Start</button><button id="tstop">Stop</button><button id="tclear">Clear</button>
   <span id="tstate">-</span><span style="flex:1"></span><a href="/api/traffic/pcap" download="rustylab.pcap">Download pcap</a></div>
  <div class="err" id="terr"></div>
+ <div class="warn" id="toffload" hidden>Flow offloading is on: the router passes much traffic around the capture, so packets and byte counts are missing.</div>
  <p class="muted">Captures contain other people's traffic. Tell the people who use your network. A capture stops by itself after 10 minutes.</p>
  <div class="tabs" role="tablist"><button data-tab="packets">Packets</button><button data-tab="connections">Connections</button><button data-tab="statistics">Statistics</button></div>
  <div id="tab-packets">
@@ -757,7 +863,15 @@ function chart(h){
 }
 function el(tag,text,cls){const e=document.createElement(tag);if(text!=null)e.textContent=text;if(cls)e.className=cls;return e}
 function td(t,cls){return el("td",t==null?"—":t,cls)}
-let leases=[];
+function speed(s){
+  const o=$("spd"),n=$("spdnote"),b=$("spdgo"),num=(v,f)=>v==null?"–":f(v);
+  b.disabled=!!s.running;b.textContent=s.running?"Testing…":s.result||s.error?"Run again":"Start test";
+  if(s.running){o.textContent="Testing "+s.running.part+(s.running.mbps==null?"…":": "+rate(s.running.mbps))}
+  else if(s.error){o.textContent="The test failed";n.textContent=s.error}
+  else if(s.result){const r=s.result,d=document.createElement("span"),u=document.createElement("span");
+    d.className="down";d.textContent="↓ "+num(r.down_mbps,rate);u.className="up";u.textContent=" ↑ "+num(r.up_mbps,rate)+" ";
+    o.replaceChildren(d,u,num(r.latency_ms,v=>v.toFixed(1)+" ms"));n.textContent=r.problem||"Measured on this device."}
+}
 async function load(){
   let j;try{j=await(await fetch("/api/status")).json()}catch(e){return}
   $("host").textContent=j.hostname||"RustyLab";$("model").textContent=j.model||"-";
@@ -765,8 +879,7 @@ async function load(){
   $("wanip").textContent=j.wan_ip||"-";$("load").textContent=j.load1.toFixed(2);
   $("mem").textContent=j.mem_total?Math.round((1-j.mem_free/j.mem_total)*100)+"% of "+(j.mem_total/1e9).toFixed(1)+" GB":"-";
   $("temp").textContent=j.temp_c==null?"-":j.temp_c.toFixed(0)+" °C";
-  $("rup").textContent="↑ "+rate(j.rate.up);$("rdown").textContent="↓ "+rate(j.rate.down);chart(j.history);
-  leases=j.leases;
+  $("rup").textContent="↑ "+rate(j.rate.up);$("rdown").textContent="↓ "+rate(j.rate.down);chart(j.history);speed(j.speedtest);
   const tb=$("clients");tb.replaceChildren();
   for(const l of j.leases){const tr=document.createElement("tr");tr.append(td(l.hostname),td(l.ip),td(l.mac));
     const t=document.createElement("td"),b=document.createElement("button");b.textContent=l.paused?"Resume internet":"Pause internet";
@@ -783,6 +896,7 @@ async function load(){
 }
 const acts=[["Restart gateway","reboot","Restart the router? The network drops for about a minute."],["Flush DNS cache","dns"],["Renew DHCP leases","dhcp","Restart the DHCP service?"],["Reconnect WAN","wan","Redial the uplink?"],["Create snapshot","snapshot"]];
 for(const[t,k,ask]of acts){const b=document.createElement("button");b.textContent=t;b.onclick=()=>post("/api/action",{name:k},ask);$("actions").append(b)}
+$("spdgo").onclick=()=>post("/api/speedtest",{});
 $("theme").onclick=()=>{const r=document.documentElement;const dark=(r.dataset.theme||(matchMedia("(prefers-color-scheme:dark)").matches?"dark":"light"))==="dark";r.dataset.theme=dark?"light":"dark";load()};
 load();setInterval(load,1000);
 
@@ -791,19 +905,26 @@ const MAX_ROWS=1000;
 let tab="packets",since=0,epoch=0,busy=false,picked=null;
 const bytes=v=>v==null?"—":v>=1e9?(v/1e9).toFixed(2)+" GB":v>=1e6?(v/1e6).toFixed(1)+" MB":v>=1e3?(v/1e3).toFixed(1)+" KB":v+" B";
 const updown=(u,d)=>{const s=el("span");s.append(el("span","↑ "+bytes(u),"up")," ",el("span","↓ "+bytes(d),"down"));return s};
-const device=ip=>{const l=leases.find(l=>l.ip===ip);return l?l.hostname:ip};
+// name and address when a lease has a name, otherwise just the address
+const named=(n,ip)=>n?n+" ("+ip+")":ip;
 const visible=()=>!$("traffic").hidden&&!document.hidden;
 function resetList(){epoch++;since=0;picked=null;$("plist").replaceChildren();$("detail").hidden=true}
 async function getJson(path){const r=await fetch(path);let j={};try{j=await r.json()}catch(e){}
   if(!r.ok){const e=new Error(j.error||"HTTP "+r.status);e.status=r.status;throw e}return j}
+function presetBody(){const preset=$("tpreset").value;
+  return preset==="device"||preset==="port"?{action:"start",preset,value:$("tvalue").value.trim()}:{action:"start",preset}}
+const presetText=p=>!p||p.kind==="all"?"":p.kind==="dns"?" · only DNS":p.kind==="port"?" · only port "+p.value:" · only device "+p.value;
+function presetChanged(){const k=$("tpreset").value,v=$("tvalue");v.hidden=k!=="device"&&k!=="port";v.value="";
+  v.placeholder=k==="port"?"Port number":"IP or MAC address"}
 async function act(action){
-  try{const r=await fetch("/api/traffic",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({action})});
+  try{const body=action==="start"?presetBody():{action};
+    const r=await fetch("/api/traffic",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
     const j=await r.json();if(!j.ok)say("Failed: "+(j.error||r.status));else if(action==="clear")resetList()}catch(e){say("Failed: "+e)}
   poll();
 }
 function clock(us){const d=new Date(us/1000),p=(n,w)=>String(n).padStart(w||2,"0");
   return p(d.getHours())+":"+p(d.getMinutes())+":"+p(d.getSeconds())+"."+p(d.getMilliseconds(),3)}
-function row(p){const tr=el("tr");tr.append(td(p.seq),td(clock(p.t_us)),td(p.src),td(p.dst),td(p.proto),td(p.len),td(p.info));
+function row(p){const tr=el("tr");tr.append(td(p.seq),td(clock(p.t_us)),td(named(p.src_name,p.src)),td(named(p.dst_name,p.dst)),td(p.proto),td(p.len),td(p.info));
   if(p.seq===picked)tr.className="sel";
   tr.onclick=()=>{for(const o of $("plist").querySelectorAll("tr.sel"))o.className="";tr.className="sel";show(p.seq)};return tr}
 async function packets(){
@@ -847,7 +968,7 @@ function connections(j){
   const box=$("groups");box.replaceChildren();
   if(!j.flows.length){box.append(el("p","No connections to show.","muted"));return}
   for(const d of j.devices){
-    const g=el("div",null,"group"),h=el("h3",device(d.ip)+" · "+d.ip+" · "+d.flows+" connections ");h.append(updown(d.up,d.down));
+    const g=el("div",null,"group"),h=el("h3",(d.hostname?d.hostname+" · ":"")+d.ip+" · "+d.flows+" connections ");h.append(updown(d.up,d.down));
     const rows=j.flows.filter(f=>f.local===d.ip).map(f=>[f.name||f.remote,f.remote_port||null,f.proto==="Other"?f.transport:f.proto,f.state||null,
       el("span","↑ "+bytes(f.up),"up"),el("span","↓ "+bytes(f.down),"down"),f.packets]);
     g.append(h,table(["Host","Port","Protocol","State","Upload","Download","Packets"],rows));box.append(g)}
@@ -857,7 +978,7 @@ function statistics(j){
   const total=j.protocols.reduce((a,p)=>a+p.bytes,0);
   fill("sprotos",["Protocol","Packets","Bytes","Share"],j.protocols.map(p=>{const pc=total?p.bytes/total*100:0,w=el("div"),bar=el("div",null,"share");
     bar.style.width=Math.max(1,pc)+"px";w.append(el("span",pc.toFixed(1)+" %"),bar);return[p.proto,p.packets,bytes(p.bytes),w]}),"Protocol shares need a capture.");
-  fill("sdevices",["Device","Connections","Traffic"],j.devices.slice(0,10).map(d=>[device(d.ip),d.flows,updown(d.up,d.down)]),"No devices seen.");
+  fill("sdevices",["Device","Connections","Traffic"],j.devices.slice(0,10).map(d=>[d.hostname||d.ip,d.flows,updown(d.up,d.down)]),"No devices seen.");
   const names=new Map();for(const d of j.devices)for(const n of d.names)names.set(n.name,(names.get(n.name)||0)+n.bytes);
   fill("snames",["Name","Bytes"],[...names].sort((a,b)=>b[1]-a[1]).slice(0,15).map(([n,b])=>[n,bytes(b)]),"No names seen yet.");
 }
@@ -865,8 +986,8 @@ async function poll(){
   if(busy||!visible())return;busy=true;
   try{
     const s=await getJson("/api/traffic/status");
-    $("tstate").textContent=(s.running?"Capturing on "+s.iface:"Stopped")+" · "+s.count+" packets"+(s.dropped?" · "+s.dropped+" older ones discarded":"");
-    $("terr").textContent=s.error||"";$("tstart").disabled=s.running;$("tstop").disabled=!s.running;
+    $("tstate").textContent=(s.running?"Capturing on "+s.iface:"Stopped")+presetText(s.preset)+" · "+s.count+" packets"+(s.dropped?" · "+s.dropped+" older ones discarded":"");
+    $("terr").textContent=s.error||"";$("toffload").hidden=s.offload!==true;$("tstart").disabled=s.running;$("tstop").disabled=!s.running;$("tpreset").disabled=$("tvalue").disabled=s.running;
     if(tab==="packets"){if(!s.count&&$("plist").childElementCount)resetList();await packets()}
     else{const j=await getJson("/api/traffic/flows");tab==="connections"?connections(j):statistics(j)}
   }catch(e){$("terr").textContent="Cannot reach the router: "+e.message}
@@ -877,7 +998,7 @@ function route(){const t=location.hash==="#traffic";$("traffic").hidden=!t;$("ov
   $("nav-traffic").setAttribute("aria-selected",t);$("nav-overview").setAttribute("aria-selected",!t);if(t)poll();else load()}
 $("nav-traffic").onclick=()=>location.hash="traffic";$("nav-overview").onclick=()=>location.hash="";
 for(const b of document.querySelectorAll(".tabs button"))b.onclick=()=>pickTab(b.dataset.tab);
-$("tstart").onclick=()=>act("start");$("tstop").onclick=()=>act("stop");$("tclear").onclick=()=>act("clear");
+$("tpreset").onchange=presetChanged;$("tstart").onclick=()=>act("start");$("tstop").onclick=()=>act("stop");$("tclear").onclick=()=>act("clear");
 let typing;$("filter").oninput=()=>{clearTimeout(typing);typing=setTimeout(()=>{resetList();poll()},300)};
 addEventListener("hashchange",route);pickTab("packets");route();setInterval(poll,1000);
 </script></body></html>
@@ -895,7 +1016,8 @@ mod tests {
             self.0.lock().unwrap().push(format!("{cmd} {}", args.join(" ")));
             match (cmd, args.first().copied()) {
                 ("docker", Some("ps")) => Ok("web|nginx|running|0.0.0.0:8080->80/tcp|Up 2 hours\n".into()),
-                ("uci", Some("show")) => Ok("firewall.cfg1=defaults\nfirewall.rustylab_pause_024CAB00000A=rule\nfirewall.rustylab_pause_024CAB00000A.name='x'\n".into()),
+                ("uci", Some("show")) => Ok("firewall.cfg1=defaults\nfirewall.cfg1.flow_offloading='1'\nfirewall.rustylab_pause_024CAB00000A=rule\nfirewall.rustylab_pause_024CAB00000A.name='x'\n".into()),
+                ("ip", Some("-6")) => Ok("4: br-lan    inet6 2001:db8:1:10::1/60 scope global dynamic\n".into()),
                 ("ip", _) => Ok("2: eth0    inet 203.0.113.9/24 brd 203.0.113.255 scope global eth0\n".into()),
                 _ => Ok(String::new()),
             }
@@ -1014,6 +1136,30 @@ mod tests {
         for want in ["uci set firewall.rustylab_pause_024CAB00000B.src_mac=02:4C:AB:00:00:0B", "uci commit firewall", "/etc/init.d/firewall reload", "docker restart web", "/etc/init.d/dnsmasq restart"] {
             assert!(l.contains(want), "missing {want:?} in\n{l}");
         }
+    }
+
+    #[test]
+    fn speed_test_runs_once_at_a_time_and_ends_in_the_status() {
+        let (addr, sh, _) = up("speed", "pw");
+        {
+            let mut s = sh.speed.lock().unwrap();
+            s.url = speedtest::testing::server(false);
+            s.plan = speedtest::testing::QUICK;
+        }
+        let post = |pw: &str| ureq::post(&format!("http://{addr}/api/speedtest")).set("Authorization", &auth(pw)).send_json(json!({}));
+        assert!(matches!(post("nope").unwrap_err(), ureq::Error::Status(401, _)));
+        assert!(sh.status_json()["speedtest"]["running"].is_null());
+        assert!(post("pw").is_ok());
+        assert!(matches!(post("pw").unwrap_err(), ureq::Error::Status(400, _)));
+        let until = Instant::now() + Duration::from_secs(20);
+        let v = loop {
+            let v = sh.status_json()["speedtest"].clone();
+            if v["running"].is_null() { break v; }
+            assert!(Instant::now() < until, "still running: {v}");
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        assert!(v["result"]["down_mbps"].as_f64().unwrap() > 1.0, "{v}");
+        assert!(v["error"].is_null());
     }
 
     #[test]
@@ -1147,6 +1293,79 @@ mod tests {
     }
 
     #[test]
+    fn public_ipv6_of_the_lan_counts_as_home() {
+        let (addr, sh, _) = up_traffic("lan6", 0);
+        assert_eq!(get_json(addr, "/api/traffic/status")["home6"], json!(["2001:db8:1:10::"]));
+        std::fs::create_dir_all(sh.host.root.join("proc/net")).unwrap();
+        std::fs::write(
+            sh.host.root.join("proc/net/nf_conntrack"),
+            "ipv6 10 tcp 6 10 ESTABLISHED src=2001:db8:1:10::20 dst=2001:db8:ffff::7 sport=50000 dport=443 src=2001:db8:ffff::7 dst=2001:db8:1:10::20 sport=443 dport=50000 use=1\n",
+        )
+        .unwrap();
+        assert_eq!(get_json(addr, "/api/traffic/flows")["flows"][0]["local"], "2001:db8:1:10::20");
+    }
+
+    #[test]
+    fn devices_are_named_from_the_dhcp_leases() {
+        let (addr, sh, _) = up_traffic("names", 0);
+        sh.status.lock().unwrap().leases = openwrt::parse_leases("1 02:4c:ab:00:00:0a 10.0.0.10 studio-mac *\n1 02:4c:ab:00:00:0b 192.0.2.53 * *\n");
+        sh.store().push(traffic::RawPacket { ts_us: 1, orig_len: 46, data: udp_frame(1000) });
+        let p = &get_json(addr, "/api/traffic/packets")["packets"][0];
+        assert_eq!((&p["src_name"], &p["dst_name"]), (&json!("studio-mac"), &Value::Null));
+        let v = get_json(addr, "/api/traffic/flows");
+        assert_eq!(v["devices"][0]["hostname"], "studio-mac");
+        assert_eq!(v["flows"][0]["hostname"], "studio-mac");
+    }
+
+    #[test]
+    fn a_reader_that_fell_behind_is_told_how_much_it_missed() {
+        let (addr, sh, _) = up_traffic("missed", 0);
+        let push = |n| (0..n).for_each(|_| { sh.store().push(traffic::RawPacket { ts_us: 1, orig_len: 46, data: udp_frame(1) }); });
+        let missed = |since: u64| get(addr, &format!("/api/traffic/pcap?since={since}")).unwrap().header("X-Missed").unwrap().to_string();
+        *sh.store() = flows::Store::new(3, 1 << 20);
+        push(2);
+        assert_eq!((missed(0), missed(3)), ("0".into(), "0".into()));
+        push(5); // 1..=7, of which 5, 6 and 7 are kept
+        assert_eq!((missed(0), missed(3), missed(6)), ("0".into(), "2".into(), "0".into()));
+        sh.traffic.clear();
+        assert_eq!(missed(3), "0");
+    }
+
+    #[test]
+    fn flow_offloading_is_reported_or_unknown() {
+        let (addr, _, _) = up_traffic("offload", 0);
+        assert_eq!(get_json(addr, "/api/traffic/status")["offload"], true);
+        struct Broken;
+        impl Runner for Broken {
+            fn run(&self, _: &str, _: &[&str]) -> Result<String, String> {
+                Err("no".into())
+            }
+        }
+        let (addr, _) = start(host("offload-unknown", Box::new(Broken), Default::default()), "pw".into(), "127.0.0.1:0").unwrap();
+        assert_eq!(get_json(addr, "/api/traffic/status")["offload"], Value::Null);
+    }
+
+    #[test]
+    fn status_does_not_block_a_busy_capture() {
+        let source = FakeSource { first: header(), ..Default::default() };
+        let feed = source.feed.clone();
+        let (addr, sh) = start(host("busy", Box::new(Rec(Default::default())), source), "pw".into(), "127.0.0.1:0").unwrap();
+        traffic_post(addr, "start").unwrap();
+        let tx = feed.lock().unwrap().clone().expect("running");
+        let writer = std::thread::spawn(move || (0..20_000).for_each(|i| { let _ = tx.send(record(i, &udp_frame(1))); }));
+        let shared = sh.clone();
+        let (done, finished) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            while shared.store().next_seq() <= 20_000 {
+                shared.traffic_status();
+            }
+            let _ = done.send(());
+        });
+        assert!(finished.recv_timeout(Duration::from_secs(30)).is_ok(), "status and the capture block each other");
+        writer.join().unwrap();
+    }
+
+    #[test]
     fn traffic_needs_the_password() {
         let (addr, sh, _) = up_traffic("traffic-auth", 0);
         for p in ["status", "packets", "packet?seq=1", "pcap", "flows"] {
@@ -1192,6 +1411,32 @@ mod tests {
         assert!(matches!(*traffic_post(addr, "eval").unwrap_err(), ureq::Error::Status(400, _)));
         assert!(!sh.traffic.running());
         assert_eq!(get_code(addr, "/api/traffic/status"), 200);
+    }
+
+    #[test]
+    fn presets_reach_the_capture_and_bad_ones_start_nothing() {
+        let source = FakeSource { first: header(), ..Default::default() };
+        let presets = source.presets.clone();
+        let (addr, sh) = start(host("preset", Box::new(Rec(Default::default())), source), "pw".into(), "127.0.0.1:0").unwrap();
+        let post = |body: Value| ureq::post(&format!("http://{addr}/api/traffic")).set("Authorization", &auth("pw")).send_json(body);
+        for bad in [
+            json!({"action": "start", "preset": "tcp"}),
+            json!({"action": "start", "preset": 1}),
+            json!({"action": "start", "preset": null}),
+            json!({"action": "start", "presett": "dns"}),
+            json!({"action": "start", "value": "80"}),
+            json!({"action": "start", "preset": "port", "value": 80}),
+            json!({"action": "start", "preset": "port", "value": addr.port().to_string()}),
+            json!({"action": "start", "preset": "device", "value": "192.0.2.1 or port 22"}),
+        ] {
+            let e = post(bad.clone()).unwrap_err();
+            assert!(matches!(e, ureq::Error::Status(400, _)), "{bad}");
+        }
+        assert!(presets.lock().unwrap().is_empty() && !sh.traffic.running());
+        assert!(post(json!({"action": "start", "preset": "port", "value": "53"})).is_ok());
+        assert_eq!(*presets.lock().unwrap(), vec![capture::Preset::Port(53)]);
+        assert_eq!(get_json(addr, "/api/traffic/status")["preset"], json!({"kind": "port", "value": "53"}));
+        assert!(post(json!({"action": "start"})).is_err(), "running with another preset");
     }
 
     #[test]

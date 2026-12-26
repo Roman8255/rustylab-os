@@ -8,19 +8,20 @@ use super::body;
 use crate::i18n::{tr, trf};
 use crate::sim::Sim;
 use crate::theme::pal;
+use crate::traffic::capture::Preset;
 use crate::traffic::filter::Filter;
 use crate::traffic::flows::{self, DeviceActivity, Store};
 use crate::traffic::remote::{Remote, RemoteCmd, RemoteMsg};
-use crate::traffic::{conntrack, dissect, pcap, sample, Flow, Layer, Packet};
+use crate::traffic::{conntrack, dissect, pcap, sample, Flow, Layer, Packet, RawPacket};
 use crate::widgets::*;
 use crate::State;
 use connections::connections;
 use egui::{vec2, Align, Color32, Layout, RichText, TextEdit, Ui};
 use packets::packets;
 use stats::statistics;
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::io::{Read, Write};
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv6Addr};
 
 /// How much sample traffic is already there when the page is first opened.
 const SAMPLE_BACKLOG_US: u64 = 30_000_000;
@@ -29,6 +30,9 @@ const FILE_PACKETS: usize = 5000;
 /// Larger files are refused: the whole file is read into memory.
 const FILE_BYTES: u64 = 64 << 20;
 const ROW_H: f32 = 22.0;
+/// Limits of what waits while the app is paused: as much as the store itself keeps.
+const HELD_PACKETS: usize = 5000;
+const HELD_BYTES: usize = 8 << 20;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 enum Source {
@@ -51,15 +55,22 @@ struct Link {
     answered: bool,
     running: bool,
     error: Option<String>,
+    /// Why the last command was not carried out.
+    refused: Option<String>,
+    /// What the agent's capture is narrowed to.
+    preset: Preset,
+    /// The agent's router has flow offloading on.
+    offload: bool,
 }
+
+/// Choice and value in the preset controls; the value is what was typed.
+const PRESETS: [(&str, &str); 4] = [("all", "Everything"), ("device", "One device"), ("dns", "DNS only"), ("port", "One port")];
 
 /// Everything the page remembers between frames.
 #[derive(Default)]
 pub struct TrafficState {
     store: Store,
     source: Source,
-    /// The user picked the source; otherwise it follows the router connection.
-    chosen: bool,
     /// Sample traffic has been generated up to here.
     sample_until: Option<u64>,
     /// Time of the first packet since the store was cleared; the "Time" column counts from it.
@@ -68,6 +79,14 @@ pub struct TrafficState {
     url: Option<String>,
     password: String,
     link: Link,
+    /// The agent's packets that arrived while paused, oldest first.
+    held: VecDeque<RawPacket>,
+    held_bytes: usize,
+    /// Agent packets that are gone: dropped there or here before they could be shown.
+    lost: u64,
+    /// Index into `PRESETS`.
+    preset_kind: usize,
+    preset_value: String,
     open_path: String,
     save_path: String,
     note: Option<Note>,
@@ -105,7 +124,7 @@ impl Selected {
 }
 
 struct FlowCache {
-    key: (u64, usize, u64),
+    key: (u64, usize, u64, Vec<Ipv6Addr>),
     flows: Vec<Flow>,
     devices: Vec<DeviceActivity>,
 }
@@ -144,6 +163,9 @@ impl TrafficState {
         self.store.clear();
         self.sample_until = None;
         self.start_us = None;
+        self.held.clear();
+        self.held_bytes = 0;
+        self.lost = 0;
         self.shown.clear();
         self.scanned = 0;
         self.selected = None;
@@ -158,23 +180,35 @@ impl TrafficState {
             self.source = s;
             self.link = Link::default();
             self.note = None;
+            self.store.set_home_prefixes(&[]);
             self.reset();
         }
     }
 
-    fn push(&mut self, raw: crate::traffic::RawPacket) {
+    fn push(&mut self, raw: RawPacket) {
         self.start_us.get_or_insert(raw.ts_us);
         self.store.push(raw);
     }
 
+    /// Keeps a packet for later; the oldest ones make room and are counted as lost.
+    fn hold(&mut self, raw: RawPacket) {
+        self.held_bytes += raw.data.len();
+        self.held.push_back(raw);
+        while self.held.len() > HELD_PACKETS || self.held_bytes > HELD_BYTES {
+            let Some(old) = self.held.pop_front() else { break };
+            self.held_bytes -= old.data.len();
+            self.lost += 1;
+        }
+    }
+
     /// Takes in new packets from the current source. Cheap; safe to call every frame.
-    pub fn poll(&mut self, sim: &Sim, live: bool) {
-        // sample data must never pass for a real router's traffic
-        if sim.real.is_some() && self.source == Source::Sample {
-            self.set_source(Source::Agent);
-            self.chosen = false;
-        } else if sim.real.is_none() && !self.chosen && self.source == Source::Agent && self.link.remote.is_none() {
-            self.set_source(Source::Sample);
+    /// `sample`: the made-up home is switched on.
+    pub fn poll(&mut self, sim: &Sim, live: bool, sample: bool) {
+        // made-up and real traffic never show in the same home
+        match self.source {
+            Source::Sample if !sample => self.set_source(Source::Agent),
+            Source::Agent if sample => self.set_source(Source::Sample),
+            _ => {}
         }
         if self.source == Source::Sample {
             let now = (sim.time.max(0.0) * 1e6) as u64;
@@ -191,6 +225,12 @@ impl TrafficState {
                 self.sample_until = Some(now);
             }
         }
+        if live {
+            self.held_bytes = 0;
+            for raw in std::mem::take(&mut self.held) {
+                self.push(raw);
+            }
+        }
         let mut got = Vec::new();
         if let Some(r) = &self.link.remote {
             while let Ok(m) = r.rx.try_recv() {
@@ -200,17 +240,24 @@ impl TrafficState {
         for m in got {
             match m {
                 RemoteMsg::Packets(list) => {
-                    if live {
-                        for raw in list {
+                    for raw in list {
+                        if live {
                             self.push(raw);
+                        } else {
+                            self.hold(raw);
                         }
                     }
                 }
-                RemoteMsg::Status { running, error } => {
+                RemoteMsg::Missed(n) => self.lost = self.lost.saturating_add(n),
+                RemoteMsg::Status { running, error, preset, home6, offload } => {
+                    self.link.offload = offload;
+                    self.store.set_home_prefixes(&home6);
+                    self.link.preset = preset.unwrap_or_default();
                     self.link.answered = true;
                     self.link.running = running;
                     self.link.error = error;
                 }
+                RemoteMsg::Refused(e) => self.link.refused = Some(e),
                 RemoteMsg::Error(e) => {
                     self.link.answered = false;
                     self.link.running = false;
@@ -243,7 +290,7 @@ impl TrafficState {
         self.load(result);
     }
 
-    fn load(&mut self, result: Result<Vec<crate::traffic::RawPacket>, String>) {
+    fn load(&mut self, result: Result<Vec<RawPacket>, String>) {
         match result {
             Ok(list) => {
                 self.reset();
@@ -286,20 +333,48 @@ impl TrafficState {
         });
     }
 
+    /// Whether the router behind the shown data moves traffic past the capture.
+    fn offloading(&self, sim: &Sim) -> bool {
+        let router = sim.real.as_ref().is_some_and(|r| r.snap.offload == Some(true));
+        matches!(self.source, Source::Agent) && (router || self.link.offload)
+    }
+
+    /// Sends a command to the connected agent; an earlier refusal is forgotten.
+    fn command(&mut self, c: RemoteCmd) {
+        self.link.refused = None;
+        if let Some(r) = &self.link.remote {
+            r.send(c);
+        }
+    }
+
+    /// Starts the agent's capture with what the preset controls say, if that is valid.
+    fn start_capture(&mut self) {
+        let kind = PRESETS.get(self.preset_kind).map_or("all", |p| p.0);
+        let value = if matches!(kind, "device" | "port") { self.preset_value.trim() } else { "" };
+        match Preset::parse(kind, value) {
+            Ok(p) => self.command(RemoteCmd::Start(p)),
+            Err(e) => self.link.refused = Some(e),
+        }
+    }
+
 
     /// Conversations to show on the Connections and Statistics tabs, and where they come from.
     fn update_flows(&mut self, sim: &Sim) -> bool {
         // Packets captured by the agent carry host names, so they win over the kernel table.
         let captured = self.source == Source::Agent && !self.store.packets().is_empty();
         let table = if self.source == Source::File || captured { None } else { kernel_table(sim) };
+        let lan6 = match table {
+            Some(_) => sim.real.as_ref().map(|r| r.snap.lan6.clone()).unwrap_or_default(),
+            None => self.store.home_prefixes().to_vec(),
+        };
         let key = match table {
             // the table is replaced with each router snapshot
-            Some(t) => (sim.real.as_ref().map_or(0, |r| r.snap.uptime_s), t.len(), u64::MAX),
-            None => (self.store.next_seq(), self.store.packets().len(), self.store.packets().front().map_or(0, |p| p.seq)),
+            Some(t) => (sim.real.as_ref().map_or(0, |r| r.snap.uptime_s), t.len(), u64::MAX, lan6.clone()),
+            None => (self.store.next_seq(), self.store.packets().len(), self.store.packets().front().map_or(0, |p| p.seq), lan6.clone()),
         };
         if self.flow_cache.as_ref().is_none_or(|c| c.key != key) {
             let flows = match table {
-                Some(t) => conntrack::parse(t),
+                Some(t) => conntrack::parse_with(t, &|ip| flows::is_home(ip, &lan6)),
                 None => self.store.flows(),
             };
             let devices = flows::by_device(&flows);
@@ -372,7 +447,6 @@ pub fn show(ui: &mut Ui, sim: &mut Sim, st: &mut State, tab: usize) {
     let dropped = ui.ctx().input(|i| i.raw.dropped_files.first().cloned());
     if let Some(file) = dropped {
         st.traffic.set_source(Source::File);
-        st.traffic.chosen = true;
         if let Some(path) = &file.path {
             st.traffic.open_path = path.display().to_string();
             let path = st.traffic.open_path.clone();
@@ -381,28 +455,33 @@ pub fn show(ui: &mut Ui, sim: &mut Sim, st: &mut State, tab: usize) {
             st.traffic.load(pcap::from_bytes(bytes, FILE_PACKETS).map_err(|e| tr(&e)));
         }
     }
-    st.traffic.poll(sim, st.live);
+    st.traffic.poll(sim, st.live, st.sample);
+    if st.traffic.offloading(sim) {
+        let p = pal(ui);
+        egui::TopBottomPanel::top("traffic offload").frame(egui::Frame::new().inner_margin(egui::Margin { left: 28, right: 34, top: 10, bottom: 0 })).show_separator_line(false).show_inside(ui, |ui| {
+            ui.label(txt(tr("Flow offloading is on: the router passes much traffic around the capture, so packets and byte counts are missing."), 12.5, p.warn));
+        });
+    }
     match tab {
         1 => connections(ui, sim, st),
         2 => statistics(ui, sim, st),
-        _ => packets(ui, st, sim.real.is_some()),
+        _ => packets(ui, st),
     }
 }
 
-fn source_bar(ui: &mut Ui, st: &mut State, real: bool) {
+fn source_bar(ui: &mut Ui, st: &mut State) {
     let p = pal(ui);
     let router_url = default_agent_url(&st.ow_url);
-    let live = st.live;
+    let (live, sample) = (st.live, st.sample);
     let t = &mut st.traffic;
     ui.horizontal_wrapped(|ui| {
         let all = [(Source::Sample, "Sample"), (Source::Agent, "Router agent"), (Source::File, "pcap file")];
-        let offered: Vec<_> = all.iter().filter(|(s, _)| !(real && *s == Source::Sample)).collect();
+        let offered: Vec<_> = all.iter().filter(|(s, _)| *s != if sample { Source::Agent } else { Source::Sample }).collect();
         let labels: Vec<&str> = offered.iter().map(|x| x.1).collect();
         let mut sel = offered.iter().position(|x| x.0 == t.source).unwrap_or(0);
         if seg(ui, &mut sel, &labels, false) {
             if let Some(x) = offered.get(sel) {
                 t.set_source(x.0);
-                t.chosen = true;
             }
         }
         if t.source == Source::Sample {
@@ -452,22 +531,18 @@ fn agent_bar(ui: &mut Ui, t: &mut TrafficState, router_url: &str) {
         }
         let on = t.link.remote.is_some();
         let running = t.link.running;
-        let send = |t: &TrafficState, c: RemoteCmd| {
-            if let Some(r) = &t.link.remote {
-                r.send(c);
-            }
-        };
         if ui.add_enabled_ui(on && !running, |ui| button(ui, "Start", on && !running)).inner.clicked() {
-            send(t, RemoteCmd::Start);
+            t.start_capture();
         }
         if ui.add_enabled_ui(on && running, |ui| button(ui, "Stop", false)).inner.clicked() {
-            send(t, RemoteCmd::Stop);
+            t.command(RemoteCmd::Stop);
         }
         if button(ui, "Clear", false).clicked() {
-            send(t, RemoteCmd::Clear);
+            t.command(RemoteCmd::Clear);
             t.reset();
         }
     });
+    preset_bar(ui, t);
     ui.horizontal_wrapped(|ui| {
         let (color, text) = match (&t.link.remote, &t.link.error) {
             (None, _) => (p.offline, tr("Not connected to the agent.")),
@@ -478,8 +553,42 @@ fn agent_bar(ui: &mut Ui, t: &mut TrafficState, router_url: &str) {
         };
         dot(ui, color);
         ui.label(txt(text, 12.5, p.ink2));
+        let value = t.link.preset.value();
+        let narrowed = match t.link.preset {
+            Preset::All => None,
+            Preset::Dns => Some(tr("DNS only")),
+            Preset::Port(_) => Some(trf("port {}", &[&value])),
+            Preset::Ip(_) | Preset::Mac(_) => Some(trf("device {}", &[&value])),
+        };
+        if let Some(text) = narrowed.filter(|_| t.link.answered) {
+            badge(ui, &text, p.warn, p.warn_soft);
+        }
     });
+    if let Some(e) = &t.link.refused {
+        ui.label(txt(tr(e), 12.5, p.bad));
+    }
+    if !t.held.is_empty() {
+        ui.label(txt(trf("Packets waiting until you resume: {}", &[&t.held.len().to_string()]), 12.5, p.ink2));
+    }
+    if t.lost > 0 {
+        ui.label(txt(trf("Packets missing because the buffer was full: {}", &[&t.lost.to_string()]), 12.5, p.warn));
+    }
     muted(ui, "Captures contain other people's traffic. Tell the people who use your network.");
+}
+
+fn preset_bar(ui: &mut Ui, t: &mut TrafficState) {
+    ui.add_enabled_ui(!t.link.running, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            let labels = PRESETS.map(|p| p.1);
+            seg(ui, &mut t.preset_kind, &labels, false);
+            let hint = match PRESETS.get(t.preset_kind).map(|p| p.0) {
+                Some("device") => "IP or MAC address",
+                Some("port") => "Port number",
+                _ => return,
+            };
+            ui.add(TextEdit::singleline(&mut t.preset_value).hint_text(tr(hint)).char_limit(45).desired_width(190.0).min_size(vec2(0.0, 32.0)).vertical_align(egui::Align::Center));
+        });
+    });
 }
 
 /// Says why a flow based tab is empty, with a way to the source bar.
@@ -512,7 +621,6 @@ fn origin(ui: &mut Ui, source: Source, kernel: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::traffic::RawPacket;
     use crate::Module;
     use egui::Rect;
 
@@ -538,6 +646,7 @@ mod tests {
         let mut sim = Sim::new();
         let mut st = State::default();
         // large and the smallest window (less the top bar and the menu)
+        st.sample = true;
         for size in [vec2(1280.0, 760.0), vec2(920.0, 580.0), vec2(600.0, 500.0)] {
             for dark in [false, true] {
                 crate::theme::apply(&ctx, dark);
@@ -576,14 +685,29 @@ mod tests {
         let mut sim = Sim::new();
         let mut st = State::default();
         for source in [Source::Sample, Source::Agent, Source::File] {
+            st.sample = source == Source::Sample;
             st.traffic.set_source(source);
-            st.traffic.chosen = true;
             for tab in 0..3 {
                 st.go(Module::Traffic, tab);
                 draw(&ctx, &mut sim, &mut st, vec2(920.0, 580.0));
             }
             assert_eq!(st.traffic.source, source);
         }
+    }
+
+    #[test]
+    fn made_up_traffic_only_shows_when_sample_data_is_on() {
+        let sim = Sim::new();
+        let mut t = TrafficState::default();
+        t.poll(&sim, true, false);
+        assert!(t.source == Source::Agent && t.store.packets().is_empty());
+        t.poll(&sim, true, true);
+        assert!(t.source == Source::Sample && !t.store.packets().is_empty());
+        t.poll(&sim, true, false);
+        assert!(t.source == Source::Agent && t.store.packets().is_empty());
+        t.set_source(Source::File);
+        t.poll(&sim, true, true);
+        assert_eq!(t.source, Source::File, "an opened file stays");
     }
 
     #[test]
@@ -603,6 +727,64 @@ mod tests {
         t.note = None;
         t.save_file();
         assert!(t.note.as_ref().is_some_and(|n| n.bad));
+    }
+
+    #[test]
+    fn a_bad_preset_is_refused_before_it_is_sent() {
+        let mut t = TrafficState::default();
+        t.preset_kind = 3;
+        t.preset_value = "http".into();
+        t.start_capture();
+        assert_eq!(t.link.refused.as_deref(), Some("type a port number from 1 to 65535"));
+        // what was typed for another choice does not matter
+        t.preset_kind = 0;
+        t.start_capture();
+        assert_eq!(t.link.refused, None);
+    }
+
+    #[test]
+    fn packets_wait_while_paused_and_overflow_is_counted() {
+        let sim = Sim::new();
+        let mut t = TrafficState::default();
+        t.set_source(Source::Agent);
+        t.chosen = true;
+        for i in 0..HELD_PACKETS as u64 + 3 {
+            t.hold(RawPacket { ts_us: i, orig_len: 60, data: vec![0; 60] });
+        }
+        t.poll(&sim, false);
+        assert_eq!((t.held.len(), t.lost, t.store.packets().len()), (HELD_PACKETS, 3, 0));
+        t.poll(&sim, true);
+        assert_eq!((t.held.len(), t.held_bytes, t.store.packets().len()), (0, 0, HELD_PACKETS));
+        assert_eq!(t.store.packets().front().map(|p| p.raw.ts_us), Some(3));
+        // the byte limit works too
+        for _ in 0..40 {
+            t.hold(RawPacket { ts_us: 0, orig_len: 0, data: vec![0; HELD_BYTES / 16] });
+        }
+        assert_eq!((t.held.len(), t.lost), (16, 27));
+        t.reset();
+        assert_eq!((t.held.len(), t.lost), (0, 0));
+    }
+
+    #[test]
+    fn flow_offloading_is_warned_about() {
+        let mut sim = Sim::new();
+        let mut t = TrafficState::default();
+        t.link.offload = true;
+        assert!(!t.offloading(&sim), "sample data has no router");
+        t.set_source(Source::Agent);
+        t.link.offload = true;
+        assert!(t.offloading(&sim));
+        t.link.offload = false;
+        assert!(!t.offloading(&sim));
+        sim.real = Some(crate::openwrt::Real::new(crate::openwrt::Snapshot { offload: Some(true), ..Default::default() }));
+        assert!(t.offloading(&sim));
+        let ctx = egui::Context::default();
+        let mut st = State::default();
+        st.traffic = t;
+        for tab in 0..3 {
+            st.go(Module::Traffic, tab);
+            draw(&ctx, &mut sim, &mut st, vec2(920.0, 580.0));
+        }
     }
 
     #[test]
