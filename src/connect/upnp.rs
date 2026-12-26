@@ -149,7 +149,7 @@ struct Upnp {
     router: Router,
     /// Set when the user gave the description URL; otherwise SSDP finds it.
     location: Option<Url>,
-    agent: ureq::Agent,
+    agent: crate::http::Agent,
     found: Option<Endpoints>,
 }
 
@@ -174,17 +174,14 @@ impl Upnp {
         };
         let ips = router.ips.clone();
         // Whatever URL is requested, the connection goes to the router's own addresses.
-        let agent = ureq::AgentBuilder::new()
+        let agent = crate::http::AgentBuilder::new()
             .timeout(timeout)
             // Separate in ureq, and 30 s unless set.
             .timeout_connect(timeout)
             // A fresh connection each time: small routers drop idle ones without saying so.
             .max_idle_connections(0)
             .redirects(0)
-            .resolver(move |netloc: &str| {
-                let port = netloc.rsplit(':').next().and_then(|p| p.parse().ok()).unwrap_or(80);
-                Ok(ips.iter().map(|ip| SocketAddr::new(*ip, port)).collect::<Vec<_>>())
-            })
+            .only(ips)
             .build();
         Ok(Upnp { router, location, agent, found: None })
     }
@@ -294,10 +291,10 @@ impl Connector for Upnp {
 }
 
 /// `Err` means the router could not be reached; anything it did answer is a [`Reply`].
-fn read_reply(result: Result<ureq::Response, ureq::Error>) -> Result<Reply, String> {
+fn read_reply(result: Result<crate::http::Response, crate::http::Error>) -> Result<Reply, String> {
     let response = match result {
         Ok(r) if r.status() == 200 => r,
-        Ok(_) | Err(ureq::Error::Status(..)) => return Ok(Reply::Refused),
+        Ok(_) | Err(crate::http::Error::Status(..)) => return Ok(Reply::Refused),
         Err(e) => return Err(format!("cannot reach the router: {e}")),
     };
     let mut bytes = Vec::new();

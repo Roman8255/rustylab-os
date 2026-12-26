@@ -59,7 +59,7 @@ pub fn show(ui: &mut Ui, sim: &mut Sim, st: &mut State) {
                 }
             });
             ui.add_space(8.0);
-            if ui.interact(resp_rect(ui), ui.id().with(("dk", i)), egui::Sense::hover()).clicked() { st.dk_sel = i; }
+            if ui.interact(resp_rect(ui), ui.scope_id().with(("dk", i)), egui::Sense::hover()).clicked() { st.dk_sel = i; }
             let _ = resp;
         }
         if let Some((i, a)) = action {

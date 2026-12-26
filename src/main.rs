@@ -6,6 +6,7 @@
 //!   router itself. Build it without the window code for small routers:
 //!   `cargo build --release --no-default-features`.
 mod connect;
+mod http;
 mod openwrt;
 mod server;
 mod speedtest;

@@ -150,7 +150,7 @@ struct TpLink {
     base: String,
     user: String,
     password: String,
-    http: ureq::Agent,
+    http: crate::http::Agent,
     session: Option<Session>,
     model: Option<String>,
     /// The model is asked for only once.
@@ -177,7 +177,7 @@ impl TpLink {
             base: format!("http://{host}"),
             user,
             password: config.password.clone(),
-            http: ureq::AgentBuilder::new().timeout(TIMEOUT).redirects(0).build(),
+            http: crate::http::AgentBuilder::new().timeout(TIMEOUT).redirects(0).build(),
             session: None,
             model: None,
             model_tried: false,
@@ -196,8 +196,8 @@ impl TpLink {
             request = request.set("Cookie", &format!("sysauth={cookie}"));
         }
         let response = match request.send_form(form) {
-            Ok(r) | Err(ureq::Error::Status(_, r)) => r,
-            Err(ureq::Error::Transport(t)) => return Err(format!("cannot reach the router: {}", t.kind())),
+            Ok(r) | Err(crate::http::Error::Status(_, r)) => r,
+            Err(crate::http::Error::Transport(t)) => return Err(format!("cannot reach the router: {t}")),
         };
         let status = response.status();
         if (300..400).contains(&status) {

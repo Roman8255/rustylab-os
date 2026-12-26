@@ -20,6 +20,7 @@ The window app shows only real data from a connected router. The made-up sample 
 | `src/connect/*.rs` | Read-only connectors for other routers (UPnP, TP-Link, Huawei, SNMP), one file each behind `Connector`. No window code. |
 | `src/server.rs` | Router agent: Linux file parsers, HTTP server, embedded web page. No window code. |
 | `src/traffic/*.rs` | Traffic inspector core: pcap, dissectors, flows, filter, capture, agent client, sample traffic. No window code; no unchecked indexing on packet bytes (router build aborts on panic). Design: `docs/TRAFFIC.md`. |
+| `src/http.rs` | HTTP client used by everything that talks to a router, the agent or the test server (on top of `ureq`). It ignores proxies from the environment. No window code. |
 | `src/speedtest.rs` | Internet speed test used by the window app and the agent. On an OpenWrt router `openwrt::Client::speed_test` runs it; `deploy/openwrt/rustylab-acl.json` must list exactly the commands it starts. No window code. |
 | `src/search.rs` | Command palette (Cmd/Ctrl+K). |
 | `src/i18n.rs`, `lang/*.txt` | Translations, one file per language. |
