@@ -824,6 +824,39 @@ mod tests {
     }
 
     #[test]
+    fn hardware_page_shows_the_ports_and_radios_of_the_router() {
+        let (addr, router_side) = openwrt::serve_mock_state("127.0.0.1:0").unwrap();
+        let mut c = openwrt::Client::new(&addr.to_string(), openwrt::MOCK_USER, openwrt::MOCK_PASS, "");
+        c.login().unwrap();
+        let mut sim = Sim::new();
+        let mut show = |tab| {
+            let snap = openwrt::Snapshot { hw: Some(c.hardware()), ..c.snapshot(false).unwrap() };
+            let mut st = router(None, Some(pages::router::from_openwrt(&snap)));
+            sim.real = Some(openwrt::Real::new(snap));
+            st.go(Module::Hardware, tab);
+            pages::router::leave_empty_page(&sim, &mut st);
+            assert_eq!(st.module, Module::Hardware);
+            texts(&mut sim, &mut st)
+        };
+        let (ports, radios) = (show(0), show(1));
+        for want in ["ETH0 (WAN)", "ETH4", "Nothing connected", "2.5 Gbps", "100 Mbps, half duplex", "Mock x86 Gateway"] {
+            assert!(ports.contains(want), "missing {want}: {ports}");
+        }
+        assert!(!ports.contains("veth") && !ports.contains("Studio"), "{ports}");
+        for want in ["2.4 GHz", "5 GHz", "Example-Guest", "0 clients", "studio-mac", "-66 dBm", "Channel 36"] {
+            assert!(radios.contains(want), "missing {want}: {radios}");
+        }
+        assert!(!format!("{ports}{radios}").contains(openwrt::MOCK_WIFI_KEY));
+        router_side.lock().unwrap().no_iwinfo = true;
+        let shown = show(1);
+        assert!(shown.contains("rpcd-mod-iwinfo") && !shown.contains("0 clients"), "{shown}");
+        router_side.lock().unwrap().deny_hardware = true;
+        for tab in [0, 1] {
+            assert!(show(tab).contains("permission file"));
+        }
+    }
+
+    #[test]
     fn unread_leases_are_not_an_empty_list() {
         let mut sim = Sim::new();
         let snap = openwrt::Snapshot::default();

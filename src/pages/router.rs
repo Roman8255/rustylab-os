@@ -77,6 +77,7 @@ pub fn available(sim: &Sim, st: &State, m: Module) -> bool {
         // one failed read of an OpenWrt router must not close the open page
         Module::Clients => kind.is_none() || live.status.as_ref().is_none_or(|s| s.clients.is_some()),
         Module::Docker => kind.is_none() && sim.real.as_ref().is_none_or(|r| r.snap.containers.is_some()),
+        Module::Hardware => kind.is_none() && sim.real.as_ref().is_none_or(|r| r.snap.hw.is_some()),
         Module::Console => kind.is_none(),
         _ => false,
     }
@@ -97,6 +98,7 @@ pub fn real(ui: &mut Ui, sim: &mut Sim, st: &mut State) {
         (_, Module::Traffic) => super::traffic::show(ui, sim, st, st.tab[Module::Traffic.idx()]),
         (None, _) => welcome(ui, st),
         (Some(_), Module::Overview | Module::Clients | Module::Docker) => show(ui, sim, st),
+        (Some(None), Module::Hardware) => super::router_hw::show(ui, sim, st, st.tab[Module::Hardware.idx()]),
         (Some(None), Module::Console) => super::console::show(ui, sim, st),
         (Some(_), _) => body(ui, |ui| {
             title(ui, "Nothing to show here yet");
