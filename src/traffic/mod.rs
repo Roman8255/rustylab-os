@@ -14,6 +14,7 @@ pub mod capture;
 pub mod conntrack;
 pub mod dissect;
 pub mod filter;
+pub mod filter_fields;
 pub mod flows;
 pub mod pcap;
 pub mod remote;
@@ -36,15 +37,20 @@ pub struct RawPacket {
 
 /// The most specific protocol recognised in a frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub enum Proto { #[default] Other, Arp, Icmp, Icmpv6, Tcp, Udp, Dns, Mdns, Dhcp, Ntp, Tls, Quic, Http }
+pub enum Proto {
+    #[default] Other, Arp, Icmp, Icmpv6, Tcp, Udp, Dns, Mdns, Dhcp, Ntp, Tls, Quic, Http,
+    Igmp, Ssdp, Llmnr, Nbns, Ssh, Mqtt, Stun,
+}
 
 impl Proto {
-    pub const ALL: [Proto; 13] = [Proto::Other, Proto::Arp, Proto::Icmp, Proto::Icmpv6, Proto::Tcp, Proto::Udp, Proto::Dns, Proto::Mdns, Proto::Dhcp, Proto::Ntp, Proto::Tls, Proto::Quic, Proto::Http];
+    pub const ALL: [Proto; 20] = [Proto::Other, Proto::Arp, Proto::Icmp, Proto::Icmpv6, Proto::Tcp, Proto::Udp, Proto::Dns, Proto::Mdns, Proto::Dhcp, Proto::Ntp, Proto::Tls, Proto::Quic, Proto::Http, Proto::Igmp, Proto::Ssdp, Proto::Llmnr, Proto::Nbns, Proto::Ssh, Proto::Mqtt, Proto::Stun];
     pub fn label(self) -> &'static str {
         match self {
             Proto::Other => "Other", Proto::Arp => "ARP", Proto::Icmp => "ICMP", Proto::Icmpv6 => "ICMPv6",
             Proto::Tcp => "TCP", Proto::Udp => "UDP", Proto::Dns => "DNS", Proto::Mdns => "mDNS",
             Proto::Dhcp => "DHCP", Proto::Ntp => "NTP", Proto::Tls => "TLS", Proto::Quic => "QUIC", Proto::Http => "HTTP",
+            Proto::Igmp => "IGMP", Proto::Ssdp => "SSDP", Proto::Llmnr => "LLMNR", Proto::Nbns => "NBNS",
+            Proto::Ssh => "SSH", Proto::Mqtt => "MQTT", Proto::Stun => "STUN",
         }
     }
 }
@@ -91,6 +97,8 @@ pub struct Decoded {
     pub server_name: Option<String>,
     /// Address to name pairs learnt from DNS answers.
     pub names: Vec<(IpAddr, String)>,
+    /// Something went wrong: a reset, an error answer, a refusal. The list marks the row.
+    pub problem: bool,
 }
 
 impl Decoded {
