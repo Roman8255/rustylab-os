@@ -25,6 +25,23 @@ pub struct Filter {
     root: Option<Expr>,
 }
 
+/// The filter `current` narrowed by `term`, for "filter by this". A filter that is empty
+/// or not valid is replaced, and so is one that would grow past what can be read.
+pub fn narrowed(current: &str, term: &str) -> String {
+    let current = current.trim();
+    if current.is_empty() || Filter::parse(current).is_err() {
+        return term.to_string();
+    }
+    // `and` binds tighter than `or`: keep the old filter together
+    let has_or = current.split(|c: char| c.is_whitespace() || c == '(' || c == ')').any(|w| w.eq_ignore_ascii_case("or") || w == "||");
+    let joined = if has_or { format!("({current}) and {term}") } else { format!("{current} and {term}") };
+    if Filter::parse(&joined).is_ok() {
+        joined
+    } else {
+        term.to_string()
+    }
+}
+
 /// `All` and `Any` hold lists, so a long filter does not make a deep tree.
 #[derive(Clone, Debug)]
 enum Expr {
@@ -568,6 +585,20 @@ mod tests {
                 _ => Transport::Tcp,
             };
             assert!(Filter::parse(proto.label()).is_ok_and(|f| f.matches(&p)), "{}", proto.label());
+        }
+    }
+
+    #[test]
+    fn narrowing_keeps_the_old_filter_together() {
+        assert_eq!(narrowed("  ", "port == 53"), "port == 53");
+        assert_eq!(narrowed("port ==", "dns"), "dns", "a broken filter is replaced");
+        assert_eq!(narrowed("dns", "ip.ttl == 64"), "dns and ip.ttl == 64");
+        assert_eq!(narrowed("dns or arp", "tls"), "(dns or arp) and tls");
+        // picking again and again stays readable by the parser
+        let mut all = String::from("dns or arp");
+        for _ in 0..200 {
+            all = narrowed(&all, "len > 1");
+            assert!(Filter::parse(&all).is_ok(), "{all}");
         }
     }
 

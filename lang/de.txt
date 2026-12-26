@@ -42,6 +42,15 @@ close => schließen
 Switch light / dark theme => Helles / dunkles Design umschalten
 Pause / resume live refresh => Live-Aktualisierung pausieren / fortsetzen
 # traffic: decode
+Filter help => Filterhilfe
+Filter by this => Danach filtern
+A protocol or a port => Ein Protokoll oder ein Port
+An address or a network => Eine Adresse oder ein Netz
+Part of a name => Teil eines Namens
+A field that differs from a value => Ein Feld, das von einem Wert abweicht
+A flag that is set => Ein gesetztes Flag
+Terms joined with and, or, not and brackets => Ausdrücke, verbunden mit and, or, not und Klammern
+Right-click a field of a packet to filter by it. => Ein Rechtsklick auf ein Paketfeld filtert danach.
 # --- Übersicht ---
 Live internet throughput => Internet-Durchsatz live
 24-hour total => Gesamt in 24 Stunden

@@ -2,7 +2,8 @@
 use super::{follow, source_bar, txt, Selected, TrafficState, ROW_H};
 use crate::i18n::{tr, trf};
 use crate::theme::{pal, Pal};
-use crate::traffic::filter::Filter;
+use crate::traffic::filter::{narrowed, Filter};
+use crate::traffic::{dns_time, filter_fields};
 use crate::traffic::{Layer, Packet, Proto};
 use crate::widgets::*;
 use crate::State;
@@ -120,7 +121,13 @@ pub(super) fn packets(ui: &mut Ui, st: &mut State) {
                 t.mark = None;
                 t.jump = true;
             }
+            if link(ui, "Filter help").clicked() {
+                t.filter_help = !t.filter_help;
+            }
         });
+        if t.filter_help {
+            filter_help(ui, p);
+        }
         let avail = ui.available_height().max(160.0);
         let table_h = if t.selected.is_some() { (avail * 0.48).max(110.0) } else { avail };
         ui.allocate_ui(vec2(ui.available_width(), table_h), |ui| {
@@ -132,6 +139,27 @@ pub(super) fn packets(ui: &mut Ui, st: &mut State) {
             details(ui, t);
         }
     });
+}
+
+/// What the display filter understands: an example and what it selects.
+const EXAMPLES: [(&str, &str); 6] = [
+    ("dns or port 443", "A protocol or a port"),
+    ("ip.src == 10.0.0.0/24", "An address or a network"),
+    ("dns.name contains example", "Part of a name"),
+    ("dns.rcode != 0", "A field that differs from a value"),
+    ("tcp.flags.rst", "A flag that is set"),
+    ("not arp and len > 500", "Terms joined with and, or, not and brackets"),
+];
+
+fn filter_help(ui: &mut Ui, p: &'static Pal) {
+    egui::Grid::new("filter-help").num_columns(2).spacing(vec2(18.0, 2.0)).show(ui, |ui| {
+        for (example, what) in EXAMPLES {
+            ui.label(txt(example, 12.0, p.ink).monospace());
+            ui.label(txt(tr(what), 12.0, p.ink3));
+            ui.end_row();
+        }
+    });
+    muted(ui, "Right-click a field of a packet to filter by it.");
 }
 
 /// Column widths; "Info" takes what is left.
@@ -202,10 +230,13 @@ fn table(ui: &mut Ui, t: &mut TrafficState, gone: usize, height: f32, p: &'stati
             let on = t.selected.as_ref().is_some_and(|s| s.packet.seq == pk.seq);
             if on || resp.hovered() {
                 ui.painter().rect_filled(rect, 5.0, if on { p.selected } else { p.hover });
+            } else if pk.d.problem {
+                ui.painter().rect_filled(rect, 5.0, p.bad_soft);
             }
+            let info = if pk.d.problem { p.bad } else { p.ink2 };
             let time = format!("{:.6}", pk.raw.ts_us.saturating_sub(start) as f64 / 1e6);
             let (no, src, dst, len) = (pk.seq.to_string(), pk.d.src(), pk.d.dst(), pk.raw.orig_len.to_string());
-            row_texts(ui, rect, [(&no, p.ink3), (&time, p.ink2), (&src, p.ink), (&dst, p.ink), (pk.d.proto.label(), proto_color(p, pk.d.proto)), (&len, p.ink2), (&pk.d.info, p.ink2)], 12.5);
+            row_texts(ui, rect, [(&no, p.ink3), (&time, p.ink2), (&src, p.ink), (&dst, p.ink), (pk.d.proto.label(), proto_color(p, pk.d.proto)), (&len, p.ink2), (&pk.d.info, info)], 12.5);
             if resp.clicked() {
                 clicked = Some((on, pk.seq));
             }
@@ -226,9 +257,14 @@ fn details(ui: &mut Ui, t: &mut TrafficState) {
     let mut mark = t.mark;
     let mut close = false;
     let mut open_stream = false;
+    let mut pick = None;
+    let answered = dns_time::answer_time(t.store.packets(), pk);
     ui.horizontal(|ui| {
         ui.label(txt(trf("Packet {}", &[&pk.seq.to_string()]), 13.0, p.ink).strong());
         ui.label(txt(trf("{} bytes on the wire, {} captured", &[&pk.raw.orig_len.to_string(), &pk.raw.data.len().to_string()]), 12.0, p.ink3));
+        if let Some(us) = answered {
+            ui.label(txt(format!("{}: {:.1} ms", tr("Answer time"), us as f64 / 1000.0), 12.0, p.ink2));
+        }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             close = link(ui, "Close").clicked();
             if follow::ends(pk).is_some() {
@@ -253,7 +289,7 @@ fn details(ui: &mut Ui, t: &mut TrafficState) {
     ui.allocate_ui_with_layout(size, layout, |ui| {
         ui.allocate_ui_with_layout(tree_size, Layout::top_down(Align::Min), |ui| {
             ui.set_min_size(tree_size);
-            tree(ui, &sel.layers, &mut mark);
+            tree(ui, &sel.layers, &mut mark, &mut pick);
         });
         if side {
             ui.add_space(6.0);
@@ -264,6 +300,9 @@ fn details(ui: &mut Ui, t: &mut TrafficState) {
         });
     });
     t.mark = mark;
+    if let Some(term) = pick {
+        t.filter_text = narrowed(&t.filter_text, &term);
+    }
     if open_stream {
         t.follow_selected();
     }
@@ -273,7 +312,7 @@ fn details(ui: &mut Ui, t: &mut TrafficState) {
     }
 }
 
-fn tree(ui: &mut Ui, layers: &[Layer], mark: &mut Option<(usize, usize)>) {
+fn tree(ui: &mut Ui, layers: &[Layer], mark: &mut Option<(usize, usize)>, pick: &mut Option<String>) {
     let p = pal(ui);
     ScrollArea::both().id_salt("layers").auto_shrink([false, false]).max_height(ui.available_height()).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 2.0;
@@ -282,8 +321,18 @@ fn tree(ui: &mut Ui, layers: &[Layer], mark: &mut Option<(usize, usize)>) {
             let head = egui::CollapsingHeader::new(txt(layer.name, 12.5, p.ink).strong()).id_salt(("layer", i)).default_open(true).show(ui, |ui| {
                 for f in &layer.fields {
                     let on = *mark == Some(f.range);
-                    if ui.selectable_label(on, txt(format!("{}: {}", f.name, f.value), 12.0, p.ink2)).clicked() {
+                    let row = ui.selectable_label(on, txt(format!("{}: {}", f.name, f.value), 12.0, p.ink2));
+                    if row.clicked() {
                         *mark = Some(f.range);
+                    }
+                    if let Some(term) = filter_fields::term(layer.name, f.name, &f.value) {
+                        row.context_menu(|ui| {
+                            if ui.button(tr("Filter by this")).clicked() {
+                                *pick = Some(term.clone());
+                                ui.close();
+                            }
+                            ui.label(txt(term.as_str(), 11.5, p.ink3).monospace());
+                        });
                     }
                 }
             });
@@ -355,6 +404,35 @@ mod tests {
         let selected = t.packet(1).map(Selected::new).expect("first packet");
         assert_eq!(selected.layers.first().map(|l| l.name), Some("Ethernet"));
         assert_eq!(selected.layers, crate::traffic::dissect::layers(&selected.packet.raw.data));
+    }
+
+    #[test]
+    fn every_filter_example_is_valid() {
+        for (example, _) in EXAMPLES {
+            assert!(Filter::parse(example).is_ok(), "{example}");
+        }
+    }
+
+    #[test]
+    fn help_problem_rows_and_answer_time_draw() {
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx, false);
+        let mut sim = crate::sim::Sim::new();
+        let mut st = State { sample: true, ..State::default() };
+        st.traffic.filter_help = true;
+        for raw in crate::traffic::sample::packets(1_000_000_000, 1_300_000_000) {
+            st.traffic.push(raw);
+        }
+        st.traffic.sample_until = Some(u64::MAX);
+        for _ in 0..3 {
+            sim.time += 1.0;
+            let _ = crate::draw_frame(&ctx, egui::RawInput::default(), |ui| {
+                egui::CentralPanel::default().show(ui, |ui| packets(ui, &mut st));
+            });
+            let answer = st.traffic.store.packets().iter().find(|p| p.d.problem && p.d.proto == Proto::Dns).map(|p| p.seq);
+            st.traffic.selected = answer.and_then(|s| st.traffic.packet(s)).map(Selected::new);
+        }
+        assert!(st.traffic.selected.is_some(), "the sample data has a failed name lookup");
     }
 
     #[test]
