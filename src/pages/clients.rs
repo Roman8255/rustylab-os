@@ -38,7 +38,7 @@ fn list(ui: &mut Ui, sim: &mut Sim, st: &mut State) {
                     let (r, _) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::hover());
                     icons::device_glyph(ui.painter(), r, d.kind, ui.visuals().dark_mode);
                     ui.vertical(|ui| {
-                        ui.label(rt(d.name, 13.0, p.ink).strong());
+                        ui.label(raw(d.name, 13.0, p.ink).strong());
                         if d.paused { ui.label(rt("Paused", 11.0, p.warn)); }
                     });
                 }).response.interact(Sense::click());
@@ -69,8 +69,8 @@ fn detail(ui: &mut Ui, sim: &mut Sim, st: &mut State, i: usize) {
             let (r, _) = ui.allocate_exact_size(vec2(56.0, 56.0), Sense::hover());
             icons::device_glyph(ui.painter(), r, kind, ui.visuals().dark_mode);
             ui.vertical(|ui| {
-                ui.label(rt(name, 20.0, p.ink).strong());
-                ui.label(rt(format!("{model} · {ip}"), 13.0, p.ink2));
+                ui.label(raw(name, 20.0, p.ink).strong());
+                ui.label(raw(format!("{model} · {ip}"), 13.0, p.ink2));
             });
         });
         ui.add_space(14.0);
