@@ -1096,9 +1096,9 @@ mod tests {
     fn serves_status_and_requires_the_password() {
         let (addr, sh, _) = up("status", "pw");
         let url = format!("http://{addr}/api/status");
-        let e = ureq::get(&url).call().unwrap_err();
-        assert!(matches!(e, ureq::Error::Status(401, _)));
-        let v: Value = ureq::get(&url).set("Authorization", &auth("pw")).call().unwrap().into_json().unwrap();
+        let e = crate::http::get(&url).call().unwrap_err();
+        assert!(matches!(e, crate::http::Error::Status(401, _)));
+        let v: Value = crate::http::get(&url).set("Authorization", &auth("pw")).call().unwrap().into_json().unwrap();
         assert_eq!(v["hostname"], "mockbox");
         assert_eq!(v["model"], "Test Router");
         assert_eq!(v["uptime_s"], 3650);
@@ -1107,7 +1107,7 @@ mod tests {
         assert_eq!(v["leases"][0]["hostname"], "studio-mac");
         assert_eq!(v["leases"][0]["paused"], true);
         assert_eq!(v["containers"][0]["name"], "web");
-        let page = ureq::get(&format!("http://{addr}/")).set("Authorization", &auth("pw")).call().unwrap().into_string().unwrap();
+        let page = crate::http::get(&format!("http://{addr}/")).set("Authorization", &auth("pw")).call().unwrap().into_string().unwrap();
         assert!(page.contains("RustyLab OS"));
         assert!(sh.status.lock().unwrap().hist.len() >= 1);
     }
@@ -1116,18 +1116,18 @@ mod tests {
     fn commands_are_validated_and_run_without_a_shell() {
         let (addr, _, log) = up("cmd", "pw");
         let post = |path: &str, body: Value, json: bool| {
-            let mut r = ureq::post(&format!("http://{addr}{path}")).set("Authorization", &auth("pw"));
+            let mut r = crate::http::post(&format!("http://{addr}{path}")).set("Authorization", &auth("pw"));
             r = r.set("Content-Type", if json { "application/json" } else { "text/plain" });
             r.send_string(&body.to_string())
         };
         // not JSON: refused, nothing runs
-        assert!(matches!(post("/api/action", json!({"name": "reboot"}), false).unwrap_err(), ureq::Error::Status(415, _)));
+        assert!(matches!(post("/api/action", json!({"name": "reboot"}), false).unwrap_err(), crate::http::Error::Status(415, _)));
         assert!(!log.lock().unwrap().iter().any(|l| l.starts_with("reboot")));
         // bad input
-        assert!(matches!(post("/api/pause", json!({"mac": "x; reboot", "pause": true}), true).unwrap_err(), ureq::Error::Status(400, _)));
-        assert!(matches!(post("/api/docker", json!({"name": "a;b", "action": "stop"}), true).unwrap_err(), ureq::Error::Status(400, _)));
-        assert!(matches!(post("/api/docker", json!({"name": "web", "action": "rm"}), true).unwrap_err(), ureq::Error::Status(400, _)));
-        assert!(matches!(post("/api/action", json!({"name": "format-disk"}), true).unwrap_err(), ureq::Error::Status(400, _)));
+        assert!(matches!(post("/api/pause", json!({"mac": "x; reboot", "pause": true}), true).unwrap_err(), crate::http::Error::Status(400, _)));
+        assert!(matches!(post("/api/docker", json!({"name": "a;b", "action": "stop"}), true).unwrap_err(), crate::http::Error::Status(400, _)));
+        assert!(matches!(post("/api/docker", json!({"name": "web", "action": "rm"}), true).unwrap_err(), crate::http::Error::Status(400, _)));
+        assert!(matches!(post("/api/action", json!({"name": "format-disk"}), true).unwrap_err(), crate::http::Error::Status(400, _)));
         // good requests
         assert!(post("/api/pause", json!({"mac": "02:4c:ab:00:00:0b", "pause": true}), true).is_ok());
         assert!(post("/api/docker", json!({"name": "web", "action": "restart"}), true).is_ok());
@@ -1146,11 +1146,11 @@ mod tests {
             s.url = speedtest::testing::server(false);
             s.plan = speedtest::testing::QUICK;
         }
-        let post = |pw: &str| ureq::post(&format!("http://{addr}/api/speedtest")).set("Authorization", &auth(pw)).send_json(json!({}));
-        assert!(matches!(post("nope").unwrap_err(), ureq::Error::Status(401, _)));
+        let post = |pw: &str| crate::http::post(&format!("http://{addr}/api/speedtest")).set("Authorization", &auth(pw)).send_json(json!({}));
+        assert!(matches!(post("nope").unwrap_err(), crate::http::Error::Status(401, _)));
         assert!(sh.status_json()["speedtest"]["running"].is_null());
         assert!(post("pw").is_ok());
-        assert!(matches!(post("pw").unwrap_err(), ureq::Error::Status(400, _)));
+        assert!(matches!(post("pw").unwrap_err(), crate::http::Error::Status(400, _)));
         let until = Instant::now() + Duration::from_secs(20);
         let v = loop {
             let v = sh.status_json()["speedtest"].clone();
@@ -1174,8 +1174,8 @@ mod tests {
         assert!(u > 10.0 && u < d, "upload should be smaller, got {u}");
     }
 
-    fn get(addr: SocketAddr, path: &str) -> Result<ureq::Response, Box<ureq::Error>> {
-        ureq::get(&format!("http://{addr}{path}")).set("Authorization", &auth("pw")).call().map_err(Box::new)
+    fn get(addr: SocketAddr, path: &str) -> Result<crate::http::Response, Box<crate::http::Error>> {
+        crate::http::get(&format!("http://{addr}{path}")).set("Authorization", &auth("pw")).call().map_err(Box::new)
     }
 
     fn get_json(addr: SocketAddr, path: &str) -> Value {
@@ -1186,14 +1186,14 @@ mod tests {
         match get(addr, path) {
             Ok(r) => r.status(),
             Err(e) => match *e {
-                ureq::Error::Status(c, _) => c,
+                crate::http::Error::Status(c, _) => c,
                 e => panic!("{path}: {e}"),
             },
         }
     }
 
-    fn traffic_post(addr: SocketAddr, action: &str) -> Result<ureq::Response, Box<ureq::Error>> {
-        ureq::post(&format!("http://{addr}/api/traffic"))
+    fn traffic_post(addr: SocketAddr, action: &str) -> Result<crate::http::Response, Box<crate::http::Error>> {
+        crate::http::post(&format!("http://{addr}/api/traffic"))
             .set("Authorization", &auth("pw"))
             .send_json(json!({"action": action}))
             .map_err(Box::new)
@@ -1369,15 +1369,15 @@ mod tests {
     fn traffic_needs_the_password() {
         let (addr, sh, _) = up_traffic("traffic-auth", 0);
         for p in ["status", "packets", "packet?seq=1", "pcap", "flows"] {
-            let e = ureq::get(&format!("http://{addr}/api/traffic/{p}")).call().unwrap_err();
-            assert!(matches!(e, ureq::Error::Status(401, _)), "{p}");
+            let e = crate::http::get(&format!("http://{addr}/api/traffic/{p}")).call().unwrap_err();
+            assert!(matches!(e, crate::http::Error::Status(401, _)), "{p}");
         }
         for pw in [None, Some("wrong")] {
-            let mut r = ureq::post(&format!("http://{addr}/api/traffic"));
+            let mut r = crate::http::post(&format!("http://{addr}/api/traffic"));
             if let Some(pw) = pw {
                 r = r.set("Authorization", &auth(pw));
             }
-            assert!(matches!(r.send_json(json!({"action": "start"})).unwrap_err(), ureq::Error::Status(401, _)));
+            assert!(matches!(r.send_json(json!({"action": "start"})).unwrap_err(), crate::http::Error::Status(401, _)));
         }
         assert!(!sh.traffic.running());
     }
@@ -1402,13 +1402,13 @@ mod tests {
         assert_eq!(get_code(addr, &format!("/api/traffic/packets?filter={}", "a".repeat(600))), 400);
         assert_eq!(get_code(addr, "/api/traffic/nothing"), 404);
         // not JSON: refused
-        let e = ureq::post(&format!("http://{addr}/api/traffic"))
+        let e = crate::http::post(&format!("http://{addr}/api/traffic"))
             .set("Authorization", &auth("pw"))
             .set("Content-Type", "text/plain")
             .send_string(r#"{"action":"start"}"#)
             .unwrap_err();
-        assert!(matches!(e, ureq::Error::Status(415, _)));
-        assert!(matches!(*traffic_post(addr, "eval").unwrap_err(), ureq::Error::Status(400, _)));
+        assert!(matches!(e, crate::http::Error::Status(415, _)));
+        assert!(matches!(*traffic_post(addr, "eval").unwrap_err(), crate::http::Error::Status(400, _)));
         assert!(!sh.traffic.running());
         assert_eq!(get_code(addr, "/api/traffic/status"), 200);
     }
@@ -1418,7 +1418,7 @@ mod tests {
         let source = FakeSource { first: header(), ..Default::default() };
         let presets = source.presets.clone();
         let (addr, sh) = start(host("preset", Box::new(Rec(Default::default())), source), "pw".into(), "127.0.0.1:0").unwrap();
-        let post = |body: Value| ureq::post(&format!("http://{addr}/api/traffic")).set("Authorization", &auth("pw")).send_json(body);
+        let post = |body: Value| crate::http::post(&format!("http://{addr}/api/traffic")).set("Authorization", &auth("pw")).send_json(body);
         for bad in [
             json!({"action": "start", "preset": "tcp"}),
             json!({"action": "start", "preset": 1}),
@@ -1430,7 +1430,7 @@ mod tests {
             json!({"action": "start", "preset": "device", "value": "192.0.2.1 or port 22"}),
         ] {
             let e = post(bad.clone()).unwrap_err();
-            assert!(matches!(e, ureq::Error::Status(400, _)), "{bad}");
+            assert!(matches!(e, crate::http::Error::Status(400, _)), "{bad}");
         }
         assert!(presets.lock().unwrap().is_empty() && !sh.traffic.running());
         assert!(post(json!({"action": "start", "preset": "port", "value": "53"})).is_ok());
@@ -1444,7 +1444,7 @@ mod tests {
         let mut h = host("traffic-fail", Box::new(Rec(Default::default())), Default::default());
         h.capture = Arc::new(capture::Tcpdump { program: "/nonexistent/tcpdump".into() });
         let (addr, _) = start(h, "pw".into(), "127.0.0.1:0").unwrap();
-        let ureq::Error::Status(400, r) = *traffic_post(addr, "start").unwrap_err() else { panic!("expected 400") };
+        let crate::http::Error::Status(400, r) = *traffic_post(addr, "start").unwrap_err() else { panic!("expected 400") };
         let v: Value = r.into_json().unwrap();
         assert!(v["error"].as_str().unwrap().contains("tcpdump"));
         let st = get_json(addr, "/api/traffic/status");

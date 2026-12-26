@@ -276,7 +276,7 @@ pub fn paused_from_sections(v: &Value) -> Vec<String> {
 pub struct Client {
     base: String,
     sid: String,
-    agent: ureq::Agent,
+    agent: crate::http::Agent,
     wan_dev: String,
     user: String,
     pass: String,
@@ -287,7 +287,7 @@ impl Client {
         let url = url.trim().trim_end_matches('/');
         let url = if url.starts_with("http") { url.to_string() } else { format!("http://{url}") };
         let base = if url.ends_with("/ubus") { url } else { format!("{url}/ubus") };
-        let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(8)).build();
+        let agent = crate::http::AgentBuilder::new().timeout(Duration::from_secs(8)).build();
         Client { base, sid: NULL_SESSION.into(), agent, wan_dev: wan_dev.into(), user: user.into(), pass: pass.into() }
     }
 
@@ -315,7 +315,7 @@ impl Client {
 
     /// Wait longer for an answer: programs that take a while.
     pub fn patient(mut self) -> Self {
-        self.agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(60)).build();
+        self.agent = crate::http::AgentBuilder::new().timeout(Duration::from_secs(60)).build();
         self
     }
 

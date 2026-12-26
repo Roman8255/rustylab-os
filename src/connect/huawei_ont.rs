@@ -32,7 +32,7 @@ pub fn connect(config: &Config) -> Result<Box<dyn Connector>, String> {
 }
 
 struct Ont {
-    agent: ureq::Agent,
+    agent: crate::http::Agent,
     base: String,
     user: String,
     password: String,
@@ -51,7 +51,7 @@ impl Ont {
             return Err("the router wants a login (set a user and password)".into());
         }
         // Redirects are not followed, so the login never travels to another address.
-        let agent = ureq::AgentBuilder::new().redirects(0).timeout(Duration::from_secs(8)).build();
+        let agent = crate::http::AgentBuilder::new().redirects(0).timeout(Duration::from_secs(8)).build();
         let user = if config.user.is_empty() { "root".into() } else { config.user.clone() };
         Ok(Ont { agent, base: format!("http://{host}"), user, password: config.password.clone(), session: None, refused: None, model: None, logged: Vec::new(), before: None })
     }
@@ -63,7 +63,7 @@ impl Ont {
             _ => req.call(),
         };
         let response = match result {
-            Ok(r) | Err(ureq::Error::Status(_, r)) => r,
+            Ok(r) | Err(crate::http::Error::Status(_, r)) => r,
             Err(e) => return Err(format!("cannot reach the router: {e}")),
         };
         let status = response.status();
