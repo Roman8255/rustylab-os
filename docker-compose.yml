@@ -8,6 +8,8 @@
 #   docker compose --profile real run --rm app-shot-real
 #   scripts/docker.sh openwrt                         OpenWrt with the router agent inside it (:4180, :8081)
 #   docker compose --profile agent up agent-demo      the router agent (web console) on http://localhost:4180 (password: demo)
+# one project name in every checkout (git worktrees too), so containers and ports are not doubled
+name: rustylab-os
 # Published ports are bound to 127.0.0.1: the passwords below are known to everybody.
 services:
   agent-demo:
