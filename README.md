@@ -15,6 +15,25 @@ colours and sample data here are original.
 - **Speed test**, **Containers** (start / stop / restart), **Shared storage** (disks, shares, file browser), **Console** quick actions, **Settings** (light / dark theme, notifications, tokens).
 - **OpenWrt link** – connect to a real OpenWrt router (Settings → OpenWrt router). Uptime, load, memory, DHCP clients and the WAN speed chart then come from the router. Everything else stays sample data.
 
+## Other routers (experimental)
+
+Settings → *Router connection* (pick the kind) also reads from routers that are not OpenWrt. None of these has been
+tried on real hardware yet; a value the router does not send is shown as missing.
+
+| Kind | For | Reads |
+|---|---|---|
+| UPnP | many home routers with UPnP on | internet IP, traffic counters, connection uptime |
+| TP-Link | Archer web login (no HTTPS-only models) | model, internet IP, clients |
+| Huawei LTE | HiLink LTE / 5G routers | model, uptime, internet IP, traffic, clients |
+| Huawei fibre | HG8245 and similar fibre units (tried on HG8245W5) | model, clients, versions, optical signal, and where the firmware allows uptime, internet IP, traffic |
+| SNMP | SNMP v2c enabled | description, uptime, WAN counters, ARP clients |
+
+The same can be tried without the window:
+
+```sh
+RUSTYLAB_ROUTER_PASS=... cargo run -- --probe <auto|upnp|tplink|huawei|huawei-ont|snmp> 192.168.1.1
+```
+
 ## Two ways to run it
 
 | | Where | What you get |
@@ -38,7 +57,8 @@ Run `rustylab-os --serve` on a Mac or Linux computer to try it locally (`--liste
 ## Run
 
 ```sh
-cargo run --release                       # sample data
+cargo run --release                       # asks you to connect a router
+cargo run --release -- --sample           # made-up sample home (also a switch in Settings)
 cargo run --release -- --openwrt-url http://192.168.1.1 --openwrt-user root --openwrt-pass '…'
 cargo run --release -- --screenshot shot.png   # draw ~120 frames, save a PNG, exit
 ```

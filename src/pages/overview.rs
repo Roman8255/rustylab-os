@@ -5,7 +5,8 @@ use crate::widgets::*;
 use crate::{Module, State, SpeedPhase};
 use egui::{pos2, vec2, Align, Color32, Layout, Rect, Sense, Stroke, Ui};
 
-fn chassis(ui: &mut Ui, sim: &Sim) {
+/// The drawn router. One slot per LAN port; a lit one has something plugged in and blinks.
+pub(super) fn chassis(ui: &mut Ui, t: f64, lit: &[bool]) {
     let p = pal(ui);
     let w = ui.available_width();
     let (r, _) = ui.allocate_exact_size(vec2(w, 150.0), Sense::hover());
@@ -20,26 +21,29 @@ fn chassis(ui: &mut Ui, sim: &Sim) {
         let x = body.left() + 24.0 + i as f32 * 15.0;
         pt.line_segment([pos2(x, body.top() + 8.0), pos2(x, body.top() + 28.0)], Stroke::new(2.0, Color32::from_rgb(0x14, 0x15, 0x18)));
     }
-    let t = sim.time;
-    for i in 0..6 {
-        let x = body.left() + 38.0 + i as f32 * 30.0;
+    let n = lit.len();
+    for (i, on) in lit.iter().enumerate() {
+        let x = body.left() + 38.0 + (6 - n.min(6)) as f32 * 15.0 + i as f32 * 30.0;
         let slot = Rect::from_center_size(pos2(x, body.bottom() - 22.0), vec2(22.0, 15.0));
         pt.rect_filled(slot, 2.0, Color32::from_rgb(0xc9, 0xcd, 0xd6));
         pt.rect_filled(slot.shrink(3.0), 1.0, Color32::from_rgb(0x2c, 0x2f, 0x36));
-        let blink = hash((t * 2.0) as u64 + i) > 0.35;
+        if !on {
+            continue;
+        }
+        let blink = hash((t * 2.0) as u64 + i as u64) > 0.35;
         pt.circle_filled(pos2(x, body.bottom() - 8.0), 1.8, if blink { Color32::from_rgb(0x34, 0xd3, 0x99) } else { Color32::from_rgb(0x2a, 0x6a, 0x55) });
         // cables
-        pt.line_segment([pos2(x, slot.bottom()), pos2(x + (i as f32 - 2.5) * 3.0, r.bottom() - 14.0)], Stroke::new(1.4, p.ink3.gamma_multiply(0.5)));
+        pt.line_segment([pos2(x, slot.bottom()), pos2(x + (i as f32 - (n as f32 - 1.0) / 2.0) * 3.0, r.bottom() - 14.0)], Stroke::new(1.4, p.ink3.gamma_multiply(0.5)));
     }
 }
 
-fn mini_stats(ui: &mut Ui, items: [(String, &str); 4]) {
+pub(super) fn mini_stats(ui: &mut Ui, items: &[(String, &str)]) {
     let p = pal(ui);
     let w = ui.available_width();
     let (r, _) = ui.allocate_exact_size(vec2(w, 36.0), Sense::hover());
     ui.painter().rect_filled(r, 10.0, p.subtle);
     for (i, (n, l)) in items.iter().enumerate() {
-        let cx = r.left() + r.width() * (i as f32 + 0.5) / 4.0;
+        let cx = r.left() + r.width() * (i as f32 + 0.5) / items.len() as f32;
         let job = {
             let mut j = egui::text::LayoutJob::default();
             j.append(n, 0.0, egui::TextFormat { font_id: egui::FontId::proportional(13.0), color: p.ink, ..Default::default() });
@@ -55,7 +59,7 @@ fn left(ui: &mut Ui, sim: &mut Sim, st: &mut State) {
     let p = pal(ui);
     let t = sim.time;
     ui.add_space(14.0);
-    chassis(ui, sim);
+    chassis(ui, sim.time, &[true; 6]);
     ui.vertical_centered(|ui| {
         match &sim.real {
             Some(r) => muted(ui, &format!("{} · up {}d {}h", r.snap.hostname, r.snap.uptime_s / 86400, (r.snap.uptime_s / 3600) % 24)),
@@ -63,7 +67,7 @@ fn left(ui: &mut Ui, sim: &mut Sim, st: &mut State) {
         }
     });
     ui.add_space(10.0);
-    mini_stats(ui, [("6/6".into(), "ports"), ("2".into(), "AP"), (format!("{}", sim.clients_online()), "clients"), (format!("{}", sim.containers.iter().filter(|c| c.running).count()), "Docker")]);
+    mini_stats(ui, &[("6/6".into(), "ports"), ("2".into(), "AP"), (format!("{}", sim.clients_online()), "clients"), (format!("{}", sim.containers.iter().filter(|c| c.running).count()), "Docker")]);
     ui.add_space(10.0);
     seg(ui, &mut st.ov_wan, &["WAN1", "Tailscale"], true);
     ui.add_space(6.0);
