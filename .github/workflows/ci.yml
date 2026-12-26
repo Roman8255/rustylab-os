@@ -36,6 +36,22 @@ jobs:
       - run: cargo test --locked --no-default-features --target-dir target-agent
       - run: cargo build --locked --profile agent --no-default-features --target-dir target-agent
 
+  openwrt-package:
+    name: OpenWrt package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq musl-tools
+      - run: rustup toolchain install stable --profile minimal --target x86_64-unknown-linux-musl && rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo build --locked --profile agent --no-default-features --target x86_64-unknown-linux-musl
+      - name: Build the packages and check size, contents, owners and modes
+        run: |
+          scripts/package-openwrt.sh x86_64 target/x86_64-unknown-linux-musl/agent/rustylab-os
+          scripts/check-package.sh dist
+      - name: Install, use, upgrade and remove them on OpenWrt 23.05, 24.10 and 25.12
+        run: scripts/e2e-package.sh target/x86_64-unknown-linux-musl/agent/rustylab-os
+
   lint:
     runs-on: ubuntu-latest
     steps:
@@ -47,7 +63,13 @@ jobs:
           cargo clippy --locked --all-targets
           cargo clippy --locked --all-targets --no-default-features --target-dir target-agent
       - name: Shell scripts
-        run: shellcheck -x --severity=warning -e SC2034 scripts/*.sh deploy/openwrt/install.sh
+        run: shellcheck -x --severity=warning -e SC2034 scripts/*.sh docker/*.sh deploy/openwrt/install.sh deploy/openwrt/package/build.sh
+      - name: Shell scripts of the package (they run in the ash of OpenWrt, which has "local")
+        run: >
+          shellcheck -s dash --severity=warning -e SC2034,SC1091,SC3043,SC3045
+          deploy/openwrt/files/etc/init.d/rustylab-agent deploy/openwrt/files/etc/uci-defaults/90-rustylab
+          deploy/openwrt/files/usr/libexec/rpcd/rustylab
+          deploy/openwrt/package/preinst deploy/openwrt/package/postinst-pkg deploy/openwrt/package/prerm-pkg
       - name: Translation script
         run: python3 scripts/translate_test.py
       - name: Workflows
@@ -92,7 +114,7 @@ jobs:
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [window-app, router-agent, lint, dependencies, secrets, antivirus]
+    needs: [window-app, router-agent, openwrt-package, lint, dependencies, secrets, antivirus]
     runs-on: ubuntu-latest
     steps:
       - name: All jobs succeeded

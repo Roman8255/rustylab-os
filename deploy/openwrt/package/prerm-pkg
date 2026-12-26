@@ -1,0 +1,9 @@
+if [ -z "${IPKG_INSTROOT}" ] && [ "$PKG_UPGRADE" != 1 ]; then
+	paused="$(uci -q show firewall | sed -n 's/^firewall\.\(rustylab_pause_[0-9A-Fa-f]*\)=.*/\1/p')"
+	if [ -n "$paused" ]; then
+		echo "RustyLab OS: these devices are still paused by firewall rules, and stay so:"
+		for rule in $paused; do echo "  $rule"; done
+		echo "To let one back on the internet: uci delete firewall.<name>; uci commit firewall; /etc/init.d/firewall reload"
+	fi
+	echo "RustyLab OS: the password stays in /etc/rustylab. To remove it too: rm -r /etc/rustylab"
+fi
