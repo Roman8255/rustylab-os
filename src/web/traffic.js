@@ -84,7 +84,7 @@ function statistics(j){
 }
 async function poll(){
   const s=await getJson("/api/traffic/status");
-  setText($("tstate"),(s.running?"Capturing on "+s.iface:"Stopped")+presetText(s.preset)+" · "+s.count+" packets"+(s.dropped?" · "+s.dropped+" older ones discarded":""));
+  setText($("tstate"),(s.running?"Capturing on "+s.iface:"Stopped")+presetText(s.preset)+" · "+s.count+" packets"+(s.dropped?" · "+s.dropped+" older ones discarded":"")+(s.kernel_dropped?" · "+s.kernel_dropped+" missed by the capture":""));
   setText($("terr"),s.error||"");$("toffload").hidden=s.offload!==true;$("tstart").disabled=s.running;$("tstop").disabled=!s.running;$("tpreset").disabled=$("tvalue").disabled=s.running;
   if(tab==="packets"){setText($("flowerr"),"");if(!s.count&&$("plist").childElementCount)resetList();return packets()}
   const j=await getJson("/api/traffic/flows");
