@@ -14,6 +14,7 @@ pub mod capture;
 pub mod conntrack;
 pub mod dissect;
 pub mod filter;
+pub mod filter_fields;
 pub mod flows;
 pub mod pcap;
 pub mod remote;
