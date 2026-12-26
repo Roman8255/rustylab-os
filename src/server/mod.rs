@@ -7,8 +7,13 @@
 //! Safety: it only listens on the loopback address unless you give it a password; the
 //! password is checked on every request; commands only accept strictly validated input and
 //! are started without a shell; POSTs must be JSON, which browsers will not send
-//! cross-site without a permission check that this server never grants. Packet capture is
-//! off until someone starts it, and its interface comes from the command line only.
+//! cross-site without a permission check that this server never grants, and a POST from
+//! another Origin is refused. Without a password only requests to this machine's own loopback
+//! names are answered. Packet capture is off until someone starts it, and its interface comes
+//! from the command line only.
+//!
+//! The router build ends when any thread panics: no `println!`, no `std::thread::spawn` here
+//! (both panic when the system says no), see `host::log_line` and `thread::Builder`.
 //!
 //! `host` reads and changes the machine, `status` and `traffic_api` answer the main requests,
 //! `api` holds one file per further group of requests, `web` the files of the page.
@@ -34,12 +39,12 @@ pub use http::b64_encode;
 
 use crate::speedtest;
 use crate::traffic::capture;
-use http::{authorized, read_request, respond};
+use http::{is_loopback_name, read_request, respond, same_origin, turn_away, Guard, Slots, Verdict};
 use serde_json::{json, Value};
 use status::{Speed, Status};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub struct Shared {
     pub speed: Mutex<Speed>,
@@ -47,14 +52,36 @@ pub struct Shared {
     pub password: String,
     pub status: Mutex<Status>,
     pub traffic: capture::Capture,
+    api: api::State,
+    guard: Mutex<Guard>,
 }
 
-fn handle(stream: TcpStream, sh: Arc<Shared>) {
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
-    let Some(req) = read_request(&stream) else { return respond(&stream, 400, "text/plain", b"bad request", "") };
-    if !authorized(req.auth.as_deref(), &sh.password) {
-        return respond(&stream, 401, "text/plain", b"password required", "WWW-Authenticate: Basic realm=\"RustyLab OS\", charset=\"UTF-8\"\r\n");
+impl Shared {
+    /// `port` is our own: capture leaves it out.
+    fn new(host: Host, password: String, port: u16) -> Shared {
+        let traffic = capture::Capture::new(host.capture.clone(), &host.lan, port, capture::MAX_RUN);
+        let speed = Mutex::new(Speed { url: speedtest::base_url(), plan: speedtest::Plan::default(), running: None, last: None });
+        Shared { speed, host, password, status: Mutex::default(), traffic, guard: Mutex::default(), api: Default::default() }
+    }
+}
+
+fn refuse(stream: &TcpStream, code: u16, error: &str, extra: &str) {
+    respond(stream, code, "application/json", json!({"ok": false, "error": error}).to_string().as_bytes(), extra);
+}
+
+fn handle(stream: TcpStream, from: IpAddr, sh: Arc<Shared>) {
+    let Some(req) = read_request(&stream, http::READ_TIME) else { return respond(&stream, 400, "text/plain", b"bad request", "") };
+    if sh.password.is_empty() && !is_loopback_name(req.host.as_deref()) {
+        return refuse(&stream, 403, "without a password only http://localhost and http://127.0.0.1 are answered", "");
+    }
+    let (verdict, slowed) = sh.guard.lock().unwrap().check(from, req.auth.as_deref(), &sh.password, Instant::now());
+    if slowed {
+        host::log_line(&format!("several wrong passwords from {from}, slowing it down"));
+    }
+    match verdict {
+        Verdict::Right => {}
+        Verdict::Wrong => return respond(&stream, 401, "text/plain", b"password required", "WWW-Authenticate: Basic realm=\"RustyLab OS\", charset=\"UTF-8\"\r\n"),
+        Verdict::Wait(s) => return refuse(&stream, 429, &format!("too many wrong passwords, try again in {s} s"), &format!("Retry-After: {s}\r\n")),
     }
     let (path, query) = req.path.split_once('?').unwrap_or((&req.path, ""));
     match (req.method.as_str(), path) {
@@ -70,6 +97,9 @@ fn handle(stream: TcpStream, sh: Arc<Shared>) {
             (None, None) => respond(&stream, 404, "text/plain", b"not found", ""),
         },
         ("POST", p) if p.starts_with("/api/") => {
+            if !same_origin(req.origin.as_deref(), req.host.as_deref()) {
+                return refuse(&stream, 403, "this request comes from another web page", "");
+            }
             if !req.json {
                 return respond(&stream, 415, "application/json", br#"{"error":"send application/json"}"#, "");
             }
@@ -77,23 +107,52 @@ fn handle(stream: TcpStream, sh: Arc<Shared>) {
             let s = |k: &str| body.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
             let result = match p {
                 "/api/pause" => sh.host.set_paused(&s("mac"), body.get("pause").and_then(|v| v.as_bool()).unwrap_or(true)),
-                "/api/docker" => sh.host.docker(&s("name"), &s("action")),
-                "/api/speedtest" => sh.start_speed_test(),
-                "/api/action" => sh.host.action(&s("name")),
-                "/api/traffic" => sh.traffic_action(&body),
-                p => api::post(&sh, p, &body).unwrap_or_else(|| Err("unknown request".into())),
+                "/api/docker" => sh.host.docker(&s("name"), &s("action")).map(|()| None),
+                "/api/speedtest" => sh.start_speed_test().map(|()| None),
+                "/api/action" => sh.host.action(&s("name")).map(|()| None),
+                "/api/traffic" => sh.traffic_action(&body).map(|()| None),
+                p => api::post(&sh, p, &body).unwrap_or_else(|| Err("unknown request".into())).map(|()| None),
             };
             let (code, out) = match result {
-                Ok(()) => (200, json!({"ok": true})),
+                Ok(None) => (200, json!({"ok": true})),
+                Ok(Some(note)) => (200, json!({"ok": true, "note": note})),
                 Err(e) => (400, json!({"ok": false, "error": e})),
             };
-            // capture changes nothing on the router, so no costly re-read for it
-            if code == 200 && p != "/api/traffic" {
+            // also after a failure: part of it may have been done
+            sh.api.changed();
+            // Capture changes nothing on the router, so no costly re-read for it. A pause that
+            // failed may still have been saved.
+            if p != "/api/traffic" && (code == 200 || p == "/api/pause") {
                 sh.refresh(true);
             }
             respond(&stream, code, "application/json", out.to_string().as_bytes(), "");
         }
         _ => respond(&stream, 404, "text/plain", b"not found", ""),
+    }
+}
+
+fn background(work: impl FnOnce() + Send + 'static) -> Result<(), String> {
+    std::thread::Builder::new().spawn(work).map(|_| ()).map_err(|e| format!("cannot start a thread: {e}"))
+}
+
+fn accept(listener: &TcpListener, sh: &Arc<Shared>) {
+    let slots = Slots::default();
+    loop {
+        let Ok((stream, peer)) = listener.accept() else {
+            // most likely out of file descriptors: asking again at once would only burn the CPU
+            std::thread::sleep(Duration::from_millis(100));
+            continue;
+        };
+        let Some(slot) = slots.take(peer.ip()) else {
+            turn_away(stream);
+            continue;
+        };
+        let sh = sh.clone();
+        // when there is no room for a thread, the connection and its slot are simply dropped
+        let _ = background(move || {
+            let _slot = slot;
+            handle(stream, peer.ip(), sh);
+        });
     }
 }
 
@@ -105,24 +164,22 @@ pub fn start(host: Host, password: String, listen: &str) -> Result<(SocketAddr, 
     }
     let listener = TcpListener::bind(addr).map_err(|e| format!("cannot listen on {addr}: {e}"))?;
     let bound = listener.local_addr().map_err(|e| e.to_string())?;
-    let traffic = capture::Capture::new(host.capture.clone(), &host.lan, bound.port(), capture::MAX_RUN);
-    let sh = Arc::new(Shared { speed: Mutex::new(Speed { url: speedtest::base_url(), plan: speedtest::Plan::default(), running: None, last: None }), host, password, status: Mutex::new(Status::default()), traffic });
+    let sh = Arc::new(Shared::new(host, password, bound.port()));
+    sh.sample();
     sh.refresh(true);
     let sampler = sh.clone();
-    std::thread::spawn(move || {
-        let mut n = 0u32;
-        loop {
-            std::thread::sleep(Duration::from_secs(1));
-            n += 1;
-            sampler.refresh(n % 5 == 0);
-        }
-    });
+    background(move || loop {
+        std::thread::sleep(Duration::from_secs(1));
+        sampler.sample();
+        sampler.refresh(false);
+    })?;
+    // apart from the sampler, so that a slow command leaves no hole in the speed chart
+    let slow = sh.clone();
+    background(move || loop {
+        std::thread::sleep(Duration::from_secs(5));
+        slow.refresh(true);
+    })?;
     let shared = sh.clone();
-    std::thread::spawn(move || {
-        for c in listener.incoming().flatten() {
-            let sh = shared.clone();
-            std::thread::spawn(move || handle(c, sh));
-        }
-    });
+    background(move || accept(&listener, &shared))?;
     Ok((bound, sh))
 }

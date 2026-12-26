@@ -12,6 +12,8 @@ const MAX_LIST: usize = 2000;
 const DEFAULT_LIST: usize = 500;
 const MAX_FILTER: usize = 500;
 const MAX_FLOWS: usize = 1000;
+/// The kernel's connection table.
+const TABLE: &str = "/proc/net/nf_conntrack";
 
 pub(super) fn hex(data: &[u8]) -> String {
     data.iter().map(|b| format!("{b:02x}")).collect()
@@ -27,12 +29,13 @@ impl Shared {
     pub(super) fn traffic_status(&self) -> Value {
         // ask the capture first: it takes its own lock before the store's
         let (running, error, preset) = (self.traffic.running(), self.traffic.error(), self.traffic.preset());
+        let kernel_dropped = self.traffic.kernel_dropped();
         let offload = self.status.lock().unwrap_or_else(|e| e.into_inner()).offload;
         let store = self.store();
         json!({"offload": offload, "running": running, "iface": self.traffic.iface, "error": error,
             "preset": {"kind": preset.kind(), "value": preset.value()},
             "home6": store.home_prefixes().iter().map(Ipv6Addr::to_string).collect::<Vec<_>>(),
-            "count": store.packets().len(), "next_seq": store.next_seq(), "dropped": store.dropped()})
+            "count": store.packets().len(), "next_seq": store.next_seq(), "dropped": store.dropped(), "kernel_dropped": kernel_dropped})
     }
 
     pub(super) fn store(&self) -> std::sync::MutexGuard<'_, flows::Store> {
@@ -43,7 +46,7 @@ impl Shared {
     fn lease_names(&self) -> HashMap<String, String> {
         let s = self.status.lock().unwrap_or_else(|e| e.into_inner());
         // a lease without a name carries the address in its place
-        s.leases.iter().filter(|l| l.hostname != l.ip).map(|l| (l.ip.clone(), l.hostname.clone())).collect()
+        s.leases.iter().flatten().filter(|l| l.hostname != l.ip).map(|l| (l.ip.clone(), l.hostname.clone())).collect()
     }
 
     fn traffic_packets(&self, q: &HashMap<String, String>) -> Result<Reply, (u16, String)> {
@@ -119,12 +122,14 @@ impl Shared {
         let mut protocols = store.protocols();
         let lan6 = store.home_prefixes().to_vec();
         drop(store);
-        let mut source = "capture";
+        let (mut source, mut error) = ("capture", None);
         if list.is_empty() {
             source = "conntrack";
             protocols.clear();
-            let table = self.host.read_bounded("/proc/net/nf_conntrack", 4 << 20);
-            list = conntrack::parse_with(&table, &|ip| flows::is_home(ip, &lan6));
+            match self.host.try_read_bounded(TABLE, 4 << 20) {
+                Ok(table) => list = conntrack::parse_with(&table, &|ip| flows::is_home(ip, &lan6)),
+                Err(e) => error = Some(format!("the router's connection table cannot be read ({TABLE}: {e})")),
+            }
         }
         let devices: Vec<Value> = flows::by_device(&list)
             .iter()
@@ -144,7 +149,7 @@ impl Shared {
                 v
             })
             .collect();
-        Reply::json(json!({"source": source, "flows": list, "devices": devices, "protocols": protocols}))
+        Reply::json(json!({"source": source, "error": error, "flows": list, "devices": devices, "protocols": protocols}))
     }
 
     pub(super) fn traffic_get(&self, path: &str, query: &str) -> Result<Reply, (u16, String)> {
