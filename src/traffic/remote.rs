@@ -82,11 +82,11 @@ fn base_url(url: &str) -> Result<String, String> {
     Ok(format!("http://{host}{port}"))
 }
 
-fn explain(e: ureq::Error) -> String {
+fn explain(e: crate::http::Error) -> String {
     match e {
-        ureq::Error::Status(401, _) => "the agent refused the password".into(),
-        ureq::Error::Status(404, _) => "no traffic inspector at this address (is the agent up to date?)".into(),
-        ureq::Error::Status(code, r) => read_json(r)
+        crate::http::Error::Status(401, _) => "the agent refused the password".into(),
+        crate::http::Error::Status(404, _) => "no traffic inspector at this address (is the agent up to date?)".into(),
+        crate::http::Error::Status(code, r) => read_json(r)
             .ok()
             .and_then(|v| v["error"].as_str().map(String::from))
             .unwrap_or_else(|| format!("the agent answered HTTP {code}")),
@@ -94,12 +94,12 @@ fn explain(e: ureq::Error) -> String {
     }
 }
 
-fn read_json(r: ureq::Response) -> Result<Value, String> {
+fn read_json(r: crate::http::Response) -> Result<Value, String> {
     serde_json::from_reader(r.into_reader().take(MAX_JSON)).map_err(|e| format!("bad answer from the agent: {e}"))
 }
 
 struct Link {
-    agent: ureq::Agent,
+    agent: crate::http::Agent,
     base: String,
     auth: String,
     since: u64,
@@ -107,7 +107,7 @@ struct Link {
 
 impl Link {
     fn new(base: String, password: &str) -> Link {
-        let agent = ureq::AgentBuilder::new()
+        let agent = crate::http::AgentBuilder::new()
             .timeout_connect(Duration::from_secs(3))
             .timeout(Duration::from_secs(10))
             .redirects(0)
@@ -116,7 +116,7 @@ impl Link {
         Link { agent, base, auth, since: 0 }
     }
 
-    fn get(&self, path: &str) -> Result<ureq::Response, String> {
+    fn get(&self, path: &str) -> Result<crate::http::Response, String> {
         self.agent.get(&format!("{}{path}", self.base)).set("Authorization", &self.auth).call().map_err(explain)
     }
 

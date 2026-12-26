@@ -206,7 +206,7 @@ fn right(ui: &mut Ui, sim: &mut Sim, st: &mut State) {
         let name = if dv.name.len() > 16 { format!("{}…", &dv.name[..14]) } else { dv.name.to_string() };
         ui.painter().text(pos2(cx, row.top() + 58.0), egui::Align2::CENTER_CENTER, name, egui::FontId::proportional(12.5), p.ink);
         ui.painter().text(pos2(cx, row.top() + 76.0), egui::Align2::CENTER_CENTER, fmt_gb(dv.gb24), egui::FontId::proportional(12.0), p.ink3);
-        let hit = ui.interact(tile, ui.id().with(("act", k)), Sense::click());
+        let hit = ui.interact(tile, ui.scope_id().with(("act", k)), Sense::click());
         if hit.clicked() { st.cl_sel = Some(i); st.go(Module::Clients, 0); }
         hit.on_hover_cursor(egui::CursorIcon::PointingHand);
     }
@@ -307,7 +307,7 @@ fn right(ui: &mut Ui, sim: &mut Sim, st: &mut State) {
             ui.horizontal(|ui| {
                 let (r, _) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::hover());
                 icons::device_glyph(ui.painter(), r, dv.kind, ui.visuals().dark_mode);
-                ui.label(rt(dv.name, 13.0, p.ink).strong());
+                ui.label(raw(dv.name, 13.0, p.ink).strong());
             });
             ui.label(rt(format!("{}  {}", if dv.band == Band::Wired { "Wired" } else { "Wi-Fi" }, dv.ip), 13.0, p.ink2));
             ui.label(rt(if dv.band == Band::Wired { "Wired".to_string() } else { format!("{} / {} dBm", dv.band.label(), dv.dbm) }, 13.0, p.ink2));
@@ -349,13 +349,13 @@ pub fn show(ui: &mut Ui, sim: &mut Sim, st: &mut State) {
             add(ui);
         });
     };
-    egui::SidePanel::left("ov_left").exact_width(380.0).resizable(false).frame(egui::Frame::new().fill(p.canvas))
-        .show_inside(ui, |ui| {
+    egui::Panel::left("ov_left").exact_size(380.0).resizable(false).frame(egui::Frame::new().fill(p.canvas))
+        .show(ui, |ui| {
             let r = ui.max_rect();
             ui.painter().line_segment([pos2(r.right(), r.top()), pos2(r.right(), r.bottom())], Stroke::new(1.0, p.hairline));
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| pad(ui, &mut |ui| left(ui, sim, st)));
         });
-    egui::CentralPanel::default().frame(egui::Frame::new().fill(p.canvas)).show_inside(ui, |ui| {
+    egui::CentralPanel::default().frame(egui::Frame::new().fill(p.canvas)).show(ui, |ui| {
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             egui::Frame::new().inner_margin(egui::Margin { left: 32, right: 30, top: 0, bottom: 0 }).show(ui, |ui| {
                 ui.set_width(ui.available_width());
