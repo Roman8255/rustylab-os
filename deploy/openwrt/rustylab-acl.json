@@ -1,0 +1,20 @@
+{
+	"rustylab-speed-test": {
+		"description": "RustyLab OS: internet speed test on the router",
+		"read": {
+			"file": {
+				"/bin/ping -c 5 speed.cloudflare.com": [ "exec" ],
+				"/bin/uclient-fetch -q -T 10 -O /dev/null http://speed.cloudflare.com/__down?bytes=*": [ "exec" ],
+				"/bin/uclient-fetch -q -T 10 -O /dev/null --post-file=/tmp/rustylab-speed.bin http://speed.cloudflare.com/__up": [ "exec" ],
+				"/bin/dd if=/dev/zero of=/tmp/rustylab-speed.bin bs=65536 count=*": [ "exec" ],
+				"/bin/rm -f /tmp/rustylab-speed.bin": [ "exec" ],
+				"/usr/bin/rustylab-os --speed-test latency": [ "exec" ],
+				"/usr/bin/rustylab-os --speed-test download": [ "exec" ],
+				"/usr/bin/rustylab-os --speed-test upload": [ "exec" ]
+			},
+			"ubus": {
+				"file": [ "exec" ]
+			}
+		}
+	}
+}

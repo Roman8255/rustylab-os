@@ -7,6 +7,7 @@
 //!   `cargo build --release --no-default-features`.
 mod openwrt;
 mod server;
+mod speedtest;
 
 #[cfg(feature = "gui")]
 include!("gui_main.rs");
