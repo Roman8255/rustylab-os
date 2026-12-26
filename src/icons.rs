@@ -4,7 +4,7 @@ use egui::{epaint::PathShape, pos2, vec2, Color32, Painter, Pos2, Rect, Shape, S
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Icon {
     Home, Topology, Laptop, Cpu, Clock, Globe, Shield, Gauge, Box, Disk, Gear, Search,
-    Pause, Play, Theme, Grid, Wifi, Menu, Refresh, Check, Plus, Folder, File, Bolt, Cloud,
+    Pause, Play, Theme, Grid, Wifi, Menu, Refresh, Check, Plus, Folder, File, Bolt, Cloud, Traffic,
 }
 
 fn line(p: &Painter, a: Pos2, b: Pos2, s: Stroke) {
@@ -139,6 +139,10 @@ pub fn draw(p: &Painter, icon: Icon, rect: Rect, color: Color32) {
         }
         Icon::Bolt => {
             poly(p, vec![q(2.0, -8.0), q(-5.0, 1.0), q(0.0, 1.0), q(-2.0, 8.0), q(5.0, -1.5), q(0.0, -1.5), q(2.0, -8.0)], s);
+        }
+        Icon::Traffic => {
+            // a signal trace: what the wire is doing
+            poly(p, vec![q(-8.5, 1.0), q(-5.0, 1.0), q(-2.5, -6.5), q(1.5, 7.0), q(4.0, -2.0), q(5.5, 1.0), q(8.5, 1.0)], s);
         }
         Icon::Cloud => {
             poly(p, arc(q(-3.0, 2.0), 4.0 * u, std::f32::consts::PI * 0.5, std::f32::consts::PI * 1.5), s);

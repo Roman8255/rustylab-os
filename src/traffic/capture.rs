@@ -1,0 +1,526 @@
+//! Live capture on the router: `tcpdump` writes pcap to a pipe, we keep the latest packets.
+//!
+//! Off until [`Capture::start`] is called, stops by itself after [`MAX_RUN`], and never
+//! leaves a `tcpdump` behind: stop, the time limit and drop all kill and reap it.
+use super::flows::Store;
+use super::pcap;
+use std::io::Read;
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard};
+use std::time::Duration;
+
+/// A capture stops by itself after this long.
+pub const MAX_RUN: Duration = Duration::from_secs(600);
+/// How much of `tcpdump`'s error output is kept.
+const STDERR_LIMIT: usize = 2048;
+
+/// The running program (or a stand-in) behind a capture.
+pub trait Proc: Send + Sync {
+    /// Ends it and frees its resources. Makes the stream reach its end. Safe to repeat.
+    fn stop(&self);
+    /// What it complained about; asked only after `stop`.
+    fn message(&self) -> String;
+}
+
+/// A started source: pcap bytes plus the handle that ends them.
+pub struct Session {
+    pub out: Box<dyn Read + Send>,
+    pub proc: Arc<dyn Proc>,
+}
+
+/// Where pcap bytes come from. Replaced by a fake in tests.
+pub trait Source: Send + Sync {
+    /// Starts capturing on `iface`, leaving out traffic of `skip_port` (our own).
+    fn open(&self, iface: &str, skip_port: u16) -> Result<Session, String>;
+}
+
+/// The real source: the `tcpdump` program, started without a shell.
+pub struct Tcpdump {
+    pub program: PathBuf,
+}
+
+impl Default for Tcpdump {
+    fn default() -> Self {
+        Tcpdump { program: "tcpdump".into() }
+    }
+}
+
+struct TcpdumpProc {
+    child: Mutex<Child>,
+    stderr: Arc<Mutex<Vec<u8>>>,
+    stderr_done: Mutex<mpsc::Receiver<()>>,
+}
+
+impl Proc for TcpdumpProc {
+    fn stop(&self) {
+        let mut child = lock(&self.child);
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
+    fn message(&self) -> String {
+        // wait a moment for the last words, but never hang on them
+        let _ = lock(&self.stderr_done).recv_timeout(Duration::from_millis(500));
+        String::from_utf8_lossy(&lock(&self.stderr)).trim().to_string()
+    }
+}
+
+impl Drop for TcpdumpProc {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+impl Source for Tcpdump {
+    fn open(&self, iface: &str, skip_port: u16) -> Result<Session, String> {
+        let port = skip_port.to_string();
+        let mut child = Command::new(&self.program)
+            .args(["-i", iface, "-U", "-n", "-w", "-", "-s", "1600", "not", "port", &port])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| match e.kind() {
+                std::io::ErrorKind::NotFound => "tcpdump is not installed (on OpenWrt: opkg update && opkg install tcpdump)".to_string(),
+                _ => format!("cannot start tcpdump: {e}"),
+            })?;
+        let (Some(out), Some(mut err)) = (child.stdout.take(), child.stderr.take()) else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("cannot read from tcpdump".into());
+        };
+        let tail = Arc::new(Mutex::new(Vec::new()));
+        let (done_tx, done_rx) = mpsc::channel();
+        let keep = tail.clone();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 512];
+            // keep draining after the limit, so tcpdump never blocks on a full pipe
+            while let Ok(n @ 1..) = err.read(&mut buf) {
+                let mut k = lock(&keep);
+                let room = STDERR_LIMIT.saturating_sub(k.len()).min(n);
+                k.extend_from_slice(buf.get(..room).unwrap_or_default());
+            }
+            let _ = done_tx.send(());
+        });
+        let proc = TcpdumpProc { child: Mutex::new(child), stderr: tail, stderr_done: Mutex::new(done_rx) };
+        Ok(Session { out: Box::new(out), proc: Arc::new(proc) })
+    }
+}
+
+/// An interface name, never something tcpdump could read as an option.
+pub fn valid_iface(s: &str) -> bool {
+    (1..=15).contains(&s.len()) && !s.starts_with(['-', '.']) && s.chars().all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c))
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+#[derive(Default)]
+struct State {
+    /// Which run this is; lets an old reader or timer notice it is out of date.
+    gen: u64,
+    running: Option<Arc<dyn Proc>>,
+    error: Option<String>,
+}
+
+#[derive(Default)]
+struct Inner {
+    state: Mutex<State>,
+    changed: Condvar,
+}
+
+pub struct Capture {
+    pub store: Arc<Mutex<Store>>,
+    pub iface: String,
+    skip_port: u16,
+    max_run: Duration,
+    source: Arc<dyn Source>,
+    inner: Arc<Inner>,
+    shutting_down: AtomicBool,
+}
+
+impl Capture {
+    pub fn new(source: Arc<dyn Source>, iface: &str, skip_port: u16, max_run: Duration) -> Capture {
+        Capture {
+            store: Arc::default(),
+            iface: iface.to_string(),
+            skip_port,
+            max_run,
+            source,
+            inner: Arc::default(),
+            shutting_down: AtomicBool::new(false),
+        }
+    }
+
+    pub fn running(&self) -> bool {
+        lock(&self.inner.state).running.is_some()
+    }
+
+    /// Why the last run failed, if it did.
+    pub fn error(&self) -> Option<String> {
+        lock(&self.inner.state).error.clone()
+    }
+
+    /// Starts capturing. Does nothing if it already runs.
+    pub fn start(&self) -> Result<(), String> {
+        let mut st = lock(&self.inner.state);
+        if st.running.is_some() || self.shutting_down.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        let opened = if valid_iface(&self.iface) {
+            self.source.open(&self.iface, self.skip_port)
+        } else {
+            Err("bad interface name (set --lan)".to_string())
+        };
+        let session = match opened {
+            Ok(s) => s,
+            Err(e) => {
+                st.error = Some(e.clone());
+                return Err(e);
+            }
+        };
+        st.gen += 1;
+        st.error = None;
+        st.running = Some(session.proc.clone());
+        let gen = st.gen;
+        drop(st);
+
+        let (inner, store, out, proc) = (self.inner.clone(), self.store.clone(), session.out, session.proc);
+        std::thread::spawn(move || read_loop(&inner, &store, gen, out, proc.as_ref()));
+
+        let (inner, max) = (self.inner.clone(), self.max_run);
+        std::thread::spawn(move || {
+            let st = lock(&inner.state);
+            let (mut st, wait) = inner
+                .changed
+                .wait_timeout_while(st, max, |s| s.gen == gen && s.running.is_some())
+                .unwrap_or_else(|e| e.into_inner());
+            if wait.timed_out() && st.gen == gen {
+                let proc = st.running.take();
+                drop(st);
+                if let Some(p) = proc {
+                    p.stop();
+                }
+            }
+        });
+        Ok(())
+    }
+
+    /// Stops capturing; what was captured stays.
+    pub fn stop(&self) {
+        let proc = lock(&self.inner.state).running.take();
+        self.inner.changed.notify_all();
+        if let Some(p) = proc {
+            p.stop();
+        }
+    }
+
+    /// Forgets the captured packets (and an old error). A running capture goes on.
+    pub fn clear(&self) {
+        lock(&self.inner.state).error = None;
+        lock(&self.store).clear();
+    }
+}
+
+impl Drop for Capture {
+    fn drop(&mut self) {
+        self.shutting_down.store(true, Ordering::Relaxed);
+        self.stop();
+    }
+}
+
+fn read_loop(inner: &Inner, store: &Mutex<Store>, gen: u64, out: Box<dyn Read + Send>, proc: &dyn Proc) {
+    let current = |st: &State| st.gen == gen && st.running.is_some();
+    // reading the header blocks until the program has written it, hence here and not in `start`
+    let failed = match pcap::Reader::new(std::io::BufReader::with_capacity(64 << 10, out)) {
+        Err(e) => Some(e),
+        Ok(mut r) => loop {
+            match r.next_packet() {
+                Ok(Some(p)) => {
+                    let st = lock(&inner.state);
+                    if !current(&st) {
+                        break None;
+                    }
+                    lock(store).push(p);
+                }
+                Ok(None) => break None,
+                Err(e) => break Some(e),
+            }
+        },
+    };
+    if !current(&lock(&inner.state)) {
+        return; // we asked for it
+    }
+    // It ended on its own: that is always an error. Its own words explain it best.
+    proc.stop();
+    let said = proc.message();
+    let text = match (said.is_empty(), failed) {
+        (false, _) => format!("tcpdump: {said}"),
+        (true, Some(e)) => e,
+        (true, None) => "tcpdump ended unexpectedly".to_string(),
+    };
+    let mut st = lock(&inner.state);
+    if current(&st) {
+        st.running = None;
+        st.error = Some(text);
+        inner.changed.notify_all();
+    }
+}
+
+/// A source fed by hand, for tests here and in the server.
+#[cfg(test)]
+pub mod fake {
+    use super::*;
+
+    pub type Feed = mpsc::Sender<Vec<u8>>;
+
+    /// Bytes arrive when the test sends them; the reader blocks in between.
+    #[derive(Default)]
+    pub struct FakeSource {
+        /// The feed of the latest run; `stop` takes it away, which ends the stream.
+        pub feed: Arc<Mutex<Option<Feed>>>,
+        pub opened: Arc<Mutex<Vec<(String, u16)>>>,
+        /// Sent at once after opening.
+        pub first: Vec<u8>,
+    }
+
+    struct Pipe(mpsc::Receiver<Vec<u8>>, Vec<u8>);
+
+    impl Read for Pipe {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            while self.1.is_empty() {
+                match self.0.recv() {
+                    Ok(v) => self.1 = v,
+                    Err(_) => return Ok(0),
+                }
+            }
+            let n = buf.len().min(self.1.len());
+            buf[..n].copy_from_slice(&self.1[..n]);
+            self.1.drain(..n);
+            Ok(n)
+        }
+    }
+
+    /// Ends run number `.2`, and only that one.
+    struct FakeProc(Arc<Mutex<Option<Feed>>>, Arc<Mutex<Vec<(String, u16)>>>, usize);
+
+    impl Proc for FakeProc {
+        fn stop(&self) {
+            if lock(&self.1).len() == self.2 {
+                lock(&self.0).take();
+            }
+        }
+        fn message(&self) -> String {
+            String::new()
+        }
+    }
+
+    impl Source for FakeSource {
+        fn open(&self, iface: &str, skip_port: u16) -> Result<Session, String> {
+            let run = {
+                let mut o = lock(&self.opened);
+                o.push((iface.to_string(), skip_port));
+                o.len()
+            };
+            let (tx, rx) = mpsc::channel();
+            if !self.first.is_empty() {
+                let _ = tx.send(self.first.clone());
+            }
+            *lock(&self.feed) = Some(tx);
+            let proc = FakeProc(self.feed.clone(), self.opened.clone(), run);
+            Ok(Session { out: Box::new(Pipe(rx, Vec::new())), proc: Arc::new(proc) })
+        }
+    }
+
+    pub fn header() -> Vec<u8> {
+        let mut v = Vec::new();
+        v.extend(0xa1b2c3d4u32.to_le_bytes());
+        v.extend(2u16.to_le_bytes());
+        v.extend(4u16.to_le_bytes());
+        for x in [0u32, 0, 1600, 1] {
+            v.extend(x.to_le_bytes());
+        }
+        v
+    }
+
+    /// One record holding `frame`, stamped at second `sec`.
+    pub fn record(sec: u32, frame: &[u8]) -> Vec<u8> {
+        let mut v = Vec::new();
+        for x in [sec, 0, frame.len() as u32, frame.len() as u32] {
+            v.extend(x.to_le_bytes());
+        }
+        v.extend_from_slice(frame);
+        v
+    }
+
+    /// Ethernet + IPv4 + UDP from 10.0.0.10 to 192.0.2.53 port 53.
+    pub fn udp_frame(src_port: u16) -> Vec<u8> {
+        let mut f = vec![0x02, 0, 0, 0, 0, 1, 0x02, 0, 0, 0, 0, 2, 0x08, 0x00];
+        f.extend([0x45, 0, 0, 32, 0, 0, 0, 0, 64, 17, 0, 0, 10, 0, 0, 10, 192, 0, 2, 53]);
+        f.extend(src_port.to_be_bytes());
+        f.extend([0, 53, 0, 12, 0, 0, 1, 2, 3, 4]);
+        f
+    }
+
+    /// Waits until `ok` holds, for at most five seconds.
+    pub fn wait_for(mut ok: impl FnMut() -> bool) -> bool {
+        let end = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < end {
+            if ok() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fake::*;
+    use super::*;
+
+    fn capture(first: Vec<u8>, max: Duration) -> (Capture, Arc<Mutex<Option<Feed>>>, Arc<Mutex<Vec<(String, u16)>>>) {
+        let src = FakeSource { first, ..Default::default() };
+        let (feed, opened) = (src.feed.clone(), src.opened.clone());
+        (Capture::new(Arc::new(src), "br-lan", 4180, max), feed, opened)
+    }
+
+    fn send(feed: &Mutex<Option<Feed>>, bytes: Vec<u8>) {
+        lock(feed).as_ref().expect("running").send(bytes).unwrap();
+    }
+
+    #[test]
+    fn interface_names_are_checked() {
+        assert!(valid_iface("br-lan") && valid_iface("eth0.2"));
+        for bad in ["", "-w", "a b", "a;b", "../x", "abcdefghijklmnop", "é"] {
+            assert!(!valid_iface(bad), "{bad:?}");
+        }
+        let c = Capture::new(Arc::new(FakeSource::default()), "-Z", 4180, MAX_RUN);
+        assert!(c.start().is_err() && !c.running() && c.error().is_some());
+    }
+
+    #[test]
+    fn off_until_started_then_reads_until_stopped() {
+        let mut first = header();
+        first.extend(record(1, &udp_frame(1000)));
+        let (c, feed, opened) = capture(first, MAX_RUN);
+        assert!(!c.running() && lock(&opened).is_empty());
+        c.start().unwrap();
+        c.start().unwrap(); // already running: nothing new
+        assert_eq!(*lock(&opened), vec![("br-lan".to_string(), 4180)]);
+        assert!(wait_for(|| lock(&c.store).packets().len() == 1), "first packet");
+        send(&feed, record(2, &udp_frame(1001)));
+        assert!(wait_for(|| lock(&c.store).packets().len() == 2), "second packet");
+        c.stop(); // the reader is blocked here with nothing to read
+        assert!(!c.running());
+        assert!(lock(&feed).is_none(), "the source was told to stop");
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(c.error(), None, "a requested stop is not an error");
+        assert_eq!(lock(&c.store).packets().len(), 2);
+        c.clear();
+        assert!(lock(&c.store).packets().is_empty());
+    }
+
+    #[test]
+    fn stops_by_itself_even_without_packets() {
+        let (c, feed, _) = capture(Vec::new(), Duration::from_millis(100));
+        c.start().unwrap();
+        assert!(c.running());
+        assert!(wait_for(|| !c.running() && lock(&feed).is_none()));
+        assert_eq!(c.error(), None);
+    }
+
+    #[test]
+    fn an_old_run_does_not_touch_a_new_one() {
+        let (c, feed, _) = capture(header(), MAX_RUN);
+        for _ in 0..20 {
+            c.start().unwrap();
+            c.stop();
+        }
+        c.start().unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(c.running() && c.error().is_none());
+        send(&feed, record(1, &udp_frame(1)));
+        assert!(wait_for(|| lock(&c.store).packets().len() == 1));
+    }
+
+    #[test]
+    fn drop_stops_the_source() {
+        let (c, feed, _) = capture(header(), MAX_RUN);
+        c.start().unwrap();
+        drop(c);
+        assert!(lock(&feed).is_none());
+    }
+
+    #[test]
+    fn a_stream_that_ends_by_itself_is_an_error() {
+        let (c, feed, _) = capture(header(), MAX_RUN);
+        c.start().unwrap();
+        lock(&feed).take();
+        assert!(wait_for(|| c.error().is_some()));
+        assert!(!c.running());
+    }
+
+    #[cfg(unix)]
+    mod process {
+        use super::*;
+        use std::os::unix::fs::PermissionsExt;
+
+        fn script(tag: &str, body: &str) -> PathBuf {
+            let p = std::env::temp_dir().join(format!("rustylab-tcpdump-{}-{tag}", std::process::id()));
+            std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            p
+        }
+
+        fn real(program: PathBuf, max: Duration) -> Capture {
+            Capture::new(Arc::new(Tcpdump { program }), "br-lan", 4180, max)
+        }
+
+        fn alive(pid: &str) -> bool {
+            Command::new("kill").args(["-0", pid]).stderr(Stdio::null()).status().unwrap().success()
+        }
+
+        #[test]
+        fn a_missing_program_is_named() {
+            let c = real("/nonexistent/tcpdump".into(), MAX_RUN);
+            assert!(c.start().unwrap_err().contains("not installed"));
+            assert!(c.error().unwrap().contains("tcpdump") && !c.running());
+        }
+
+        #[test]
+        fn its_error_output_reaches_the_status() {
+            let c = real(script("denied", "echo 'br-lan: You don'\\''t have permission to capture' >&2\nhead -c 100000 /dev/zero >&2\nexit 1"), MAX_RUN);
+            c.start().unwrap();
+            assert!(wait_for(|| c.error().is_some()));
+            let e = c.error().unwrap();
+            assert!(e.contains("permission"), "{e}");
+            assert!(e.len() < STDERR_LIMIT + 64 && !c.running());
+        }
+
+        #[test]
+        fn stop_drop_and_the_time_limit_kill_and_reap_the_process() {
+            for (tag, how) in [("stop", 0), ("drop", 1), ("limit", 2)] {
+                let pidfile = std::env::temp_dir().join(format!("rustylab-pid-{}-{tag}", std::process::id()));
+                let _ = std::fs::remove_file(&pidfile);
+                let body = format!("echo $$ > '{0}.tmp'\nmv '{0}.tmp' '{0}'\nexec sleep 60", pidfile.display());
+                let c = real(script(tag, &body), if how == 2 { Duration::from_secs(1) } else { MAX_RUN });
+                c.start().unwrap();
+                assert!(wait_for(|| pidfile.exists()), "{tag}: not started");
+                let pid = std::fs::read_to_string(&pidfile).unwrap().trim().to_string();
+                assert!(alive(&pid));
+                match how {
+                    0 => c.stop(),
+                    1 => drop(c),
+                    _ => assert!(wait_for(|| !c.running())),
+                }
+                // a zombie would still answer `kill -0`, so this also checks reaping
+                assert!(wait_for(|| !alive(&pid)), "{tag}: still there");
+            }
+        }
+    }
+}

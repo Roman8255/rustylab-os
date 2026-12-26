@@ -6,20 +6,30 @@ pub mod hardware;
 pub mod overview;
 pub mod policy;
 pub mod proxy;
+pub mod router;
 pub mod settings;
 pub mod speed;
 pub mod timeline;
 pub mod topology;
+pub mod traffic;
 
 use crate::sim::Sim;
 use crate::{Module, State};
 
 pub fn show(ui: &mut egui::Ui, sim: &mut Sim, st: &mut State) {
     let tab = st.tab[st.module.idx()];
+    if st.module == Module::Settings {
+        return settings::show(ui, sim, st);
+    }
+    // real data only, unless the sample home was asked for
+    if !st.sample {
+        return router::real(ui, sim, st);
+    }
     match st.module {
         Module::Overview => overview::show(ui, sim, st),
         Module::Topology => topology::show(ui, sim, st, tab),
         Module::Clients => clients::show(ui, sim, st, tab),
+        Module::Traffic => traffic::show(ui, sim, st, tab),
         Module::Hardware => hardware::show(ui, sim, st, tab),
         Module::Timeline => timeline::show(ui, sim, st),
         Module::Proxy => proxy::show(ui, sim, st, tab),
