@@ -26,6 +26,7 @@ function keyed(box,items,key,make,draw){
   for(const i of items){const k=String(key(i));let n=old.get(k);
     if(n)old.delete(k);else{n=make(i);n.dataset.key=k}
     draw(n,i);if(n===at)at=at.nextElementSibling;else box.insertBefore(n,at)}
+  while(at){const n=at.nextElementSibling;at.remove();at=n} // two with one key
 }
 
 // ---- messages and questions
@@ -73,12 +74,12 @@ const conn={state:"start",seen:null,tried:0,trouble:"",
 const getJson=path=>conn.ask(path,null,20000);
 const send=(path,body)=>conn.ask(path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)},150000);
 // Sends an action and tells how it went. ask: a question, or {text,ok,danger,lost}; lost is said in place
-// of "Done", also when the connection drops as expected. True when the router carried it out.
+// of "Done", also when the connection drops as expected (not when the router was away already). True when the router carried it out.
 async function post(path,body,ask){
   if(ask&&!await question(ask))return false;
-  let done=false;
+  const there=conn.state==="ok"||conn.state==="slow";let done=false;
   try{const j=await send(path,body);done=true;say(j.note?"Done. "+j.note:ask&&ask.lost||"Done",false,!!j.note)}
-  catch(e){if(e.net&&ask&&ask.lost)say(ask.lost);
+  catch(e){if(e.net&&there&&ask&&ask.lost)say(ask.lost);
     else say(e.net?"No answer from the router. The action may still have been carried out.":"Failed: "+e.message,true)}
   await refresh();return done;
 }

@@ -1,6 +1,7 @@
 "use strict";
 {
 let hist=[];
+const ABOUT=[$("spd").textContent,$("spdnote").textContent];
 // Upload goes up in blue, download goes down in green: one 2 px bar per sample, newest on the right.
 // A sample that is missing leaves a gap; a real zero is a line of 1 px.
 function chart(){
@@ -18,11 +19,12 @@ function chart(){
 function speed(s){
   const o=$("spd"),n=$("spdnote"),b=$("spdgo"),num=(v,f)=>v==null?NONE:f(v);
   b.disabled=!!s.running;setText(b,s.running?"Testing…":s.result||s.error?"Run again":"Start test");
-  if(s.running)setText(o,"Testing "+s.running.part+(s.running.mbps==null?"…":": "+rate(s.running.mbps)));
+  if(s.running){setText(o,"Testing "+s.running.part+(s.running.mbps==null?"…":": "+rate(s.running.mbps)));setText(n,ABOUT[1])}
   else if(s.error){setText(o,"The test failed");setText(n,s.error)}
   else if(s.result){const r=s.result;
     o.replaceChildren(el("span","↓ "+num(r.down_mbps,rate),"down")," ",el("span","↑ "+num(r.up_mbps,rate),"up")," "+num(r.latency_ms,v=>v.toFixed(1)+" ms"));
     setText(n,r.problem||"Measured on this device.")}
+  else{setText(o,ABOUT[0]);setText(n,ABOUT[1])}
 }
 const time=u=>{const d=Math.floor(u/86400);return(d?d+"d ":"")+Math.floor(u/3600)%24+"h "+Math.floor(u/60)%60+"m"};
 const known=(v,f)=>v==null||v===""?NONE:f?f(v):v;
