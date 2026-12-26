@@ -1,7 +1,8 @@
 //! HTTP requests and responses of a followed plaintext stream.
 use super::follow::Conversation;
 
-const MAX_EXCHANGES: usize = 100;
+/// Most requests listed for one connection.
+pub const MAX_EXCHANGES: usize = 100;
 const MAX_HEAD: usize = 16 * 1024;
 const MAX_TEXT: usize = 200;
 
@@ -30,8 +31,13 @@ struct Side {
     at: usize,
 }
 
+/// Printable ASCII; a longer text ends with an ellipsis.
 fn text(b: &[u8]) -> String {
-    b.iter().take(MAX_TEXT).map(|&c| if (0x20..0x7f).contains(&c) { c as char } else { '.' }).collect()
+    let mut out: String = b.iter().take(MAX_TEXT).map(|&c| if (0x20..0x7f).contains(&c) { c as char } else { '.' }).collect();
+    if b.len() > MAX_TEXT {
+        out.push('…');
+    }
+    out
 }
 
 /// The first line and the headers of one message.
@@ -277,6 +283,12 @@ mod tests {
         t.send(true, ACK, &[]);
         let x = exchanges(&t.follow());
         assert_eq!((x[0].bytes, x[1].status), (Some(30), Some(204)));
+        // a very long target says that it was cut
+        let mut t = Talk::new(80);
+        t.open();
+        t.send(true, PSH, format!("GET /{} HTTP/1.1\r\n\r\n", "a".repeat(300)).as_bytes());
+        let x = exchanges(&t.follow());
+        assert_eq!((x[0].target.chars().count(), x[0].target.ends_with('…')), (MAX_TEXT + 1, true));
         // without the start there is nothing to pair
         let mut t = Talk::new(80);
         t.send(true, PSH, b"GET /a HTTP/1.1\r\n\r\n");

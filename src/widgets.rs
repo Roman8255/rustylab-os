@@ -8,6 +8,39 @@ pub fn rt(s: impl Into<String>, size: f32, color: Color32) -> RichText {
     RichText::new(crate::i18n::tr(&s.into())).size(size).color(color)
 }
 
+/// Text from outside (names of devices and containers, router answers): shown as it is.
+/// `rt` would translate a device that happens to be called "Console".
+pub fn raw(s: impl Into<String>, size: f32, color: Color32) -> RichText {
+    RichText::new(s).size(size).color(color)
+}
+
+/// Outline of the control that the keyboard would press now.
+pub fn focus_ring(ui: &Ui, rect: Rect, radius: f32, resp: &Response) {
+    if resp.has_focus() {
+        ui.painter().rect_stroke(rect, radius, Stroke::new(2.0, pal(ui).blue), StrokeKind::Outside);
+    }
+}
+
+pub fn text_width(ui: &Ui, s: &str, size: f32) -> f32 {
+    ui.painter().layout_no_wrap(s.into(), FontId::proportional(size), Color32::WHITE).size().x
+}
+
+/// The text, cut with `…` when it is wider than `max`.
+pub fn fit(ui: &Ui, s: &str, size: f32, max: f32) -> String {
+    if text_width(ui, s, size) <= max {
+        return s.into();
+    }
+    let mut cut: Vec<char> = s.chars().collect();
+    while cut.len() > 1 {
+        cut.pop();
+        let short = format!("{}…", cut.iter().collect::<String>().trim_end());
+        if text_width(ui, &short, size) <= max {
+            return short;
+        }
+    }
+    "…".into()
+}
+
 pub fn title(ui: &mut Ui, s: &str) {
     let p = pal(ui);
     ui.label(rt(s, 15.0, p.ink).strong());
@@ -45,13 +78,18 @@ pub fn kv(ui: &mut Ui, label: &str, value: RichText) {
         ui.set_min_height(24.0);
         ui.label(rt(label, 13.0, p.ink2));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.label(value);
+            ui.add(egui::Label::new(value).truncate());
         });
     });
 }
 
 pub fn val(ui: &Ui, s: impl Into<String>) -> RichText {
     rt(s, 13.0, pal(ui).ink)
+}
+
+/// Like `val`, for a value that comes from outside.
+pub fn raw_val(ui: &Ui, s: impl Into<String>) -> RichText {
+    raw(s, 13.0, pal(ui).ink)
 }
 
 pub fn link(ui: &mut Ui, s: &str) -> Response {
@@ -75,7 +113,9 @@ pub fn button(ui: &mut Ui, s: &str, primary: bool) -> Response {
     let p = pal(ui);
     let (fg, bg, stroke) = if primary { (Color32::WHITE, p.blue, Stroke::NONE) } else { (p.ink, p.surface, Stroke::new(1.0, p.border)) };
     let btn = egui::Button::new(rt(s, 13.0, fg).strong()).fill(bg).stroke(stroke).corner_radius(CornerRadius::same(9)).min_size(vec2(0.0, 32.0));
-    ui.add(btn).on_hover_cursor(egui::CursorIcon::PointingHand)
+    let r = ui.add(btn);
+    focus_ring(ui, r.rect, 9.0, &r);
+    r.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// Inset segmented control. Returns true when the selection changed.
@@ -101,6 +141,7 @@ pub fn seg(ui: &mut Ui, sel: &mut usize, labels: &[&str], full: bool) -> bool {
         }
         let col = if *sel == i { p.ink } else { p.ink2 };
         ui.painter().text(r.center(), Align2::CENTER_CENTER, crate::i18n::tr(l), font.clone(), col);
+        focus_ring(ui, r, 8.0, &resp);
         if resp.clicked() && *sel != i {
             *sel = i;
             changed = true;
@@ -137,6 +178,7 @@ pub fn icon_button(ui: &mut Ui, icon: Icon, active: bool, tip: &str) -> Response
         ui.painter().rect_filled(r, 9.0, if active { p.selected } else { p.hover });
     }
     icons::draw(ui.painter(), icon, r.shrink(6.0), if active { p.blue } else { p.ink2 });
+    focus_ring(ui, r.shrink(1.0), 9.0, &resp);
     resp.on_hover_text(crate::i18n::tr(tip)).on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 

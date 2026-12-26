@@ -31,6 +31,46 @@ pub fn connect(config: &Config) -> Result<Box<dyn Connector>, String> {
     Ok(Box::new(Ont::new(config)?))
 }
 
+/// Whose byte counters are shown. The two count from different numbers.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Source {
+    Internet,
+    FibrePort,
+}
+
+/// The counters of the source used before. Failed readings of it stay unknown instead of
+/// borrowing the other one's numbers; after three in a row the source is chosen anew.
+#[derive(Default)]
+struct Counters {
+    source: Option<Source>,
+    missed: u32,
+}
+
+type Bytes = (Option<u64>, Option<u64>);
+
+impl Counters {
+    fn pick(&mut self, internet: Bytes, port: Bytes) -> Bytes {
+        let complete = |b: Bytes| b.0.is_some() && b.1.is_some();
+        // some firmware lists the connection but never counts it
+        let counts = complete(internet) && internet != (Some(0), Some(0));
+        let source = *self.source.get_or_insert(match () {
+            _ if counts => Source::Internet,
+            _ if port != (None, None) => Source::FibrePort,
+            _ => return (None, None),
+        });
+        let found = match source {
+            Source::Internet if complete(internet) => internet,
+            Source::Internet => (None, None),
+            Source::FibrePort => port,
+        };
+        self.missed = if found == (None, None) { self.missed + 1 } else { 0 };
+        if self.missed >= 3 {
+            *self = Counters::default();
+        }
+        found
+    }
+}
+
 struct Ont {
     agent: crate::http::Agent,
     base: String,
@@ -41,7 +81,8 @@ struct Ont {
     model: Option<String>,
     logged: Vec<&'static str>,
     /// The counters of the reading before, to tell the log once how they move.
-    before: Option<(Option<u64>, Option<u64>)>,
+    before: Option<Bytes>,
+    counters: Counters,
 }
 
 impl Ont {
@@ -53,7 +94,7 @@ impl Ont {
         // Redirects are not followed, so the login never travels to another address.
         let agent = crate::http::AgentBuilder::new().redirects(0).timeout(Duration::from_secs(8)).build();
         let user = if config.user.is_empty() { "root".into() } else { config.user.clone() };
-        Ok(Ont { agent, base: format!("http://{host}"), user, password: config.password.clone(), session: None, refused: None, model: None, logged: Vec::new(), before: None })
+        Ok(Ont { agent, base: format!("http://{host}"), user, password: config.password.clone(), session: None, refused: None, model: None, logged: Vec::new(), before: None, counters: Counters::default() })
     }
 
     fn request(&self, method: &str, path: &str, cookie: &str, form: &[(&str, &str)]) -> Result<(u16, Vec<String>, String), String> {
@@ -149,10 +190,7 @@ impl Ont {
         wan.push_str(&traffic);
         let wan_ip_found = wan_ip(&wan);
         // the internet connection's own counters, else those of the fibre port
-        let (wan_rx_bytes, wan_tx_bytes) = match counters(&traffic, "WanEthStats") {
-            (Some(rx), Some(tx)) if rx > 0 || tx > 0 => (Some(rx), Some(tx)),
-            _ => counters(&optics, "stStats"),
-        };
+        let (wan_rx_bytes, wan_tx_bytes) = self.counters.pick(counters(&traffic, "WanEthStats"), counters(&optics, "stStats"));
         let status = Status {
             model: self.model.clone().or_else(|| field(&device, "modelname")),
             uptime_s: ["dev_uptime", "uptime"].iter().find_map(|n| variable(&info, n)?.parse().ok()).filter(|s| *s > 0),
@@ -182,7 +220,7 @@ impl Ont {
 }
 
 /// (received, sent) bytes added up over the internet connections, when the page has them.
-fn counters(page: &str, name: &str) -> (Option<u64>, Option<u64>) {
+fn counters(page: &str, name: &str) -> Bytes {
     let records = records(page, name);
     let sum = |words: [&str; 2]| {
         let values: Option<Vec<u64>> = records.iter().map(|r| r.iter().find(|(k, _)| words.iter().all(|w| k.contains(w)))?.1.parse().ok()).collect();
@@ -412,6 +450,22 @@ new USERDevice("d","192\x2e0\x2e2\x2e11","02:00:00:00:00:02","LAN2","DHCP","","O
         assert_eq!((c.len(), c[0].name.as_str(), c[0].ip.as_str(), c[0].mac.as_str()), (1, "pc, (old)", "192.0.2.10", "02:00:00:00:00:01"));
         ont.poll().unwrap();
         assert_eq!(seen.lock().unwrap().iter().filter(|r| r.as_str() == "POST /login.cgi").count(), 1);
+    }
+
+    #[test]
+    fn a_failed_reading_never_borrows_the_other_counter() {
+        let (none, zero) = ((None, None), (Some(0), Some(0)));
+        let (wan, port) = ((Some(500), Some(70)), (Some(9_000_000), Some(8_000_000)));
+        let mut c = Counters::default();
+        assert_eq!(c.pick(none, none), none);
+        assert_eq!(c.pick(wan, port), wan);
+        assert_eq!(c.pick(none, port), none);
+        assert_eq!(c.pick(zero, port), zero, "a counter that started again");
+        assert_eq!((c.pick(none, port), c.pick(none, port), c.pick(none, port)), (none, none, none));
+        assert_eq!(c.pick(none, port), port, "gone for good: the other source, after a gap");
+        assert_eq!(c.pick(wan, port), port);
+        // firmware that lists the connection without counting it
+        assert_eq!(Counters::default().pick(zero, port), port);
     }
 
     #[test]

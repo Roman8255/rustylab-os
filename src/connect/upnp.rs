@@ -36,9 +36,7 @@ const WAN: [&str; 3] = [
 ];
 
 pub fn connect(config: &Config) -> Result<Box<dyn Connector>, String> {
-    let mut upnp = Upnp::new(&config.host, HTTP_TIMEOUT)?;
-    upnp.ensure_found()?;
-    Ok(Box::new(upnp))
+    Ok(Box::new(Upnp::new(&config.host, HTTP_TIMEOUT)?))
 }
 
 /// The one router this connector talks to: the name the user gave and the addresses behind it,
@@ -559,6 +557,21 @@ mod tests {
         // `ctl/ip` is relative to the description's folder.
         assert!(seen.contains(&"/igd/ctl/ip GetExternalIPAddress".to_string()), "{seen:?}");
         assert!(seen.contains(&"/ctl/common GetTotalBytesSent".to_string()), "{seen:?}");
+    }
+
+    #[test]
+    fn a_router_that_is_off_at_the_start_is_found_later() {
+        let ready = std::sync::atomic::AtomicBool::new(false);
+        let router = fake(Box::new(move |path, action| match path {
+            "/desc.xml" if !ready.swap(true, std::sync::atomic::Ordering::Relaxed) => ("503 Not Ready", String::new(), String::new()),
+            "/desc.xml" => ok(description(&usual_services())),
+            _ => soap_answer(action),
+        }));
+        let config = Config { host: format!("{}/desc.xml", router.base), ..Config::default() };
+        let mut upnp = connect(&config).unwrap();
+        assert!(router.seen.lock().unwrap().is_empty(), "connecting asks nothing yet");
+        assert!(upnp.poll().is_err());
+        assert_eq!(upnp.poll().unwrap().wan_rx_bytes, Some(4_000_000_000));
     }
 
     #[test]

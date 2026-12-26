@@ -485,7 +485,7 @@ mod tests {
     #[test]
     fn a_slow_list_of_services_holds_up_nobody_else() {
         let (end, wait) = channel();
-        let fake = Fake::default().on("uci commit firewall", "").on("/etc/init.d/firewall reload", "");
+        let fake = Fake::default().on("uci show firewall", "").on("uci commit firewall", "").on("/etc/init.d/firewall reload", "");
         let (addr, _) = start(host("api-slow", Box::new(Slow("ubus call rc list", Mutex::new(wait), fake.clone())), Default::default()), "pw".into(), "127.0.0.1:0").unwrap();
         let slow = std::thread::spawn(move || get_json(addr, "/api/services"));
         for _ in 0..500 {

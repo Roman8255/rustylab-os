@@ -1,0 +1,465 @@
+//! Draws the pages of a connected router without a window and looks at what is on the screen.
+use super::{console, router};
+use crate::connect::{worker::Live, Client, Kind, Status};
+use crate::openwrt::{Cmd, ContainerInfo, Lease, Real, Snapshot};
+use crate::sim::Sim;
+use crate::{i18n, search, theme, Module, State};
+use egui::{pos2, vec2, Color32, Event, Key, Pos2, Rect, Shape};
+use std::time::Instant;
+
+struct Text {
+    text: String,
+    rect: Rect,
+    clip: Rect,
+}
+
+/// The window without its title bar: menu, page, search and dialog.
+struct Screen {
+    ctx: egui::Context,
+    size: egui::Vec2,
+    shapes: Vec<egui::epaint::ClippedShape>,
+}
+
+/// The smallest window, but high enough to draw every row.
+const SMALL: egui::Vec2 = vec2(980.0, 2000.0);
+
+impl Screen {
+    fn new(size: egui::Vec2) -> Screen {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx, false);
+        Screen { ctx, size, shapes: Vec::new() }
+    }
+
+    fn draw(&mut self, sim: &mut Sim, st: &mut State, events: Vec<Event>) {
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)), events, focused: true, ..Default::default() };
+        let out = crate::draw_frame(&self.ctx, input, |ui| {
+            let ctx = &ui.ctx().clone();
+            router::leave_empty_page(sim, st);
+            egui::Panel::left("rail").exact_size(if st.rail_open { 232.0 } else { 58.0 }).resizable(false).frame(egui::Frame::new()).show(ui, |ui| crate::App::rail(ui, sim, st));
+            egui::CentralPanel::default().frame(egui::Frame::new()).show(ui, |ui| super::show(ui, sim, st));
+            search::handle_shortcut(ctx, st);
+            search::show(ctx, sim, st);
+            console::confirm_dialog(ctx, sim, st);
+        });
+        self.shapes = out.shapes;
+    }
+
+    /// Frames until the layout is final.
+    fn settle(&mut self, sim: &mut Sim, st: &mut State) {
+        for _ in 0..3 {
+            self.draw(sim, st, vec![]);
+        }
+    }
+
+    fn texts(&self) -> Vec<Text> {
+        fn walk(shape: &Shape, clip: Rect, out: &mut Vec<Text>) {
+            match shape {
+                Shape::Text(t) if !t.galley.text().is_empty() => out.push(Text { text: t.galley.text().into(), rect: t.visual_bounding_rect(), clip }),
+                Shape::Vec(v) => v.iter().for_each(|s| walk(s, clip, out)),
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        self.shapes.iter().for_each(|c| walk(&c.shape, c.clip_rect, &mut out));
+        out
+    }
+
+    fn shown(&self) -> String {
+        self.texts().into_iter().map(|t| t.text + "\n").collect()
+    }
+
+    fn click(&mut self, sim: &mut Sim, st: &mut State, text: &str) {
+        let pos = self.texts().iter().find(|t| t.text == text).unwrap_or_else(|| panic!("no {text}: {}", self.shown())).rect.center();
+        self.click_at(sim, st, pos);
+    }
+
+    fn click_at(&mut self, sim: &mut Sim, st: &mut State, pos: Pos2) {
+        let button = |pressed| Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        self.draw(sim, st, vec![Event::PointerMoved(pos)]);
+        self.draw(sim, st, vec![button(true)]);
+        self.draw(sim, st, vec![button(false)]);
+        self.draw(sim, st, vec![]);
+    }
+
+    fn key(&mut self, sim: &mut Sim, st: &mut State, key: Key) {
+        let event = |pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Default::default() };
+        self.draw(sim, st, vec![event(true)]);
+        self.draw(sim, st, vec![event(false)]);
+    }
+
+    /// Outlines of the control that has the keyboard.
+    fn focus_rings(&self) -> usize {
+        fn count(s: &Shape) -> usize {
+            match s {
+                Shape::Rect(r) if r.stroke.width == 2.0 && r.stroke.color == theme::LIGHT.blue => 1,
+                Shape::Vec(v) => v.iter().map(count).sum(),
+                _ => 0,
+            }
+        }
+        self.shapes.iter().map(|c| count(&c.shape)).sum()
+    }
+}
+
+fn client(name: &str, n: u8, link: &str) -> Client {
+    Client { name: name.into(), ip: format!("192.168.100.{n}"), mac: format!("02:00:00:00:00:{n:02x}"), rx_bytes: None, tx_bytes: None, link: link.into() }
+}
+
+fn state(kind: Option<Kind>, results: Vec<Result<Status, String>>) -> State {
+    let mut live = Live::default();
+    results.into_iter().for_each(|r| live.update(r, Instant::now()));
+    State { rt: Some((kind, live)), gw_name: "gw-1".into(), ..State::default() }
+}
+
+fn openwrt() -> (Sim, State) {
+    let lease = |name: &str, n: u8| Lease { hostname: name.into(), ip: format!("192.168.100.{n}"), mac: format!("02:00:00:00:00:{n:02x}") };
+    let container = |name: &str, running: bool, status: &str| ContainerInfo { name: name.into(), image: "example/web".into(), running, port: String::new(), status: status.into() };
+    let snap = Snapshot {
+        hostname: "gw-1".into(),
+        model: "Example Box 3000".into(),
+        uptime_s: 93_784,
+        load1: 0.42,
+        mem_total: 16_200_000_000,
+        mem_free: 9_000_000_000,
+        rx_bytes: Some(5_000_000_000),
+        tx_bytes: Some(900_000_000),
+        wan_ip: Some("203.0.113.77".into()),
+        temp_c: Some(46.0),
+        leases: Some(vec![lease("Console", 10), lease("a-very-long-device-name-of-the-living-room", 121), lease("", 12)]),
+        paused: Some(vec!["02:00:00:00:00:0c".into()]),
+        containers: Some(vec![container("Settings", true, "Up 3 hours"), container("a-long-container-name-for-backups", false, "Exited (0) 1 hour ago")]),
+        ..Default::default()
+    };
+    let st = state(None, vec![Ok(router::from_openwrt(&snap)), Ok(router::from_openwrt(&snap))]);
+    let mut sim = Sim::new();
+    sim.real = Some(Real::new(snap));
+    (sim, st)
+}
+
+fn fibre() -> State {
+    let status = Status {
+        model: Some("Example Fibre".into()),
+        uptime_s: Some(93_784),
+        wan_ip: Some("203.0.113.77".into()),
+        wan_rx_bytes: Some(5_000_000_000),
+        wan_tx_bytes: Some(900_000_000),
+        clients: Some(vec![client("Console", 10, "LAN2"), client("tablet-of-the-upper-floor", 11, "Wi-Fi SSID1")]),
+        extra: vec![("Processor", "7%".into()), ("Memory used", "41%".into()), ("Software version", "V5R020C00S115-example".into()), ("Optical signal received", "-19.5 dBm".into())],
+        ..Default::default()
+    };
+    state(Some(Kind::HuaweiOnt), vec![Ok(status.clone()), Ok(status)])
+}
+
+const REAL_PAGES: [Module; 4] = [Module::Overview, Module::Clients, Module::Docker, Module::Console];
+
+#[test]
+fn everything_fits_the_smallest_window() {
+    for lang in 0..i18n::LANGS.len() {
+        i18n::set(lang);
+        for rail_open in [false, true] {
+            for ours in [true, false] {
+                for m in REAL_PAGES {
+                    let (mut sim, mut st) = if ours { openwrt() } else { (Sim::new(), fibre()) };
+                    if !router::available(&sim, &st, m) {
+                        continue;
+                    }
+                    st.rail_open = rail_open;
+                    st.go(m, 0);
+                    let mut screen = Screen::new(SMALL);
+                    screen.settle(&mut sim, &mut st);
+                    let at = format!("{} menu {rail_open} openwrt {ours} {m:?}", i18n::LANGS[lang].code);
+                    let texts = screen.texts();
+                    for t in &texts {
+                        assert!(t.rect.left() >= t.clip.left() - 1.0 && t.rect.right() <= t.clip.right() + 1.0, "{at}: '{}' is cut off, {:?} in {:?}", t.text, t.rect, t.clip);
+                    }
+                    for (i, a) in texts.iter().enumerate() {
+                        for b in &texts[i + 1..] {
+                            let common = a.rect.intersect(b.rect);
+                            assert!(common.width() < 2.0 || common.height() < 4.0, "{at}: '{}' lies over '{}'", a.text, b.text);
+                        }
+                    }
+                    if ours && matches!(m, Module::Overview | Module::Clients) {
+                        screen.click(&mut sim, &mut st, &i18n::tr("Pause internet"));
+                        assert_eq!(st.cmds, [Cmd::Pause { mac: "02:00:00:00:00:0a".into(), pause: true }], "{at}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Every text that is the same in English and in another language must come from the router, or
+/// be a word that the language files say is the same.
+#[test]
+fn real_pages_are_translated() {
+    let data = |t: &str| {
+        let known = ["Console", "a-very-long", "Example", "192.168.", "02:00", "203.0.", "Settings", "a-long-con", "Up 3 hours", "Exited", "gw-1", "tablet-of", "LAN2", "Wi-Fi SSID1", "V5R0", "dBm", "°C"];
+        known.iter().any(|k| t.contains(k)) || !t.chars().any(char::is_alphabetic)
+    };
+    let units = |t: &str| t.split(|c: char| !c.is_alphabetic()).all(|w| ["", "GB", "MB", "Mbps", "M"].contains(&w));
+    let cases: [fn() -> (Sim, State); 5] = [
+        openwrt,
+        || (Sim::new(), fibre()),
+        || (Sim::new(), state(None, vec![])),
+        || (Sim::new(), state(None, vec![Err("access denied (wrong password or missing permission)".into())])),
+        || (Sim::new(), state(Some(Kind::Upnp), vec![Ok(Status::default()), Err("cannot reach the router".into())])),
+    ];
+    let mut bad = std::collections::BTreeSet::new();
+    for (n, case) in cases.iter().enumerate() {
+        for m in REAL_PAGES {
+            let texts = |lang: usize| {
+                i18n::set(lang);
+                let (mut sim, mut st) = case();
+                st.rail_open = true;
+                st.go(m, 0);
+                let mut screen = Screen::new(vec2(1280.0, 2000.0));
+                screen.settle(&mut sim, &mut st);
+                let mut all: Vec<String> = screen.texts().into_iter().map(|t| t.text).collect();
+                all.push(router::centre_title(&st));
+                if m == Module::Console && st.module == m {
+                    for i in console::offered(&sim, &st) {
+                        st.confirm = Some(i);
+                        screen.settle(&mut sim, &mut st);
+                        all.extend(screen.texts().into_iter().map(|t| t.text));
+                        console::run_action(&mut sim, &mut st, i, 0.0);
+                        all.push(st.toast.take().unwrap().0);
+                    }
+                }
+                all
+            };
+            let english = texts(0);
+            for lang in 1..i18n::LANGS.len() {
+                for t in texts(lang) {
+                    let same_word = i18n::parse(i18n::LANGS[lang].text()).iter().any(|(k, v)| k == v && *k == t.trim_start_matches(|c: char| c.is_numeric() || c == ' '));
+                    if english.contains(&t) && !data(&t) && !units(&t) && !same_word {
+                        bad.insert(format!("{} case {n} {m:?}: {t}", i18n::LANGS[lang].code));
+                    }
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "not translated: {bad:#?}");
+}
+
+#[test]
+fn names_from_the_network_are_not_translated() {
+    i18n::set(1);
+    let (mut sim, mut st) = openwrt();
+    let mut screen = Screen::new(vec2(1280.0, 2000.0));
+    screen.settle(&mut sim, &mut st);
+    let shown = screen.shown();
+    assert!(shown.lines().filter(|l| *l == "Console").count() >= 2 && shown.lines().any(|l| l == "Settings"), "{shown}");
+    assert!(!shown.contains("Konzola"), "{shown}");
+}
+
+#[test]
+fn three_states_of_the_connection() {
+    let why = "access denied (wrong password or missing permission)";
+    let show = |results, m| {
+        let (mut sim, mut st) = (Sim::new(), state(None, results));
+        st.go(m, 0);
+        let mut screen = Screen::new(vec2(1280.0, 800.0));
+        screen.settle(&mut sim, &mut st);
+        screen.shown()
+    };
+    for m in [Module::Overview, Module::Clients] {
+        let waiting = show(vec![], m);
+        assert!(waiting.contains("Waiting for the first reading…") && !waiting.contains("not reported"), "{waiting}");
+        let failed = show(vec![Err(why.into())], m);
+        assert!(failed.contains(why) && failed.contains("Could not connect"), "{failed}");
+        assert!(!failed.contains("Waiting") && !failed.contains("not reported"), "{failed}");
+        // the last reading stays when the router stops answering
+        let lost = show(vec![Ok(Status { model: Some("Box".into()), clients: Some(vec![]), ..Default::default() }), Err(why.into())], m);
+        assert!(lost.contains("Box") && lost.contains(&format!("Router problem: {why}")) && !lost.contains("Could not connect"), "{lost}");
+    }
+}
+
+#[test]
+fn sockets_are_drawn_only_when_the_ports_are_known() {
+    fn sockets(s: &Shape) -> usize {
+        match s {
+            Shape::Rect(r) if r.fill == Color32::from_rgb(0xc9, 0xcd, 0xd6) => 1,
+            Shape::Vec(v) => v.iter().map(sockets).sum(),
+            _ => 0,
+        }
+    }
+    let count = |mut sim: Sim, mut st: State| {
+        let mut screen = Screen::new(vec2(1280.0, 800.0));
+        screen.settle(&mut sim, &mut st);
+        screen.shapes.iter().map(|c| sockets(&c.shape)).sum::<usize>()
+    };
+    let (sim, st) = openwrt();
+    assert_eq!(count(sim, st), 0);
+    assert_eq!(count(Sim::new(), state(None, vec![])), 0);
+    assert_eq!(count(Sim::new(), fibre()), 4);
+}
+
+fn found(sim: &Sim, st: &State, query: &str) -> Vec<String> {
+    search::results(sim, st, query).into_iter().map(|i| i.title).collect()
+}
+
+#[test]
+fn search_offers_only_what_works() {
+    let sim = Sim::new();
+    let none = State::default();
+    let sample = State { sample: true, ..State::default() };
+    for (st, actions) in [(&none, false), (&fibre(), false), (&sample, true)] {
+        assert_eq!(found(&sim, st, "restart gateway").contains(&"Restart gateway".to_string()), actions);
+        assert_eq!(found(&sim, st, "token").is_empty(), !actions);
+        assert_eq!(found(&sim, st, "bluetooth").is_empty(), !actions);
+        assert_eq!(found(&sim, st, "refresh proxy").is_empty(), !actions);
+    }
+    let (sim, st) = openwrt();
+    assert!(found(&sim, &st, "restart gateway").contains(&"Restart gateway".to_string()));
+    assert!(found(&sim, &st, "refresh proxy").is_empty() && found(&sim, &st, "bluetooth").is_empty());
+    assert!(found(&sim, &st, "playstation").is_empty(), "no sample devices");
+}
+
+#[test]
+fn search_opens_real_devices_and_containers() {
+    let (mut sim, mut st) = openwrt();
+    let mut screen = Screen::new(vec2(1280.0, 800.0));
+    for (query, page, shown, hidden) in [("living-room", Module::Clients, "a-very-long", "192.168.100.10"), ("02:00:00:00:00:0c", Module::Clients, "192.168.100.12", "a-very-long"), ("backups", Module::Docker, "a-long-container", "Up 3 hours")] {
+        st.search_open = true;
+        st.search = query.into();
+        screen.key(&mut sim, &mut st, Key::Enter);
+        screen.settle(&mut sim, &mut st);
+        assert_eq!((st.module, st.search_open, st.cl_sel), (page, false, None), "{query}");
+        let text = screen.shown();
+        assert!(text.contains(shown) && !text.contains(hidden), "{query}: {text}");
+    }
+    let mut st = fibre();
+    assert_eq!(found(&sim, &st, "upper-floor"), ["tablet-of-the-upper-floor"]);
+    assert!(found(&sim, &st, "backups").is_empty(), "containers belong to OpenWrt");
+    // a card that is not on the page leaves no request behind
+    st.settings_focus = Some(4);
+    st.go(Module::Settings, 0);
+    screen.settle(&mut Sim::new(), &mut st);
+    assert_eq!(st.settings_focus, None);
+}
+
+#[test]
+fn bluetooth_belongs_to_the_sample_home() {
+    let mut st = fibre();
+    assert_eq!(router::tabs(&st, Module::Clients), ["Network clients"]);
+    st.go(Module::Clients, 1);
+    router::leave_empty_page(&Sim::new(), &mut st);
+    assert_eq!(st.tab[Module::Clients.idx()], 0);
+    st.sample = true;
+    assert_eq!(router::tabs(&st, Module::Clients).len(), 2);
+}
+
+#[test]
+fn console_says_what_happens() {
+    let toast = |sim: &mut Sim, st: &mut State, i| {
+        console::start(sim, st, i, 0.0);
+        st.toast.take().map(|t| t.0).unwrap_or_default()
+    };
+    let (mut sim, mut st) = openwrt();
+    assert!(!console::offered(&sim, &st).contains(&2), "no proxy on a real router");
+    assert!(console::ACTIONS[3].1.contains(console::SNAPSHOT_FILE));
+    toast(&mut sim, &mut st, 3);
+    assert!(matches!(&st.cmds[..], [Cmd::Exec { label, params, .. }] if label == console::SNAPSHOT && params[1] == console::SNAPSHOT_FILE));
+    st.cmds.clear();
+    assert_eq!(toast(&mut sim, &mut st, 4), "");
+    assert_eq!((st.confirm, st.cmds.len()), (Some(4), 0), "asks first");
+
+    let mut sim = Sim::new();
+    for (results, want) in [(vec![], "still connecting"), (vec![Err("bad reply".into())], "not connected")] {
+        let mut st = state(None, results);
+        for i in console::offered(&sim, &st) {
+            assert!(toast(&mut sim, &mut st, i).contains(want));
+            assert!(st.confirm.is_none() && st.cmds.is_empty());
+        }
+    }
+    let mut st = State { sample: true, ..State::default() };
+    assert_eq!(console::offered(&sim, &st).len(), console::ACTIONS.len());
+    assert!(toast(&mut sim, &mut st, 1).contains("sample data") && st.cmds.is_empty());
+}
+
+#[test]
+fn keyboard_marks_the_focus_and_answers_the_dialog() {
+    let (mut sim, mut st) = openwrt();
+    st.go(Module::Console, 0);
+    let mut screen = Screen::new(vec2(1280.0, 800.0));
+    screen.settle(&mut sim, &mut st);
+    assert_eq!(screen.focus_rings(), 0);
+    // menu button, 6 open pages, settings, then the first tile: "Restart gateway"
+    let stops = 2 + Module::ALL.iter().filter(|m| **m != Module::Settings && router::available(&sim, &st, **m)).count();
+    for _ in 0..=stops {
+        screen.key(&mut sim, &mut st, Key::Tab);
+        assert_eq!(screen.focus_rings(), 1);
+    }
+    screen.key(&mut sim, &mut st, Key::Enter);
+    screen.settle(&mut sim, &mut st);
+    assert_eq!((st.confirm, st.cmds.len()), (Some(0), 0));
+    // Enter alone does not confirm: "Cancel" has the focus
+    screen.key(&mut sim, &mut st, Key::Enter);
+    assert_eq!((st.confirm, st.cmds.len()), (None, 0));
+    screen.settle(&mut sim, &mut st);
+    // the tile has the focus back; Esc cancels too
+    screen.key(&mut sim, &mut st, Key::Enter);
+    screen.settle(&mut sim, &mut st);
+    assert_eq!(st.confirm, Some(0));
+    screen.key(&mut sim, &mut st, Key::Escape);
+    assert_eq!((st.confirm, st.cmds.len()), (None, 0));
+    screen.settle(&mut sim, &mut st);
+    // with the focus on "Confirm" Enter runs it
+    screen.key(&mut sim, &mut st, Key::Enter);
+    screen.settle(&mut sim, &mut st);
+    screen.key(&mut sim, &mut st, Key::Tab);
+    screen.key(&mut sim, &mut st, Key::Enter);
+    assert_eq!((st.confirm, &st.cmds[..]), (None, &[Cmd::Reboot][..]));
+}
+
+#[test]
+fn the_page_behind_the_dialog_is_blocked() {
+    let (mut sim, mut st) = openwrt();
+    st.go(Module::Console, 0);
+    st.confirm = Some(0);
+    let mut screen = Screen::new(vec2(1280.0, 800.0));
+    screen.settle(&mut sim, &mut st);
+    screen.key(&mut sim, &mut st, Key::Slash);
+    assert!(!st.search_open);
+    screen.click(&mut sim, &mut st, "Flush DNS cache");
+    assert!(st.cmds.is_empty() && st.confirm.is_none(), "a click beside the dialog only closes it");
+}
+
+#[test]
+fn icon_buttons_and_segments_show_the_focus() {
+    let ctx = egui::Context::default();
+    theme::apply(&ctx, false);
+    let mut screen = Screen { ctx, size: vec2(400.0, 200.0), shapes: vec![] };
+    let mut sel = 0;
+    for stop in 0..4 {
+        let tab = Event::Key { key: Key::Tab, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
+        for events in [vec![tab], vec![]] {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), screen.size)), events, focused: true, ..Default::default() };
+            screen.shapes = crate::draw_frame(&screen.ctx, input, |ui| {
+                crate::widgets::icon_button(ui, crate::icons::Icon::Search, false, "Search");
+                crate::widgets::seg(ui, &mut sel, &["A", "B"], false);
+                crate::widgets::button(ui, "Stop", false);
+            })
+            .shapes;
+        }
+        assert_eq!(screen.focus_rings(), 1, "stop {stop}");
+    }
+}
+
+#[test]
+fn sample_container_logs_belong_to_the_chosen_one() {
+    let mut sim = Sim::new();
+    let mut st = State { sample: true, ..State::default() };
+    st.go(Module::Docker, 0);
+    let mut screen = Screen::new(vec2(1280.0, 2000.0));
+    screen.settle(&mut sim, &mut st);
+    let (first, second) = (sim.containers[0].name, sim.containers[1].name);
+    let logs = |s: &Screen, name: &str| s.shown().contains(&format!("] {name} · "));
+    assert!(logs(&screen, first) && !logs(&screen, second));
+    screen.click(&mut sim, &mut st, "Show logs");
+    assert!(!logs(&screen, first) && logs(&screen, second));
+    screen.click(&mut sim, &mut st, "Hide logs");
+    assert!(!logs(&screen, first) && !logs(&screen, second));
+    st.go(Module::Drive, 0);
+    screen.settle(&mut sim, &mut st);
+    assert!(!screen.shown().contains("Upload"));
+}

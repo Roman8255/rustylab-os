@@ -307,7 +307,7 @@ fn right(ui: &mut Ui, sim: &mut Sim, st: &mut State) {
             ui.horizontal(|ui| {
                 let (r, _) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::hover());
                 icons::device_glyph(ui.painter(), r, dv.kind, ui.visuals().dark_mode);
-                ui.label(rt(dv.name, 13.0, p.ink).strong());
+                ui.label(raw(dv.name, 13.0, p.ink).strong());
             });
             ui.label(rt(format!("{}  {}", if dv.band == Band::Wired { "Wired" } else { "Wi-Fi" }, dv.ip), 13.0, p.ink2));
             ui.label(rt(if dv.band == Band::Wired { "Wired".to_string() } else { format!("{} / {} dBm", dv.band.label(), dv.dbm) }, 13.0, p.ink2));

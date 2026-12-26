@@ -1,5 +1,6 @@
 //! Bounded packet memory plus the statistics built from it.
 use super::dissect::dissect;
+#[cfg(any(feature = "gui", test))]
 use super::insight::Insight;
 use super::streams::Heads;
 use super::{is_local, Decoded, Flow, Packet, Proto, RawPacket, Transport};
@@ -97,11 +98,18 @@ pub(super) fn rank(p: Proto) -> u8 {
     }
 }
 
+/// Memory of a packet that the limit counts: its bytes and the text decoded from them.
+fn cost(raw: &RawPacket, d: &Decoded) -> usize {
+    let name = d.server_name.as_ref().map_or(0, String::capacity);
+    [d.src_mac.capacity(), d.dst_mac.capacity(), d.info.capacity(), name].into_iter().fold(raw.data.capacity(), usize::saturating_add)
+}
+
 pub struct Store {
     packets: VecDeque<Packet>,
     next_seq: u64,
     max_packets: usize,
     max_bytes: usize,
+    /// The sum of [`cost`] over the kept packets.
     bytes: usize,
     dropped: u64,
     /// Learnt from DNS answers.
@@ -112,7 +120,9 @@ pub struct Store {
     heads: Heads,
     /// Public IPv6 /64s seen to be on the home link.
     home: HashSet<Prefix>,
-    /// Aggregates over every packet taken in, kept or dropped.
+    /// Aggregates over every packet taken in, kept or dropped. The agent serves none of it,
+    /// so it is not part of that build.
+    #[cfg(any(feature = "gui", test))]
     insight: Insight,
     /// The LAN's public prefixes as the router reports them; `clear` keeps them.
     lan6: Vec<Ipv6Addr>,
@@ -135,6 +145,7 @@ impl Store {
             flow_names: Names::new(),
             heads: Heads::default(),
             home: HashSet::new(),
+            #[cfg(any(feature = "gui", test))]
             insight: Insight::default(),
             lan6: Vec::new(),
         }
@@ -145,7 +156,7 @@ impl Store {
         self.insert(raw, d)
     }
     /// Keeps a packet that is already dissected.
-    pub(crate) fn insert(&mut self, raw: RawPacket, d: Decoded) -> u64 {
+    pub(crate) fn insert(&mut self, raw: RawPacket, mut d: Decoded) -> u64 {
         let seq = self.next_seq;
         self.next_seq += 1;
         // Neighbor discovery never crosses a router, so its global addresses are at home.
@@ -156,8 +167,9 @@ impl Store {
                 }
             }
         }
-        for (ip, name) in &d.names {
-            self.names.learn(*ip, name);
+        // Taken out: a DNS answer can hold many, and nobody reads them from a kept packet.
+        for (ip, name) in std::mem::take(&mut d.names) {
+            self.names.learn(ip, &name);
         }
         // A DNS question also has a `server_name`, but it does not name the resolver.
         if matches!(d.proto, Proto::Tls | Proto::Quic | Proto::Http) {
@@ -165,19 +177,22 @@ impl Store {
                 self.flow_names.learn(key, name);
             }
         }
-        let (home, lan6) = (&self.home, &self.lan6);
-        self.insight.observe(raw.ts_us, raw.orig_len, &d, |ip| is_home(ip, lan6) || prefix(ip).is_some_and(|p| home.contains(&p)));
+        #[cfg(any(feature = "gui", test))]
+        {
+            let (home, lan6) = (&self.home, &self.lan6);
+            self.insight.observe(raw.ts_us, raw.orig_len, &d, |ip| is_home(ip, lan6) || prefix(ip).is_some_and(|p| home.contains(&p)));
+        }
         if let (Some(seg), Some((key, from, to))) = (d.tcp, ends(&d, |ip| self.at_home(ip))) {
             let payload = raw.data.get(seg.data.0..seg.data.1).unwrap_or_default();
             if let Some(name) = self.heads.push(from, to, &seg, payload) {
                 self.flow_names.learn(key, &name);
             }
         }
-        self.bytes = self.bytes.saturating_add(raw.data.len());
+        self.bytes = self.bytes.saturating_add(cost(&raw, &d));
         self.packets.push_back(Packet { seq, raw, d });
         while self.packets.len() > self.max_packets || self.bytes > self.max_bytes {
             let Some(old) = self.packets.pop_front() else { break };
-            self.bytes = self.bytes.saturating_sub(old.raw.data.len());
+            self.bytes = self.bytes.saturating_sub(cost(&old.raw, &old.d));
             self.dropped += 1;
         }
         seq
@@ -199,8 +214,10 @@ impl Store {
         self.flow_names.clear();
         self.heads.clear();
         self.home.clear();
+        #[cfg(any(feature = "gui", test))]
         self.insight.clear();
     }
+    #[cfg(any(feature = "gui", test))]
     pub fn insight(&self) -> &Insight { &self.insight }
     pub fn packets(&self) -> &VecDeque<Packet> { &self.packets }
     pub fn get(&self, seq: u64) -> Option<&Packet> {
@@ -376,6 +393,29 @@ mod tests {
         let mut none = Store::new(0, 0);
         none.insert(raw(60), Decoded::default());
         assert!(none.packets().is_empty() && none.get(1).is_none());
+    }
+
+    #[test]
+    fn decoded_text_counts_and_learnt_names_are_not_kept() {
+        let mut s = Store::new(100, 1000);
+        let talkative = || Decoded {
+            info: "i".repeat(300),
+            server_name: Some("n".repeat(90)),
+            names: vec![(ip("198.51.100.9"), "shop.example.org".into()); 500],
+            ..Decoded::default()
+        };
+        for _ in 0..5 {
+            s.insert(raw(60), talkative());
+        }
+        // 10 bytes of frame and 390 of text each: two fit into 1000
+        assert_eq!((s.packets().len(), s.dropped(), s.bytes), (2, 3, 800));
+        assert!(s.packets().iter().all(|p| p.d.names.is_empty() && p.d.names.capacity() == 0));
+        assert_eq!(s.name_of(ip("198.51.100.9")), Some("shop.example.org"));
+        // what leaves is given back in full
+        for _ in 0..200 {
+            s.insert(raw(60), Decoded::default());
+        }
+        assert_eq!((s.packets().len(), s.bytes), (100, 1000));
     }
 
     #[test]

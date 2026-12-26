@@ -1,54 +1,124 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>RustyLab OS</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22%20viewBox=%220%200%2064%2064%22%3E%3Crect%20width=%2264%22%20height=%2264%22%20rx=%2215%22%20fill=%22%23ff7a1a%22/%3E%3Cpath%20d=%22M19.8%2039H44.2L49%2047L45%2053H19L15%2047Z%22%20fill=%22%23fff%22/%3E%3Cpath%20d=%22M27%2014V27L15%2047L19%2053H45L49%2047L37%2027V14M23%2014H41%22%20fill=%22none%22%20stroke=%22%23fff%22%20stroke-width=%223.5%22%20stroke-linecap=%22round%22%20stroke-linejoin=%22round%22/%3E%3Ccircle%20cx=%2229%22%20cy=%2233%22%20r=%222.4%22%20fill=%22%23fff%22/%3E%3Ccircle%20cx=%2234%22%20cy=%2223%22%20r=%221.8%22%20fill=%22%23fff%22/%3E%3C/svg%3E">
 <link rel="stylesheet" href="/app.css">
+<script src="/core.js"></script>
 </head><body>
-<header><svg width="30" height="30" role="img" aria-label="RustyLab" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="15" fill="#ff7a1a"/><path d="M19.8 39H44.2L49 47L45 53H19L15 47Z" fill="#fff"/><path d="M27 14V27L15 47L19 53H45L49 47L37 27V14M23 14H41" fill="none" stroke="#fff" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/><circle cx="29" cy="33" r="2.4" fill="#fff"/><circle cx="34" cy="23" r="1.8" fill="#fff"/></svg><span class="t" id="host">RustyLab</span><nav id="nav"></nav><button id="theme" title="Light / dark">&#9680;</button></header>
-<main id="overview">
-<aside>
- <h2>Gateway</h2>
- <div class="kv"><span>Model</span><span id="model">-</span></div>
- <div class="kv"><span>Uptime</span><span id="uptime">-</span></div>
- <div class="kv"><span>WAN IPv4</span><span id="wanip">-</span></div>
- <div class="kv"><span>Load</span><span id="load">-</span></div>
- <div class="kv"><span>Memory</span><span id="mem">-</span></div>
- <div class="kv"><span>Temperature</span><span id="temp">-</span></div>
- <h3>Quick actions</h3>
- <div class="row" id="actions"></div>
-</aside>
-<section>
- <h2>Live internet throughput <span class="up" id="rup"></span> <span class="down" id="rdown"></span></h2>
- <canvas id="chart"></canvas>
- <h3>Speed test</h3>
- <div class="card"><div><div id="spd">Measured on this device, not over your Wi-Fi.</div><div id="spdnote" style="color:var(--ink3)">Contacts a public test server and uses the full line for about 15 seconds.</div></div><button id="spdgo">Start test</button></div>
- <h3>Clients</h3>
- <table><thead><tr><th>Device</th><th>IP address</th><th>MAC address</th><th></th></tr></thead><tbody id="clients"></tbody></table>
- <h3 id="ctitle">Containers</h3>
- <div id="containers"></div>
-</section></main>
-<div id="traffic" hidden>
- <div class="bar"><h2 style="margin:0 8px 0 0">Traffic</h2><select id="tpreset" aria-label="What to capture"><option value="all">Everything</option><option value="device">One device</option><option value="dns">DNS only</option><option value="port">One port</option></select><input id="tvalue" maxlength="45" aria-label="Preset value" hidden><button class="p" id="tstart">Start</button><button id="tstop">Stop</button><button id="tclear">Clear</button>
-  <span id="tstate">-</span><span style="flex:1"></span><a href="/api/traffic/pcap" download="rustylab.pcap">Download pcap</a></div>
- <div class="err" id="terr"></div>
+<!-- The drawings of src/icons.rs, on the same grid. -->
+<svg hidden>
+<symbol id="i-overview" viewBox="-10 -10 20 20"><path d="M-8 0 0-7.5 8 0M-6-1.5V7h4V2h4v5h4v-8.5"/></symbol>
+<symbol id="i-clients" viewBox="-10 -10 20 20"><rect x="-7" y="-5.5" width="14" height="9" rx="1.5"/><path d="M-9 6H9"/></symbol>
+<symbol id="i-traffic" viewBox="-10 -10 20 20"><path d="M-8.5 1H-5l2.5-7.5L1.5 7 4-2 5.5 1h3"/></symbol>
+<symbol id="i-network" viewBox="-10 -10 20 20"><rect x="-5.5" y="-5.5" width="11" height="11" rx="2"/><rect x="-2.5" y="-2.5" width="5" height="5" rx="1"/><path d="M-3-8.5v3M3-8.5v3M-3 5.5v3M3 5.5v3M-8.5-3h3M-8.5 3h3M5.5-3h3M5.5 3h3"/></symbol>
+<symbol id="i-speed" viewBox="-10 -10 20 20"><path d="M-7.13 5.63A8 8 0 1 1 7.13 5.63M0 2 4-3.5"/></symbol>
+<symbol id="i-containers" viewBox="-10 -10 20 20"><path d="M0-8 7.5-4v8L0 8-7.5 4v-8zM-7.5-4 0 0l7.5-4M0 0v8"/></symbol>
+<symbol id="i-console" viewBox="-10 -10 20 20"><rect x="-7.5" y="-7.5" width="6" height="6" rx="1.5"/><rect x="1.5" y="-7.5" width="6" height="6" rx="1.5"/><rect x="-7.5" y="1.5" width="6" height="6" rx="1.5"/><rect x="1.5" y="1.5" width="6" height="6" rx="1.5"/></symbol>
+<symbol id="i-system" viewBox="-10 -10 20 20"><circle r="2.6"/><circle r="6"/><path stroke-width="2.4" d="M6 0h2.2M-6 0h-2.2M0 6v2.2M0-6v-2.2M4.24 4.24 5.8 5.8M-4.24 4.24-5.8 5.8M4.24-4.24 5.8-5.8M-4.24-4.24-5.8-5.8"/></symbol>
+<symbol id="i-other" viewBox="-10 -10 20 20"><circle r="7.5"/></symbol>
+<symbol id="i-menu" viewBox="-10 -10 20 20"><path d="M-7-5.5H7M-7 0H7M-7 5.5H7"/></symbol>
+<symbol id="i-pause" viewBox="-10 -10 20 20"><path fill="currentColor" stroke="none" d="M-4.5-5.5h3v11h-3zM1.5-5.5h3v11h-3z"/></symbol>
+<symbol id="i-play" viewBox="-10 -10 20 20"><path fill="currentColor" stroke="none" d="M-3.5-6 6 0-3.5 6z"/></symbol>
+<symbol id="i-theme" viewBox="-10 -10 20 20"><circle r="7.5"/><path fill="currentColor" stroke="none" d="M0-7.5a7.5 7.5 0 0 1 0 15z"/></symbol>
+<symbol id="i-refresh" viewBox="-10 -10 20 20"><path d="M6.69-2.07A7 7 0 1 1 2.16-6.66M5-8l2.5 3.5L3-3.5"/></symbol>
+<symbol id="i-dns" viewBox="-10 -10 20 20"><circle r="7.5"/><ellipse rx="3.6" ry="7.5"/><path d="M-7.5 0h15"/></symbol>
+<symbol id="i-snapshot" viewBox="-10 -10 20 20"><rect x="-8.5" y="-4" width="17" height="8" rx="2.5"/><path d="M-6.5 0h5"/><circle cx="5.5" r="1" fill="currentColor" stroke="none"/></symbol>
+<symbol id="i-dhcp" viewBox="-10 -10 20 20"><path d="M-2.31 3.09a3 3 0 0 1 4.62 0M-4.62 1.18a6 6 0 0 1 9.24 0M-6.93-.74a9 9 0 0 1 13.86 0"/><circle cy="5" r="1.2" fill="currentColor" stroke="none"/></symbol>
+<symbol id="i-wan" viewBox="-10 -10 20 20"><path d="M2-8-5 1h5l-2 7 7-9.5H0z"/></symbol>
+<symbol id="d-laptop" viewBox="-22 -22 44 44"><rect x="-22" y="-22" width="44" height="44" rx="11.4" fill="var(--tile)"/><rect x="-12" y="-10.5" width="24" height="15" rx="2" fill="var(--body)"/><rect x="-10" y="-8.5" width="20" height="11" rx="1" fill="#4d7cff"/><rect x="-15" y="5.25" width="30" height="2.5" rx="1.2" fill="var(--body)"/></symbol>
+<symbol id="d-phone" viewBox="-22 -22 44 44"><rect x="-22" y="-22" width="44" height="44" rx="11.4" fill="var(--tile)"/><rect x="-6" y="-12" width="12" height="24" rx="3" fill="var(--body)"/><rect x="-4.5" y="-10" width="9" height="20" rx="2" fill="#4d7cff"/></symbol>
+<symbol id="d-tablet" viewBox="-22 -22 44 44"><rect x="-22" y="-22" width="44" height="44" rx="11.4" fill="var(--tile)"/><rect x="-11" y="-14" width="22" height="28" rx="3" fill="var(--body)"/><rect x="-9" y="-12" width="18" height="24" rx="1.5" fill="#4d7cff"/></symbol>
+<symbol id="d-tv" viewBox="-22 -22 44 44"><rect x="-22" y="-22" width="44" height="44" rx="11.4" fill="var(--tile)"/><rect x="-15" y="-11" width="30" height="18" rx="2" fill="var(--body)"/><rect x="-13" y="-9" width="26" height="14" rx="1" fill="#4d7cff"/><rect x="-5" y="8" width="10" height="2" rx="1" fill="var(--body)"/></symbol>
+<symbol id="d-desktop" viewBox="-22 -22 44 44"><rect x="-22" y="-22" width="44" height="44" rx="11.4" fill="var(--tile)"/><rect x="-13" y="-10.5" width="26" height="15" rx="2.5" fill="var(--body)"/><rect x="-11" y="-8.5" width="22" height="11" rx="1.5" fill="#4d7cff"/><rect x="-4" y="6" width="8" height="4" rx="1" fill="var(--body)"/></symbol>
+</svg>
+<header><svg width="30" height="30" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="15" fill="#ff7a1a"/><path d="M19.8 39H44.2L49 47L45 53H19L15 47Z" fill="#fff"/><path d="M27 14V27L15 47L19 53H45L49 47L37 27V14M23 14H41" fill="none" stroke="#fff" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/><circle cx="29" cy="33" r="2.4" fill="#fff"/><circle cx="34" cy="23" r="1.8" fill="#fff"/></svg><div id="tabs"></div><span id="host">Router</span><div id="tools"><button id="live" type="button"></button><button id="theme" type="button"><svg class="icon" aria-hidden="true"><use href="#i-theme"/></svg></button></div></header>
+<nav id="rail" aria-label="Pages"><button id="menu" type="button"><svg class="icon" aria-hidden="true"><use href="#i-menu"/></svg><span class="short">Menu</span></button><div id="nav"></div></nav>
+<main>
+<div id="net" role="status"></div>
+<div class="page" id="overview" hidden>
+<section class="left">
+ <svg class="router" viewBox="0 -29 250 150" aria-hidden="true"><rect class="shadow" x="8" y="12" width="234" height="84" rx="18"/><rect width="250" height="84" rx="12" fill="#1b1d22"/><rect width="250" height="34" rx="12" fill="#262930"/><path d="M24 8v20M39 8v20M54 8v20M69 8v20M84 8v20M99 8v20M114 8v20M129 8v20M144 8v20M159 8v20M174 8v20M189 8v20M204 8v20M219 8v20" stroke="#141518" stroke-width="2"/><rect x="57" y="54.5" width="22" height="15" rx="2" fill="#c9cdd6"/><rect x="60" y="57.5" width="16" height="9" rx="1" fill="#2c2f36"/><rect x="87" y="54.5" width="22" height="15" rx="2" fill="#c9cdd6"/><rect x="90" y="57.5" width="16" height="9" rx="1" fill="#2c2f36"/><rect x="117" y="54.5" width="22" height="15" rx="2" fill="#c9cdd6"/><rect x="120" y="57.5" width="16" height="9" rx="1" fill="#2c2f36"/><rect x="147" y="54.5" width="22" height="15" rx="2" fill="#c9cdd6"/><rect x="150" y="57.5" width="16" height="9" rx="1" fill="#2c2f36"/></svg>
+ <p class="muted" id="model">Router</p>
+ <div class="stats"><a href="#/clients"><b id="nclients">—</b> clients</a><a href="#/containers"><b id="ncont">—</b> Docker</a></div>
+ <div class="kv"><span>WAN IPv4</span><span id="wanip">not reported</span></div>
+ <div class="kv"><span>Load / memory</span><span id="load">not reported</span></div>
+ <div class="kv"><span>Temperature</span><span id="temp">not reported</span></div>
+ <hr>
+ <h3>Internet</h3>
+ <div class="kv"><span>Live rate</span><span><span class="up" id="rup2"></span> <span class="down" id="rdown2"></span></span></div>
+ <div id="device" hidden><hr>
+ <h3>Device</h3>
+ <div class="kv"><span>System</span><span id="release">not reported</span></div>
+ <div class="kv"><span>Agent</span><span id="agent">not reported</span></div>
+ </div>
+</section>
+<section class="right">
+ <h2>Live internet throughput <span class="now"><span class="up" id="rup"></span> <span class="down" id="rdown"></span></span></h2>
+ <canvas id="chart" role="img" aria-label="Internet throughput over time"></canvas>
+ <div class="axis"><span id="cspan"></span><span id="cscale"></span><span>Now</span></div>
+ <div class="label">Connected devices</div>
+ <ul id="glyphs" hidden></ul>
+ <hr>
+ <h3>Devices</h3>
+ <table class="devices" hidden><thead><tr><th>Name</th><th>Address</th><th>MAC</th><th><span class="unseen">Internet</span></th></tr></thead><tbody id="odevices"></tbody></table><p class="muted" id="oempty">Loading…</p>
+ <div class="card"><h3>Containers</h3><ul class="list" id="ocont"></ul><p class="muted" id="ocempty">Loading…</p></div>
+</section>
+</div>
+<div class="page" id="clients" hidden>
+ <h2 id="cmodel">Router</h2>
+ <div class="card"><h3>Network clients</h3>
+ <div class="bar"><input type="search" id="csearch" placeholder="Name, IP or MAC address" maxlength="60" aria-label="Search clients" autocomplete="off"></div>
+ <table class="devices" hidden><thead><tr><th>Name</th><th>Address</th><th>MAC</th><th><span class="unseen">Internet</span></th></tr></thead><tbody id="clist"></tbody></table><p class="muted" id="cempty" role="status">Loading…</p></div>
+</div>
+<div class="page" id="containers" hidden>
+ <h2 id="dmodel">Router</h2>
+ <div class="card"><h3>Containers</h3><ul class="list" id="dlist"></ul><p class="muted" id="dempty" role="status">Loading…</p></div>
+</div>
+<div class="page" id="speed" hidden>
+ <p class="muted">Runs on the router itself, so your Wi-Fi does not slow it down.</p>
+ <svg class="dial" viewBox="-160 -145 320 215" aria-hidden="true"><path d="M-115.8 59.0A130 130 0 1 1 115.8 59.0" stroke="var(--track)"/><path id="spdarc" pathLength="100" d="M-115.8 59.0A130 130 0 1 1 115.8 59.0"/></svg>
+ <div class="reading"><b id="spdnum">—</b><span>Mbps</span><span class="muted" id="spdlabel">Ready</span></div>
+ <button class="p" id="spdgo" type="button">Start test</button>
+ <div class="results" id="spdres" hidden><div><span class="muted">Download</span><b class="down" id="spddown"></b></div><div><span class="muted">Upload</span><b class="up" id="spdup"></b></div><div><span class="muted">Latency</span><b id="spdlat"></b></div></div>
+ <p id="spdnote"></p><p class="err" id="spderr" role="status"></p>
+ <p class="muted">Contacts a public test server and uses the full line for about 15 seconds.</p>
+</div>
+<div class="page" id="console" hidden>
+ <h2>Console</h2>
+ <p class="muted">Quick actions and shortcuts. Disruptive actions ask for confirmation first.</p>
+ <div class="tiles" id="actions"></div>
+</div>
+<div class="page" id="traffic" hidden>
+ <div class="bar"><button class="p" id="tstart" type="button">Start</button><button id="tstop" type="button">Stop</button><button id="tclear" type="button">Clear</button></div>
+ <div class="bar"><fieldset class="seg" id="tpreset"><legend class="unseen">What to capture</legend><label><input type="radio" name="tpreset" value="all" checked><span>Everything</span></label><label><input type="radio" name="tpreset" value="device"><span>One device</span></label><label><input type="radio" name="tpreset" value="dns"><span>DNS only</span></label><label><input type="radio" name="tpreset" value="port"><span>One port</span></label></fieldset><input id="tvalue" maxlength="45" aria-label="Preset value" hidden></div>
+ <div class="soft"><span class="dot" id="tdot"></span><span id="tstate">—</span></div>
+ <div class="err" id="terr" role="alert"></div>
  <div class="warn" id="toffload" hidden>Flow offloading is on: the router passes much traffic around the capture, so packets and byte counts are missing.</div>
  <p class="muted">Captures contain other people's traffic. Tell the people who use your network. A capture stops by itself after 10 minutes.</p>
- <div class="tabs" role="tablist"><button data-tab="packets">Packets</button><button data-tab="connections">Connections</button><button data-tab="statistics">Statistics</button></div>
+ <div class="err" id="flowerr" role="alert"></div>
  <div id="tab-packets">
-  <div class="bar"><input type="search" id="filter" placeholder="Filter, e.g. dns or port 443" maxlength="200" aria-label="Display filter"><span class="err" id="ferr"></span></div>
-  <div class="scroll" id="pscroll"><table><thead><tr><th>No.</th><th>Time</th><th>Source</th><th>Destination</th><th>Protocol</th><th>Length</th><th>Info</th></tr></thead><tbody id="plist"></tbody></table></div>
-  <div class="detail" id="detail" hidden><div id="tree"></div><div><pre id="hex"></pre></div></div>
+  <div class="bar"><input type="search" id="filter" placeholder="Display filter, e.g. dns or port 443" maxlength="200" aria-label="Display filter" autocomplete="off" autocapitalize="off" spellcheck="false"><a class="btn" href="/api/traffic/pcap" download="rustylab.pcap">Save as .pcap</a></div>
+  <div class="err" id="ferr" role="status"></div>
+  <div class="scroll" id="pscroll" tabindex="0" role="region" aria-label="Packets. Arrow keys move, Enter opens the details."><table><thead><tr><th>No.</th><th>Time</th><th>Source</th><th>Destination</th><th>Protocol</th><th>Length</th><th>Info</th></tr></thead><tbody id="plist"></tbody></table></div>
+  <p class="muted" id="pempty" hidden>No packets yet.</p>
+  <dialog class="detail" id="detail" aria-label="Packet details"><div class="top"><b id="dtitle"></b><button id="dclose" type="button">Close</button></div><div id="tree"></div><div id="bytes"><pre id="hex"></pre></div></dialog>
  </div>
  <div id="tab-connections"><p class="muted" id="csource"></p><div id="groups"></div></div>
  <div id="tab-statistics"><h3>Protocols</h3><div id="sprotos"></div><h3>Top devices</h3><div id="sdevices"></div><h3>Most visited names</h3><div id="snames"></div></div>
 </div>
 <div class="page" id="network" hidden></div>
 <div class="page" id="system" hidden></div>
-<div id="msg"></div>
-<script src="/core.js"></script>
+</main>
+<div id="msg" role="status"></div>
+<dialog id="ask" aria-labelledby="asktitle" aria-describedby="asktext"><form method="dialog"><h3 id="asktitle">Please confirm</h3><p id="asktext"></p><div class="row"><button value="ok" id="askok">Confirm</button><button value="" autofocus>Cancel</button></div></form></dialog>
+<script src="/lists.js"></script>
 <script src="/overview.js"></script>
+<script src="/clients.js"></script>
 <script src="/traffic.js"></script>
 <script src="/network.js"></script>
+<script src="/speed.js"></script>
+<script src="/containers.js"></script>
+<script src="/console.js"></script>
 <script src="/system.js"></script>
 <script src="/start.js"></script>
 </body></html>
