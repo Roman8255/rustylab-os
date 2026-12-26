@@ -120,12 +120,12 @@ fn openwrt() -> (Sim, State) {
         load1: 0.42,
         mem_total: 16_200_000_000,
         mem_free: 9_000_000_000,
-        rx_bytes: 5_000_000_000,
-        tx_bytes: 900_000_000,
+        rx_bytes: Some(5_000_000_000),
+        tx_bytes: Some(900_000_000),
         wan_ip: Some("203.0.113.77".into()),
         temp_c: Some(46.0),
-        leases: vec![lease("Console", 10), lease("a-very-long-device-name-of-the-living-room", 121), lease("", 12)],
-        paused: vec!["02:00:00:00:00:0c".into()],
+        leases: Some(vec![lease("Console", 10), lease("a-very-long-device-name-of-the-living-room", 121), lease("", 12)]),
+        paused: Some(vec!["02:00:00:00:00:0c".into()]),
         containers: Some(vec![container("Settings", true, "Up 3 hours"), container("a-long-container-name-for-backups", false, "Exited (0) 1 hour ago")]),
         ..Default::default()
     };
