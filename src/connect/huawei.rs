@@ -48,7 +48,7 @@ impl Fail {
 }
 
 struct Huawei {
-    agent: ureq::Agent,
+    agent: crate::http::Agent,
     base: String,
     user: String,
     password: String,
@@ -73,7 +73,7 @@ impl Huawei {
             return Err("the router address is not valid".into());
         }
         // Redirects are not followed, so the login never travels to another address.
-        let agent = ureq::AgentBuilder::new().redirects(0).timeout(Duration::from_secs(8)).build();
+        let agent = crate::http::AgentBuilder::new().redirects(0).timeout(Duration::from_secs(8)).build();
         let user = if config.user.is_empty() { "admin".into() } else { config.user.clone() };
         Ok(Huawei {
             agent,
@@ -106,8 +106,8 @@ impl Huawei {
             Ok(r) if r.status() == 200 => r,
             Ok(r) => return Err(Fail::Other(format!("the router answered HTTP {} (HTTPS only, or not a HiLink device?)", r.status()))),
             // Firmware without a page may say so with 404 instead of an error document.
-            Err(ureq::Error::Status(404, _)) => return Err(Fail::Api(UNSUPPORTED)),
-            Err(ureq::Error::Status(code, _)) => return Err(Fail::Other(format!("the router answered HTTP {code} (not a HiLink device?)"))),
+            Err(crate::http::Error::Status(404, _)) => return Err(Fail::Api(UNSUPPORTED)),
+            Err(crate::http::Error::Status(code, _)) => return Err(Fail::Other(format!("the router answered HTTP {code} (not a HiLink device?)"))),
             Err(e) => return Err(Fail::Other(format!("cannot reach the router: {e}"))),
         };
         self.keep_cookie(&response);
@@ -132,7 +132,7 @@ impl Huawei {
         Ok(text)
     }
 
-    fn keep_cookie(&mut self, response: &ureq::Response) {
+    fn keep_cookie(&mut self, response: &crate::http::Response) {
         for c in response.all("Set-Cookie") {
             if let Some(c) = c.split(';').next().filter(|c| c.starts_with("SessionID=")) {
                 self.cookie = c.to_string();
@@ -165,7 +165,7 @@ impl Huawei {
         // Not XML, so not through `send`. A missing page is fine.
         match self.agent.get(&format!("{}/html/index.html", self.base)).call() {
             Ok(page) => self.keep_cookie(&page),
-            Err(ureq::Error::Status(..)) => {}
+            Err(crate::http::Error::Status(..)) => {}
             Err(e) => return Err(Fail::Other(format!("cannot reach the router: {e}"))),
         }
         match self.send("/api/webserver/token", None) {
