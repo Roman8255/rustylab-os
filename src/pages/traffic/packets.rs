@@ -45,11 +45,11 @@ impl TrafficState {
     }
 }
 
-pub(super) fn packets(ui: &mut Ui, st: &mut State, real: bool) {
+pub(super) fn packets(ui: &mut Ui, st: &mut State) {
     Frame::new().inner_margin(Margin { left: 28, right: 28, top: 14, bottom: 12 }).show(ui, |ui| {
         ui.set_width(ui.available_width());
         let p = pal(ui);
-        source_bar(ui, st, real);
+        source_bar(ui, st);
         let t = &mut st.traffic;
         let gone = t.refresh_shown();
         ui.add_space(4.0);
