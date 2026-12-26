@@ -746,13 +746,12 @@ mod tests {
         let sim = Sim::new();
         let mut t = TrafficState::default();
         t.set_source(Source::Agent);
-        t.chosen = true;
         for i in 0..HELD_PACKETS as u64 + 3 {
             t.hold(RawPacket { ts_us: i, orig_len: 60, data: vec![0; 60] });
         }
-        t.poll(&sim, false);
+        t.poll(&sim, false, false);
         assert_eq!((t.held.len(), t.lost, t.store.packets().len()), (HELD_PACKETS, 3, 0));
-        t.poll(&sim, true);
+        t.poll(&sim, true, false);
         assert_eq!((t.held.len(), t.held_bytes, t.store.packets().len()), (0, 0, HELD_PACKETS));
         assert_eq!(t.store.packets().front().map(|p| p.raw.ts_us), Some(3));
         // the byte limit works too
