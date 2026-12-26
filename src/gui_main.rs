@@ -99,7 +99,8 @@ pub struct State {
     /// Why the router could not run the test and this computer did.
     pub speed_note: Option<String>,
     pub toast: Option<(String, f64)>,
-    pub confirm: Option<(String, usize)>,
+    /// The console action that waits for a yes.
+    pub confirm: Option<usize>,
     pub tl_pos: f32,
     pub zone: [[bool; 4]; 4],
     pub notify: [bool; 4],
@@ -397,8 +398,7 @@ impl App {
                     self.st.ow_status = i18n::trf("Router problem: {}", &[&e]); self.st.ow_ok = Some(false);
                 }
                 openwrt::Msg::Speed(e) => if self.st.on_speed(e) { self.speed_test_here(ctx); },
-                openwrt::Msg::Done(label, Ok(_)) => self.st.notify_toast(now_t, i18n::trf("{}: done on the router", &[&i18n::tr(&label)])),
-                openwrt::Msg::Done(label, Err(e)) => self.st.notify_toast(now_t, i18n::trf("{} failed: {}", &[&i18n::tr(&label), &e])),
+                openwrt::Msg::Done(label, r) => self.st.notify_toast(now_t, pages::messages::done(&label, &r)),
             }
         }
         for cmd in std::mem::take(&mut self.st.cmds) {
@@ -425,7 +425,7 @@ impl App {
         // logo
         icons::logo(ui.painter(), Rect::from_center_size(pos2(bar.left() + 32.0, bar.center().y), vec2(30.0, 30.0)));
         // tabs
-        let tabs = self.st.module.tabs();
+        let tabs = pages::router::tabs(&self.st, self.st.module);
         let mi = self.st.module.idx();
         let area = Rect::from_min_size(pos2(bar.left() + 76.0, bar.top() + 8.0), vec2(420.0, 40.0));
         ui.scope_builder(UiBuilder::new().max_rect(area), |ui| {
@@ -437,7 +437,7 @@ impl App {
             });
         });
         // centre title
-        ui.painter().text(pos2(bar.center().x, bar.center().y), Align2::CENTER_CENTER, if self.st.sample { i18n::tr("Sample data") } else if matches!(self.st.rt, Some((Some(_), _))) { "Router".to_string() } else { self.st.gw_name.clone() }, FontId::proportional(14.0), if self.st.sample { p.ink3 } else { p.ink2 });
+        ui.painter().text(pos2(bar.center().x, bar.center().y), Align2::CENTER_CENTER, pages::router::centre_title(&self.st), FontId::proportional(14.0), if self.st.sample { p.ink3 } else { p.ink2 });
         // right actions
         let right = Rect::from_min_max(pos2(bar.right() - 330.0, bar.top() + 8.0), pos2(bar.right() - 14.0, bar.bottom() - 8.0));
         ui.scope_builder(UiBuilder::new().max_rect(right), |ui| {
@@ -489,6 +489,7 @@ impl App {
                 return false;
             }
             let resp = if wide { resp } else { resp.on_hover_text(i18n::tr(label)) };
+            focus_ring(ui, rect.shrink(1.0), 11.0, &resp);
             resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
         };
         if row(ui, "rail_toggle", Icon::Menu, if open { "Collapse menu" } else { "Expand menu" }, false, None, y) {
@@ -517,35 +518,19 @@ impl App {
     }
 
     fn overlays(&mut self, ctx: &egui::Context) {
-        let p = pal_for_ctx(ctx);
         let now = ctx.input(|i| i.time);
         if let Some((msg, at)) = self.st.toast.clone() {
-            if now - at > 3.0 { self.st.toast = None; } else {
+            // a long text needs more time to read
+            if now - at > 3.0 + msg.chars().count() as f64 / 25.0 { self.st.toast = None; } else {
                 egui::Area::new(egui::Id::unique("toast")).anchor(Align2::CENTER_BOTTOM, vec2(0.0, -28.0)).order(egui::Order::Tooltip).show(ctx, |ui| {
                     egui::Frame::new().fill(Color32::from_rgb(0x14, 0x16, 0x1a)).corner_radius(egui::CornerRadius::same(12)).inner_margin(egui::Margin::symmetric(16, 10)).show(ui, |ui| {
-                        ui.label(rt(msg, 13.0, Color32::WHITE));
+                        ui.label(raw(msg, 13.0, Color32::WHITE));
                     });
                 });
                 ctx.request_repaint_after(std::time::Duration::from_millis(250));
             }
         }
-        if let Some((msg, action)) = self.st.confirm.clone() {
-            let mut close = false;
-            egui::Window::new("Confirm").title_bar(false).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).fixed_size(vec2(360.0, 0.0)).show(ctx, |ui| {
-                ui.label(rt("Please confirm", 15.0, p.ink).strong());
-                ui.add_space(4.0);
-                ui.label(rt(&msg, 13.0, p.ink2));
-                ui.add_space(12.0);
-                ui.horizontal(|ui| {
-                    if button(ui, "Confirm", true).clicked() {
-                        pages::console::run_action(&mut self.sim, &mut self.st, action, now);
-                        close = true;
-                    }
-                    if button(ui, "Cancel", false).clicked() { close = true; }
-                });
-            });
-            if close { self.st.confirm = None; }
-        }
+        pages::console::confirm_dialog(ctx, &mut self.sim, &mut self.st);
     }
 }
 
