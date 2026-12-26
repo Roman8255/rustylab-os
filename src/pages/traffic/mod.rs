@@ -1,6 +1,7 @@
 //! Traffic inspector page: tabs "Packets", "Connections", "Statistics".
 //! This file holds the state, the data sources and what the tabs share.
 mod connections;
+mod follow;
 mod packets;
 mod stats;
 
@@ -105,6 +106,10 @@ pub struct TrafficState {
     scroll_y: f32,
     at_end: bool,
     jump: bool,
+    /// Scroll the list to the selected packet.
+    reveal: bool,
+    /// The connection shown as a stream, in place of one of the tabs.
+    follow: Option<follow::Follow>,
     /// Devices whose flow list is shown in full.
     expanded: HashSet<IpAddr>,
     flow_cache: Option<FlowCache>,
@@ -157,6 +162,20 @@ fn expand_home(path: &str) -> std::path::PathBuf {
     }
 }
 
+/// The packets of a capture file, or the reason why there are none, already translated.
+fn read_file(path: &std::path::Path) -> Result<Vec<RawPacket>, String> {
+    let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
+    if !meta.is_file() {
+        return Err(tr("Not a regular file."));
+    }
+    let mut data = Vec::new();
+    std::fs::File::open(path).map_err(|e| e.to_string())?.take(FILE_BYTES + 1).read_to_end(&mut data).map_err(|e| e.to_string())?;
+    if data.len() as u64 > FILE_BYTES {
+        return Err(tr("The file is larger than 64 MB."));
+    }
+    pcap::from_bytes(&data, FILE_PACKETS).map_err(|e| tr(&e))
+}
+
 impl TrafficState {
     /// Forget all packets and everything derived from them.
     fn reset(&mut self) {
@@ -170,6 +189,7 @@ impl TrafficState {
         self.scanned = 0;
         self.selected = None;
         self.mark = None;
+        self.follow = None;
         self.flow_cache = None;
         self.expanded.clear();
         self.jump = true;
@@ -180,6 +200,16 @@ impl TrafficState {
             self.source = s;
             self.link = Link::default();
             self.note = None;
+            self.store.set_home_prefixes(&[]);
+            self.reset();
+        }
+    }
+
+    /// Another router, or none: what the old one's agent captured does not belong to it.
+    /// An address the user typed stays connected, and so does an opened file.
+    pub fn router_changed(&mut self) {
+        if self.source == Source::Agent && self.url.is_none() {
+            self.link = Link::default();
             self.store.set_home_prefixes(&[]);
             self.reset();
         }
@@ -273,20 +303,17 @@ impl TrafficState {
             self.note = Some(Note { text: tr("Type the path of a .pcap file first."), bad: true });
             return;
         }
-        let read = || -> Result<Vec<u8>, String> {
-            let p = expand_home(path);
-            let meta = std::fs::metadata(&p).map_err(|e| e.to_string())?;
-            if !meta.is_file() {
-                return Err(tr("Not a regular file."));
-            }
-            let mut data = Vec::new();
-            std::fs::File::open(&p).map_err(|e| e.to_string())?.take(FILE_BYTES + 1).read_to_end(&mut data).map_err(|e| e.to_string())?;
-            if data.len() as u64 > FILE_BYTES {
-                return Err(tr("The file is larger than 64 MB."));
-            }
-            Ok(data)
-        };
-        let result = read().and_then(|d| pcap::from_bytes(&d, FILE_PACKETS).map_err(|e| tr(&e)));
+        let result = read_file(&expand_home(path));
+        self.load(result);
+    }
+
+    /// A file dropped on the window. What is shown stays when it cannot be read.
+    fn drop_file(&mut self, path: &std::path::Path) {
+        let result = read_file(path);
+        if result.is_ok() {
+            self.set_source(Source::File);
+            self.open_path = path.display().to_string();
+        }
         self.load(result);
     }
 
@@ -443,24 +470,23 @@ fn device_of(sim: &Sim, source: Source, ip: IpAddr) -> Option<&crate::sim::Devic
     sim.devices.iter().find(|d| d.ip == ip)
 }
 
-pub fn show(ui: &mut Ui, sim: &mut Sim, st: &mut State, tab: usize) {
+pub fn show(ui: &mut Ui, sim: &mut Sim, st: &mut State, mut tab: usize) {
     let dropped = ui.ctx().input(|i| i.raw.dropped_files.first().cloned());
     if let Some(file) = dropped {
-        st.traffic.set_source(Source::File);
-        if let Some(path) = &file.path {
-            st.traffic.open_path = path.display().to_string();
-            let path = st.traffic.open_path.clone();
-            st.traffic.open_file(&path);
-        } else if let Some(bytes) = &file.bytes {
-            st.traffic.load(pcap::from_bytes(bytes, FILE_PACKETS).map_err(|e| tr(&e)));
-        }
+        st.traffic.drop_file(file.path());
+        // the outcome is told there
+        tab = 0;
+        st.tab[st.module.idx()] = tab;
     }
     st.traffic.poll(sim, st.live, st.sample);
     if st.traffic.offloading(sim) {
         let p = pal(ui);
-        egui::TopBottomPanel::top("traffic offload").frame(egui::Frame::new().inner_margin(egui::Margin { left: 28, right: 34, top: 10, bottom: 0 })).show_separator_line(false).show_inside(ui, |ui| {
+        egui::Panel::top("traffic offload").frame(egui::Frame::new().inner_margin(egui::Margin { left: 28, right: 34, top: 10, bottom: 0 })).show_separator_line(false).show(ui, |ui| {
             ui.label(txt(tr("Flow offloading is on: the router passes much traffic around the capture, so packets and byte counts are missing."), 12.5, p.warn));
         });
+    }
+    if follow::show(ui, st, tab) {
+        return;
     }
     match tab {
         1 => connections(ui, sim, st),
@@ -505,7 +531,7 @@ fn source_bar(ui: &mut Ui, st: &mut State) {
         Source::Agent => agent_bar(ui, t, &router_url),
         Source::File => {
             ui.horizontal_wrapped(|ui| {
-                let field = ui.add(TextEdit::singleline(&mut t.open_path).hint_text(tr("Path of a .pcap file, or drop it here")).desired_width(360.0).min_size(vec2(0.0, 32.0)).vertical_align(egui::Align::Center));
+                let field = ui.add(TextEdit::singleline(&mut t.open_path).hint_text(tr("Path of a .pcap file, or drop it here")).desired_width(360.0).min_size(vec2(0.0, 32.0)));
                 let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 if button(ui, "Open", true).clicked() || enter {
                     let path = t.open_path.clone();
@@ -520,10 +546,10 @@ fn agent_bar(ui: &mut Ui, t: &mut TrafficState, router_url: &str) {
     let p = pal(ui);
     ui.horizontal_wrapped(|ui| {
         let mut url = t.url.clone().unwrap_or_else(|| router_url.to_string());
-        if ui.add(TextEdit::singleline(&mut url).hint_text(tr("Agent address")).desired_width(210.0).min_size(vec2(0.0, 32.0)).vertical_align(egui::Align::Center)).changed() {
+        if ui.add(TextEdit::singleline(&mut url).hint_text(tr("Agent address")).desired_width(210.0).min_size(vec2(0.0, 32.0))).changed() {
             t.url = Some(url.clone());
         }
-        ui.add(TextEdit::singleline(&mut t.password).password(true).hint_text(tr("Agent password")).desired_width(130.0).min_size(vec2(0.0, 32.0)).vertical_align(egui::Align::Center));
+        ui.add(TextEdit::singleline(&mut t.password).password(true).hint_text(tr("Agent password")).desired_width(130.0).min_size(vec2(0.0, 32.0)));
         if button(ui, "Connect", t.link.remote.is_none()).clicked() {
             t.reset();
             let ctx = ui.ctx().clone();
@@ -586,7 +612,7 @@ fn preset_bar(ui: &mut Ui, t: &mut TrafficState) {
                 Some("port") => "Port number",
                 _ => return,
             };
-            ui.add(TextEdit::singleline(&mut t.preset_value).hint_text(tr(hint)).char_limit(45).desired_width(190.0).min_size(vec2(0.0, 32.0)).vertical_align(egui::Align::Center));
+            ui.add(TextEdit::singleline(&mut t.preset_value).hint_text(tr(hint)).char_limit(45).desired_width(190.0).min_size(vec2(0.0, 32.0)));
         });
     });
 }
@@ -635,8 +661,8 @@ mod tests {
 
     fn draw(ctx: &egui::Context, sim: &mut Sim, st: &mut State, size: egui::Vec2) {
         let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, size)), ..Default::default() };
-        let _ = ctx.run(input, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| crate::pages::show(ui, sim, st));
+        let _ = crate::draw_frame(&ctx, input, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| crate::pages::show(ui, sim, st));
         });
     }
 
@@ -717,6 +743,17 @@ mod tests {
         t.shown = vec![1, 2];
         t.set_source(Source::File);
         assert!(t.selected.is_none() && t.shown.is_empty() && t.store.packets().is_empty());
+    }
+
+    #[test]
+    fn a_router_switch_drops_its_agent_and_packets() {
+        for (source, url, kept) in [(Source::Agent, None, 0), (Source::Agent, Some("http://192.0.2.7:4180"), 1), (Source::File, None, 1)] {
+            let mut t = TrafficState { source, url: url.map(String::from), ..Default::default() };
+            t.link.answered = true;
+            t.push(some_packet().packet.raw);
+            t.router_changed();
+            assert_eq!((t.store.packets().len(), t.link.answered), (kept, kept == 1), "{source:?} {url:?}");
+        }
     }
 
     #[test]

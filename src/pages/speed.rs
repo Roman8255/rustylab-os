@@ -49,8 +49,7 @@ pub fn show(ui: &mut Ui, sim: &mut Sim, st: &mut State) {
                 SpeedPhase::Done { report, .. } => (report.down_mbps, "Download", p.down),
                 SpeedPhase::Running { router, part, live } => {
                     // the router's own WAN counters show what is going through right now
-                    // (zero until there are two readings of them, so zero is not a measurement)
-                    let wan = |pick: fn((f32, f32)) -> f32| sim.real.as_ref().filter(|_| *router).map(|r| pick(r.rate)).filter(|v| *v > 0.0);
+                    let wan = |pick: fn(crate::openwrt::Rate) -> Option<f32>| sim.real.as_ref().filter(|_| *router).and_then(|r| pick(r.rate));
                     match part {
                         Part::Latency => (None, "Testing latency", p.down),
                         Part::Download => (live.or(wan(|r| r.1)), "Testing download", p.down),

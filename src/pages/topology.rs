@@ -1,7 +1,6 @@
 use crate::icons;
 use crate::sim::*;
 use crate::theme::pal;
-use crate::widgets::*;
 use crate::State;
 use egui::{pos2, vec2, Align2, Color32, FontId, Rect, Sense, Stroke, Ui};
 

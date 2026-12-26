@@ -95,7 +95,27 @@ pub fn pal(ui: &egui::Ui) -> &'static Pal {
     pal_for(ui.visuals().dark_mode)
 }
 
+/// Light or dark, whatever the system says.
 pub fn apply(ctx: &egui::Context, dark: bool) {
+    apply_choice(ctx, if dark { 2 } else { 1 });
+}
+
+/// `choice` as in `State::theme_pref`: 0 follows the system (also when it changes later), 1 light, 2 dark.
+pub fn apply_choice(ctx: &egui::Context, choice: usize) {
+    for (theme, dark) in [(egui::Theme::Light, false), (egui::Theme::Dark, true)] {
+        ctx.set_visuals_of(theme, visuals(dark));
+    }
+    ctx.all_styles_mut(|s| {
+        s.spacing.item_spacing = egui::vec2(8.0, 6.0);
+        s.spacing.button_padding = egui::vec2(12.0, 6.0);
+        s.spacing.scroll = egui::style::ScrollStyle::floating();
+    });
+    // some Linux desktops do not tell their theme
+    ctx.options_mut(|o| o.fallback_theme = egui::Theme::Light);
+    ctx.set_theme(match choice { 0 => egui::ThemePreference::System, 2 => egui::ThemePreference::Dark, _ => egui::ThemePreference::Light });
+}
+
+fn visuals(dark: bool) -> egui::Visuals {
     let p = pal_for(dark);
     let mut v = if dark { egui::Visuals::dark() } else { egui::Visuals::light() };
     v.panel_fill = p.canvas;
@@ -121,10 +141,29 @@ pub fn apply(ctx: &egui::Context, dark: bool) {
     }
     v.popup_shadow = egui::Shadow { offset: [0, 8], blur: 24, spread: 0, color: egui::Color32::from_black_alpha(40) };
     v.window_shadow = v.popup_shadow;
-    ctx.set_visuals(v);
-    ctx.style_mut(|s| {
-        s.spacing.item_spacing = egui::vec2(8.0, 6.0);
-        s.spacing.button_padding = egui::vec2(12.0, 6.0);
-        s.spacing.scroll = egui::style::ScrollStyle::floating();
-    });
+    v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn system_choice_follows_the_system_while_running() {
+        let ctx = egui::Context::default();
+        let shown = |system| {
+            let _ = crate::draw_frame(&ctx, egui::RawInput { system_theme: system, ..Default::default() }, |_| {});
+            let s = ctx.global_style();
+            // the colours and the spacing are ours in either theme
+            assert_eq!(s.visuals.panel_fill, pal_for(s.visuals.dark_mode).canvas);
+            assert_eq!(s.spacing.item_spacing, egui::vec2(8.0, 6.0));
+            s.visuals.dark_mode
+        };
+        apply_choice(&ctx, 0);
+        assert!(!shown(None), "light when the system does not say");
+        assert!(shown(Some(egui::Theme::Dark)));
+        assert!(!shown(Some(egui::Theme::Light)));
+        apply(&ctx, true);
+        assert!(shown(Some(egui::Theme::Light)), "a fixed choice stays");
+    }
 }

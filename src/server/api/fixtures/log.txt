@@ -1,0 +1,6 @@
+Sat Dec  5 01:37:15 2026 kern.info kernel: [    1.234567] br-lan: port 1(lan1) entered forwarding state
+Sat Dec  5 01:37:16 2026 daemon.info dnsmasq-dhcp[2]: DHCPACK(br-lan) 192.0.2.10 02:4c:ab:00:00:0a <img src=x onerror=alert(1)>
+Sat Dec  5 01:37:20 2026 daemon.warn odhcpd[950]: No default route present, overriding ra_lifetime!
+Sat Dec  5 01:37:21 2026 user.err : jail: failed to clone/fork: Operation not permitted
+Sat Dec  5 01:37:22 2026 user.notice : Added device handler type: bridge
+something without a time

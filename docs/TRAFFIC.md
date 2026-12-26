@@ -6,8 +6,9 @@
 
 | Tab | Content |
 |---|---|
-| Packets | Live packet list, display filter, detail tree per protocol layer, hex view. Open `.pcap` and `.pcapng`, save `.pcap`. |
+| Packets | Live packet list, display filter, detail tree per protocol layer, hex view. Arrow keys move the selection. Open `.pcap` and `.pcapng` (also by dropping a file on the window), save `.pcap`. |
 | Connections | Which device talks to which host right now, grouped by device. |
+| "Follow stream" (in Packets and Connections) | One TCP connection put back together, opened from a selected packet or from a row in Connections; it takes the place of that tab. |
 | Statistics | Protocol shares, top devices, most visited names. |
 
 ## Where data comes from
@@ -34,21 +35,52 @@ nf_conntrack ──> conntrack::parse ──> Flow ──> Connections
 
 | Request | Answer |
 |---|---|
-| `GET /api/traffic/status` | `{"running","iface","preset":{"kind","value"},"home6":[..],"offload":true\|false\|null,"error","count","next_seq","dropped"}` |
+| `GET /api/traffic/status` | `{"running","iface","preset":{"kind","value"},"home6":[..],"offload":true\|false\|null,"error","count","next_seq","dropped","kernel_dropped"}`; `kernel_dropped` is what `tcpdump` said when the latest run ended, `null` before that or if it did not say |
 | `POST /api/traffic` `{"action":"start"\|"stop"\|"clear"}`, with `start` optionally `"preset":"all"\|"device"\|"dns"\|"port"` and `"value"` | `{"ok"}` |
 | `GET /api/traffic/packets?since=&filter=&limit=` | `{"next","packets":[{"seq","t_us","len","src","dst","src_name","dst_name","proto","info"}]}` |
 | `GET /api/traffic/packet?seq=` | `{"seq","layers":[{"name","range","fields":[{"name","value","range"}]}],"hex"}` |
 | `GET /api/traffic/pcap?since=&limit=` | pcap file; headers `X-Next-Seq` and `X-Missed` (dropped before this reader got them) |
-| `GET /api/traffic/flows` | `{"source":"capture"\|"conntrack","flows":[..],"devices":[..],"protocols":[..]}`; flows and devices carry `hostname` from the DHCP leases |
+| `GET /api/traffic/flows` | `{"source":"capture"\|"conntrack","flows":[..],"devices":[..],"protocols":[..],"error"}`; `error` says why the connection table could not be read (then an empty list does not mean "no connections"), otherwise `null`; flows and devices carry `hostname` from the DHCP leases |
+
+## Follow stream
+
+`traffic/follow.rs` puts the bytes of one TCP connection in order, `traffic/exchanges.rs` finds
+the HTTP requests in them, `pages/traffic/follow.rs` shows both. It works with every packet
+source, but not with the kernel's connection table, which has no packets.
+
+* Sent (by the home device) is blue, received is green; as text or hex, both directions or one.
+  "Copy" takes exactly the lines shown.
+* Missing bytes are marked where they are missing. Retransmissions, segments out of order,
+  duplicate ACKs and resets are listed after the piece of data during which they came. A click
+  on a marked packet selects it in the packet list.
+* Times are those seen at the capture point: the handshake (to the server and to the client),
+  the first answer, and each HTTP answer. A handshake that was sent twice gives no time.
+* HTTP/1.x requests are listed with status, time and body size. When the beginning of the
+  connection is missing they cannot be matched, and the page says so.
+* TLS is never shown as text or hex: only the server name, the version and the kind and size of
+  each record. A connection to a TLS port counts as TLS from its first byte, and so does
+  one picked up half way in which TLS records are found. The bytes of a
+  single packet are still in the hex view of the packet list.
+* Packet contents are untrusted: control characters, invisible characters and those that
+  change the text direction are shown as escapes such as `\u{1b}`, other bytes as `\xff`.
+* The view keeps its own copy of the packets of its connection, so it stays whole while the store
+  drops old ones. The stream is put together again only when new packets of this connection
+  arrived, at most four times a second.
+* Limits, each stated on the page when reached: 256 KB of stream data, 5000 packets or 8 MB of
+  frames, 500 marked packets, 100 requests.
 
 ## Safety and limits
 
 * Capture is off until started by hand, lives only in memory, and stops by itself after
-  10 minutes. Kept: at most 5000 packets / 8 MB of frame data. With the store full
-  the agent used about 8 MB of memory, about 16 MB after the whole list, the pcap and many packet
+  10 minutes. Kept: at most 5000 packets / 8 MB of frames and the text decoded from
+  them (addresses, names, the summary line). Names learnt from DNS answers are kept once, at
+  most 4096, not with each packet. Before the text was counted, with the store full the agent used about 8 MB of memory, about 16 MB after the whole list, the pcap and many packet
   details had been asked for (measured on macOS with sample traffic, not on a router).
 * While the window app is paused the agent's packets wait in a buffer of the same size; what
   does not fit, there or on the agent, is counted and shown.
+* Ending a capture asks `tcpdump` to stop (SIGTERM), so that it can say how many packets the
+  kernel dropped because it was too slow; after 1.5 seconds it is killed. The count is separate
+  from `dropped`, which are older packets that made room for new ones.
 * A kept packet holds its bytes and a summary. The layer tree of the detail view is read from the
   bytes again when somebody asks for it.
 * The interface comes from `--lan` (default `br-lan`), never from the network. No
@@ -58,6 +90,8 @@ nf_conntrack ──> conntrack::parse ──> Flow ──> Connections
 * The agent speaks plain HTTP: use it on a network you trust.
 
 ## Statistics and findings
+
+Only in the window app; the router build leaves this out.
 
 `traffic/insight.rs` is fed by the store packet by packet, so its numbers survive old packets
 being dropped. History: the last 600 seconds, one bar per second; a second in which nothing at
@@ -91,7 +125,8 @@ the pcap download and that stopping leaves no process.
   `ip -6 addr`, ubus: `network.interface.lan status`) or a neighbor-discovery message from
   that network was captured. A pcap file has only the latter.
 * No TLS decryption (only the server name from the handshake is visible).
-* No TCP stream reassembly: a header split over several packets is not decoded.
+* The packet list decodes each packet on its own: a header split over several packets is not
+  decoded there. Only the server name and "Follow stream" put segments together.
 * Only traffic that crosses the router's LAN bridge is seen; device-to-device traffic
   through a switch is not. Flow offloading hides packets from capture:
   the window app and the web page warn when the firewall has `flow_offloading` on.
