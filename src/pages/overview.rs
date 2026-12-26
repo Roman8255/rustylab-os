@@ -2,7 +2,7 @@ use crate::icons::{self, Icon};
 use crate::sim::*;
 use crate::theme::pal;
 use crate::widgets::*;
-use crate::{Module, State, SpeedPhase};
+use crate::{Module, State};
 use egui::{pos2, vec2, Align, Color32, Layout, Rect, Sense, Stroke, Ui};
 
 /// The drawn router. One slot per LAN port; a lit one has something plugged in and blinks.
@@ -97,7 +97,7 @@ fn left(ui: &mut Ui, sim: &mut Sim, st: &mut State) {
         ui.add_space(22.0);
         ui.label(rt("Fiber Provider", 13.5, p.ink).strong());
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if link(ui, "Speed test").clicked() { st.go(Module::Speed, 0); st.speed = SpeedPhase::Idle; }
+            if link(ui, "Speed test").clicked() { st.go(Module::Speed, 0); }
         });
     });
     let (u, d) = sim.wan(t);

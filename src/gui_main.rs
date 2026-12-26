@@ -56,8 +56,18 @@ impl Module {
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
-pub enum SpeedPhase { Idle, Running(f64), Done }
+#[derive(Clone, Debug, PartialEq)]
+pub enum SpeedPhase {
+    Idle,
+    /// `live` is the speed right now; a router does not tell it, its WAN counters do.
+    Running { router: bool, part: speedtest::Part, live: Option<f32> },
+    /// `place` is the router's name, or `None` for this computer.
+    Done { place: Option<String>, report: speedtest::Report },
+    Failed(String),
+}
+
+/// Where the speed test runs (`State::speed_where`).
+pub const SPEED_WHERE: [&str; 3] = ["Automatic", "Router", "This computer"];
 
 pub struct State {
     pub module: Module,
@@ -79,8 +89,10 @@ pub struct State {
     pub dk_sel: usize,
     pub dr_path: Vec<&'static str>,
     pub speed: SpeedPhase,
-    pub speed_mode: usize,
-    pub speed_result: (f32, f32, f32),
+    pub speed_where: usize,
+    pub speed_start: bool,
+    /// Why the router could not run the test and this computer did.
+    pub speed_note: Option<String>,
     pub toast: Option<(String, f64)>,
     pub confirm: Option<(String, usize)>,
     pub tl_pos: f32,
@@ -118,8 +130,8 @@ impl Default for State {
         State {
             module: Module::Overview, tab: [0; 12], dark: false, theme_pref: 1, live: true,
             search_open: false, search: String::new(), search_sel: 0, settings_focus: None, lang: 0, ov_wan: 0, ov_band: 0, cl_filter: 0, cl_query: String::new(),
-            cl_sel: None, proxy_chart: 0, dk_sel: 0, dr_path: vec![], speed: SpeedPhase::Idle, speed_mode: 0,
-            speed_result: (0.0, 0.0, 0.0), toast: None, confirm: None, tl_pos: 1.0,
+            cl_sel: None, proxy_chart: 0, dk_sel: 0, dr_path: vec![], speed: SpeedPhase::Idle, speed_where: 0,
+            speed_start: false, speed_note: None, toast: None, confirm: None, tl_pos: 1.0,
             zone: [[true, true, true, true], [false, true, true, true], [false, false, true, true], [false, false, false, true]],
             notify: [true, true, false, true], gw_name: "RustyLab".into(),
             tokens: vec![("Dashboard widget".into(), "read-only · 30 days".into()), ("Automation script".into(), "read + control · 7 days".into())],
@@ -139,6 +151,21 @@ impl State {
         self.module = m;
         self.tab[m.idx()] = tab;
     }
+    /// Takes in news of a running speed test. True: the router could not do it, so measure
+    /// from this computer instead.
+    pub fn on_speed(&mut self, e: speedtest::Event) -> bool {
+        let SpeedPhase::Running { router, .. } = self.speed else { return false };
+        match e {
+            speedtest::Event::Progress(part, live) => self.speed = SpeedPhase::Running { router, part, live },
+            speedtest::Event::Done(Ok(report)) => self.speed = SpeedPhase::Done { place: router.then(|| self.gw_name.clone()), report },
+            speedtest::Event::Done(Err(e)) if router && self.speed_where == 0 => {
+                self.speed_note = Some(e);
+                return true;
+            }
+            speedtest::Event::Done(Err(e)) => self.speed = SpeedPhase::Failed(e),
+        }
+        false
+    }
     pub fn notify_toast(&mut self, now: f64, s: impl Into<String>) {
         self.toast = Some((s.into(), now));
     }
@@ -155,6 +182,8 @@ struct App {
     shot: Option<std::path::PathBuf>,
     shot_requested: bool,
     worker: Option<openwrt::Worker>,
+    /// News from a speed test on this computer.
+    speed_rx: Option<std::sync::mpsc::Receiver<speedtest::Event>>,
     other: Option<connect::worker::Worker>,
     detecting: Option<std::sync::mpsc::Receiver<Result<connect::detect::Found, String>>>,
 }
@@ -181,7 +210,36 @@ impl App {
                 st.rt_connect = Some(true);
             }
         }
-        App { sample_sim: Sim::new(), detecting: None, other: None, sim: Sim::new(), st, last: std::time::Instant::now(), frame: 0, shot, shot_requested: false, worker: None }
+        App { sample_sim: Sim::new(), detecting: None, other: None, sim: Sim::new(), st, last: std::time::Instant::now(), frame: 0, shot, shot_requested: false, worker: None, speed_rx: None }
+    }
+
+    fn speed_test_here(&mut self, ctx: &egui::Context) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let mut on = |e| { let _ = tx.send(e); ctx.request_repaint(); };
+            let r = speedtest::run(&speedtest::base_url(), speedtest::Plan::default(), &mut on);
+            on(speedtest::Event::Done(r));
+        });
+        self.speed_rx = Some(rx);
+        self.st.speed = SpeedPhase::Running { router: false, part: speedtest::Part::Latency, live: None };
+    }
+
+    fn speed_test(&mut self, ctx: &egui::Context) {
+        if std::mem::take(&mut self.st.speed_start) && !matches!(self.st.speed, SpeedPhase::Running { .. }) {
+            self.st.speed_note = None;
+            match (&self.worker, self.st.speed_where) {
+                (Some(w), 0 | 1) if self.sim.real.is_some() && !self.st.sample => {
+                    w.send(openwrt::Cmd::SpeedTest);
+                    self.st.speed = SpeedPhase::Running { router: true, part: speedtest::Part::Latency, live: None };
+                }
+                (_, 1) if self.other.is_some() && !self.st.sample => self.st.speed = SpeedPhase::Failed(i18n::tr("The connected router cannot run the test.")),
+                (_, 1) => self.st.speed = SpeedPhase::Failed(i18n::tr("Connect a router in Settings first.")),
+                _ => self.speed_test_here(ctx),
+            }
+        }
+        let news: Vec<_> = self.speed_rx.iter().flat_map(|rx| rx.try_iter()).collect();
+        for e in news { self.st.on_speed(e); }
     }
 
     fn auto_link(&mut self, ctx: &egui::Context) {
@@ -258,6 +316,9 @@ impl App {
     }
 
     fn router_link(&mut self, ctx: &egui::Context) {
+        if self.st.ow_connect.is_some() && matches!(self.st.speed, SpeedPhase::Running { router: true, .. }) {
+            self.st.speed = SpeedPhase::Failed(i18n::tr("The router was disconnected during the test."));
+        }
         if self.st.ow_connect == Some(true) {
             self.other = None;
             self.st.rt = None;
@@ -309,6 +370,7 @@ impl App {
                     }
                     self.st.ow_status = i18n::trf("Router problem: {}", &[&e]); self.st.ow_ok = Some(false);
                 }
+                openwrt::Msg::Speed(e) => if self.st.on_speed(e) { self.speed_test_here(ctx); },
                 openwrt::Msg::Done(label, Ok(_)) => self.st.notify_toast(now_t, i18n::trf("{}: done on the router", &[&i18n::tr(&label)])),
                 openwrt::Msg::Done(label, Err(e)) => self.st.notify_toast(now_t, i18n::trf("{} failed: {}", &[&i18n::tr(&label), &e])),
             }
@@ -477,14 +539,8 @@ impl eframe::App for App {
         self.auto_link(ctx);
         self.other_link(ctx);
         self.router_link(ctx);
+        self.speed_test(ctx);
         pages::router::leave_empty_page(&self.sim, &mut self.st);
-        // speed test progress
-        if let SpeedPhase::Running(start) = self.st.speed {
-            if ctx.input(|i| i.time) - start > 6.0 {
-                self.st.speed = SpeedPhase::Done;
-                self.st.speed_result = [(912.0, 868.0, 3.1), (940.0, 940.0, 0.4), (212.0, 96.0, 38.0)][self.st.speed_mode.min(2)];
-            }
-        }
         // with sample data on, everything drawn below sees only the made-up home
         let sample = self.st.sample;
         if sample {
@@ -506,7 +562,7 @@ impl eframe::App for App {
         }
 
         if self.st.live || self.shot.is_some() { ctx.request_repaint_after(std::time::Duration::from_millis(33)); }
-        if matches!(self.st.speed, SpeedPhase::Running(_)) { ctx.request_repaint(); }
+        if matches!(self.st.speed, SpeedPhase::Running { .. }) { ctx.request_repaint_after(std::time::Duration::from_millis(100)); }
 
         if let Some(path) = self.shot.clone() {
             if self.frame >= 120 && !self.shot_requested {
@@ -663,7 +719,7 @@ mod tests {
         let mut sim = Sim::new();
         let mut st = State::default();
         assert!(!st.sample);
-        for m in Module::ALL.into_iter().filter(|m| *m != Module::Settings) {
+        for m in Module::ALL.into_iter().filter(|m| !matches!(m, Module::Settings | Module::Speed)) {
             st.go(m, 0);
             let shown = texts(&mut sim, &mut st);
             assert!(shown.contains("No router connected"), "{}: {shown}", m.name());
@@ -723,23 +779,23 @@ mod tests {
         use Module::*;
         let mut sim = Sim::new();
         let listed = || connect::Status { clients: Some(vec![]), ..Default::default() };
-        assert_eq!(open_pages(&sim, &State::default()), [Overview, Settings]);
+        assert_eq!(open_pages(&sim, &State::default()), [Overview, Speed, Settings]);
         assert_eq!(open_pages(&sim, &State { sample: true, ..State::default() }), Module::ALL);
         for kind in connect::Kind::ALL {
-            assert_eq!(open_pages(&sim, &router(Some(kind), None)), [Overview, Clients, Settings], "waiting");
-            assert_eq!(open_pages(&sim, &router(Some(kind), Some(listed()))), [Overview, Clients, Settings]);
-            assert_eq!(open_pages(&sim, &router(Some(kind), Some(Default::default()))), [Overview, Settings]);
+            assert_eq!(open_pages(&sim, &router(Some(kind), None)), [Overview, Clients, Speed, Settings], "waiting");
+            assert_eq!(open_pages(&sim, &router(Some(kind), Some(listed()))), [Overview, Clients, Speed, Settings]);
+            assert_eq!(open_pages(&sim, &router(Some(kind), Some(Default::default()))), [Overview, Speed, Settings]);
         }
         sim.real = Some(openwrt::Real::new(openwrt::Snapshot::default()));
-        assert_eq!(open_pages(&sim, &router(None, Some(listed()))), [Overview, Clients, Console, Settings]);
+        assert_eq!(open_pages(&sim, &router(None, Some(listed()))), [Overview, Clients, Speed, Console, Settings]);
         sim.real = Some(openwrt::Real::new(openwrt::Snapshot { containers: Some(vec![]), ..Default::default() }));
         let mut st = router(None, Some(listed()));
-        assert_eq!(open_pages(&sim, &st), [Overview, Clients, Docker, Console, Settings]);
+        assert_eq!(open_pages(&sim, &st), [Overview, Clients, Speed, Docker, Console, Settings]);
         for m in open_pages(&sim, &st) {
             st.go(m, 0);
             assert!(!texts(&mut sim, &mut st).contains("Nothing to show here yet"), "{}", m.name());
         }
-        st.go(Speed, 0);
+        st.go(Topology, 0);
         pages::router::leave_empty_page(&sim, &mut st);
         assert_eq!(st.module, Overview);
     }
@@ -772,10 +828,49 @@ mod tests {
     fn menu_entries_without_data_cannot_be_opened() {
         let sim = Sim::new();
         let mut st = router(Some(connect::Kind::ALL[0]), Some(connect::Status { clients: Some(vec![]), ..Default::default() }));
-        assert_eq!(click_menu(&sim, &mut st, "Speed test"), Module::Overview);
+        assert_eq!(click_menu(&sim, &mut st, "Shared storage"), Module::Overview);
+        assert_eq!(click_menu(&sim, &mut st, "Speed test"), Module::Speed);
         assert_eq!(click_menu(&sim, &mut st, "Network clients"), Module::Clients);
         st.sample = true;
-        assert_eq!(click_menu(&sim, &mut st, "Speed test"), Module::Speed);
+        assert_eq!(click_menu(&sim, &mut st, "Shared storage"), Module::Drive);
+    }
+
+    #[test]
+    fn speed_page_draws_every_state() {
+        use speedtest::{Part, Report};
+        let ctx = egui::Context::default();
+        let mut sim = Sim::new();
+        let mut st = State::default();
+        st.go(Module::Speed, 0);
+        st.speed_note = Some("no answer".into());
+        let run = |router, part, live| SpeedPhase::Running { router, part, live };
+        for s in [
+            SpeedPhase::Idle, run(true, Part::Latency, None), run(false, Part::Download, Some(0.4)), run(false, Part::Upload, Some(99_000.0)),
+            SpeedPhase::Done { place: Some("router".into()), report: Report::default() },
+            SpeedPhase::Done { place: None, report: Report { latency_ms: Some(3.0), down_mbps: Some(500.0), up_mbps: None, problem: Some("upload: x".into()) } },
+            SpeedPhase::Failed("cannot reach".into()),
+        ] {
+            st.speed = s;
+            let _ = ctx.run(egui::RawInput::default(), |ctx| { egui::CentralPanel::default().show(ctx, |ui| pages::show(ui, &mut sim, &mut st)); });
+        }
+    }
+
+    #[test]
+    fn speed_test_moves_to_this_computer_only_when_automatic() {
+        use speedtest::{Event, Part, Report};
+        let started = || SpeedPhase::Running { router: true, part: Part::Latency, live: None };
+        let mut st = State { speed: started(), ..Default::default() };
+        assert!(st.on_speed(Event::Done(Err("denied".into()))));
+        assert_eq!(st.speed_note.as_deref(), Some("denied"));
+        st = State { speed: started(), speed_where: 1, ..Default::default() };
+        assert!(!st.on_speed(Event::Done(Err("denied".into()))));
+        assert_eq!(st.speed, SpeedPhase::Failed("denied".into()));
+        st = State { speed: started(), gw_name: "gw".into(), ..Default::default() };
+        assert!(!st.on_speed(Event::Done(Ok(Report::default()))));
+        assert_eq!(st.speed, SpeedPhase::Done { place: Some("gw".into()), report: Report::default() });
+        // late news after the test ended changes nothing
+        assert!(!st.on_speed(Event::Done(Err("late".into()))));
+        assert!(matches!(st.speed, SpeedPhase::Done { .. }));
     }
 
     #[test]

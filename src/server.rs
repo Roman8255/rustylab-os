@@ -9,6 +9,7 @@
 //! are started without a shell; POSTs must be JSON, which browsers will not send
 //! cross-site without a permission check that this server never grants.
 use crate::openwrt::{self, ContainerInfo, Lease};
+use crate::speedtest;
 use serde_json::{json, Value};
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -176,13 +177,54 @@ pub struct Status {
     last: Option<(u64, u64, Instant)>,
 }
 
+/// The latest internet speed test, measured on this device.
+pub struct Speed {
+    pub url: String,
+    pub plan: speedtest::Plan,
+    /// Set while a test runs: the part and its speed right now.
+    running: Option<(speedtest::Part, Option<f32>)>,
+    last: Option<Result<speedtest::Report, String>>,
+}
+
 pub struct Shared {
+    pub speed: Mutex<Speed>,
     pub host: Host,
     pub password: String,
     pub status: Mutex<Status>,
 }
 
 impl Shared {
+    /// Starts a speed test in the background; `/api/status` tells how it goes.
+    pub fn start_speed_test(self: &Arc<Self>) -> Result<(), String> {
+        let mut s = self.speed.lock().unwrap();
+        if s.running.is_some() {
+            return Err("a speed test is already running".into());
+        }
+        s.running = Some((speedtest::Part::Latency, None));
+        s.last = None;
+        let (url, plan, sh) = (s.url.clone(), s.plan, self.clone());
+        std::thread::spawn(move || {
+            let r = speedtest::run(&url, plan, &mut |e| {
+                if let speedtest::Event::Progress(part, live) = e {
+                    sh.speed.lock().unwrap().running = Some((part, live));
+                }
+            });
+            let mut s = sh.speed.lock().unwrap();
+            s.running = None;
+            s.last = Some(r);
+        });
+        Ok(())
+    }
+
+    fn speed_json(&self) -> Value {
+        let s = self.speed.lock().unwrap();
+        json!({
+            "running": s.running.map(|(p, live)| json!({"part": p.id(), "mbps": live})),
+            "result": s.last.as_ref().and_then(|r| r.as_ref().ok()).map(|r| r.json()),
+            "error": s.last.as_ref().and_then(|r| r.as_ref().err()),
+        })
+    }
+
     /// Reads the host once. `slow` also refreshes things that are costly to ask for.
     pub fn refresh(&self, slow: bool) {
         let h = &self.host;
@@ -230,6 +272,7 @@ impl Shared {
         json!({
             "hostname": s.hostname, "model": s.model, "uptime_s": s.uptime_s, "load1": s.load1,
             "mem_total": s.mem_total, "mem_free": s.mem_free, "temp_c": s.temp_c,
+            "speedtest": self.speed_json(),
             "wan_ip": s.wan_ip, "wan_dev": self.host.wan,
             "rate": {"up": up, "down": down}, "history": hist,
             "leases": s.leases.iter().map(|l| json!({"hostname": l.hostname, "ip": l.ip, "mac": l.mac,
@@ -363,6 +406,7 @@ fn handle(stream: TcpStream, sh: Arc<Shared>) {
             let result = match p {
                 "/api/pause" => sh.host.set_paused(&s("mac"), body.get("pause").and_then(|v| v.as_bool()).unwrap_or(true)),
                 "/api/docker" => sh.host.docker(&s("name"), &s("action")),
+                "/api/speedtest" => sh.start_speed_test(),
                 "/api/action" => sh.host.action(&s("name")),
                 _ => Err("unknown request".into()),
             };
@@ -387,7 +431,7 @@ pub fn start(host: Host, password: String, listen: &str) -> Result<(SocketAddr, 
     }
     let listener = TcpListener::bind(addr).map_err(|e| format!("cannot listen on {addr}: {e}"))?;
     let bound = listener.local_addr().map_err(|e| e.to_string())?;
-    let sh = Arc::new(Shared { host, password, status: Mutex::new(Status::default()) });
+    let sh = Arc::new(Shared { speed: Mutex::new(Speed { url: speedtest::base_url(), plan: speedtest::Plan::default(), running: None, last: None }), host, password, status: Mutex::new(Status::default()) });
     sh.refresh(true);
     let sampler = sh.clone();
     std::thread::spawn(move || {
@@ -411,10 +455,13 @@ pub fn start(host: Host, password: String, listen: &str) -> Result<(SocketAddr, 
 // ------------------------------------------------------------------ command line
 
 pub fn wants_cli(args: &[String]) -> bool {
-    args.iter().any(|a| a == "--serve" || a == "--mock-openwrt")
+    args.iter().any(|a| a == "--serve" || a == "--mock-openwrt" || a == "--speed-test")
 }
 
 pub fn cli_main(args: &[String]) {
+    if let Some(i) = args.iter().position(|a| a == "--speed-test") {
+        std::process::exit(speedtest::cli(args.get(i + 1).map(|s| s.as_str())));
+    }
     let flag = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
     if let Some(port) = flag("--mock-openwrt").or_else(|| args.iter().any(|a| a == "--mock-openwrt").then(|| "8080".to_string())) {
         let addr = openwrt::serve_mock(&format!("0.0.0.0:{port}")).expect("cannot start the stand-in router");
@@ -484,6 +531,8 @@ button.p{background:var(--blue);border-color:var(--blue);color:#fff}.row{display
 <section>
  <h2>Live internet throughput <span class="up" id="rup"></span> <span class="down" id="rdown"></span></h2>
  <canvas id="chart"></canvas>
+ <h3>Speed test</h3>
+ <div class="card"><div><div id="spd">Measured on this device, not over your Wi-Fi.</div><div id="spdnote" style="color:var(--ink3)">Contacts a public test server and uses the full line for about 15 seconds.</div></div><button id="spdgo">Start test</button></div>
  <h3>Clients</h3>
  <table><thead><tr><th>Device</th><th>IP address</th><th>MAC address</th><th></th></tr></thead><tbody id="clients"></tbody></table>
  <h3 id="ctitle">Containers</h3>
@@ -511,6 +560,15 @@ function chart(h){
     x.fillStyle=css("--blue");const a=Math.max(1,u/m*half);x.fillRect(px,mid-a,2,a);
     x.fillStyle=css("--ok");const b=Math.max(1,dn/m*half);x.fillRect(px,mid+1,2,b)});
 }
+function speed(s){
+  const o=$("spd"),n=$("spdnote"),b=$("spdgo"),num=(v,f)=>v==null?"–":f(v);
+  b.disabled=!!s.running;b.textContent=s.running?"Testing…":s.result||s.error?"Run again":"Start test";
+  if(s.running){o.textContent="Testing "+s.running.part+(s.running.mbps==null?"…":": "+rate(s.running.mbps))}
+  else if(s.error){o.textContent="The test failed";n.textContent=s.error}
+  else if(s.result){const r=s.result,d=document.createElement("span"),u=document.createElement("span");
+    d.className="down";d.textContent="↓ "+num(r.down_mbps,rate);u.className="up";u.textContent=" ↑ "+num(r.up_mbps,rate)+" ";
+    o.replaceChildren(d,u,num(r.latency_ms,v=>v.toFixed(1)+" ms"));n.textContent=r.problem||"Measured on this device."}
+}
 function td(t){const e=document.createElement("td");e.textContent=t;return e}
 async function load(){
   let j;try{j=await(await fetch("/api/status")).json()}catch(e){return}
@@ -519,7 +577,7 @@ async function load(){
   $("wanip").textContent=j.wan_ip||"-";$("load").textContent=j.load1.toFixed(2);
   $("mem").textContent=j.mem_total?Math.round((1-j.mem_free/j.mem_total)*100)+"% of "+(j.mem_total/1e9).toFixed(1)+" GB":"-";
   $("temp").textContent=j.temp_c==null?"-":j.temp_c.toFixed(0)+" °C";
-  $("rup").textContent="↑ "+rate(j.rate.up);$("rdown").textContent="↓ "+rate(j.rate.down);chart(j.history);
+  $("rup").textContent="↑ "+rate(j.rate.up);$("rdown").textContent="↓ "+rate(j.rate.down);chart(j.history);speed(j.speedtest);
   const tb=$("clients");tb.replaceChildren();
   for(const l of j.leases){const tr=document.createElement("tr");tr.append(td(l.hostname),td(l.ip),td(l.mac));
     const t=document.createElement("td"),b=document.createElement("button");b.textContent=l.paused?"Resume internet":"Pause internet";
@@ -536,6 +594,7 @@ async function load(){
 }
 const acts=[["Restart gateway","reboot","Restart the router? The network drops for about a minute."],["Flush DNS cache","dns"],["Renew DHCP leases","dhcp","Restart the DHCP service?"],["Reconnect WAN","wan","Redial the uplink?"],["Create snapshot","snapshot"]];
 for(const[t,k,ask]of acts){const b=document.createElement("button");b.textContent=t;b.onclick=()=>post("/api/action",{name:k},ask);$("actions").append(b)}
+$("spdgo").onclick=()=>post("/api/speedtest",{});
 $("theme").onclick=()=>{const r=document.documentElement;const dark=(r.dataset.theme||(matchMedia("(prefers-color-scheme:dark)").matches?"dark":"light"))==="dark";r.dataset.theme=dark?"light":"dark";load()};
 load();setInterval(load,1000);
 </script></body></html>
@@ -668,6 +727,30 @@ mod tests {
         for want in ["uci set firewall.rustylab_pause_024CAB00000B.src_mac=02:4C:AB:00:00:0B", "uci commit firewall", "/etc/init.d/firewall reload", "docker restart web", "/etc/init.d/dnsmasq restart"] {
             assert!(l.contains(want), "missing {want:?} in\n{l}");
         }
+    }
+
+    #[test]
+    fn speed_test_runs_once_at_a_time_and_ends_in_the_status() {
+        let (addr, sh, _) = up("speed", "pw");
+        {
+            let mut s = sh.speed.lock().unwrap();
+            s.url = speedtest::testing::server(false);
+            s.plan = speedtest::testing::QUICK;
+        }
+        let post = |pw: &str| ureq::post(&format!("http://{addr}/api/speedtest")).set("Authorization", &auth(pw)).send_json(json!({}));
+        assert!(matches!(post("nope").unwrap_err(), ureq::Error::Status(401, _)));
+        assert!(sh.status_json()["speedtest"]["running"].is_null());
+        assert!(post("pw").is_ok());
+        assert!(matches!(post("pw").unwrap_err(), ureq::Error::Status(400, _)));
+        let until = Instant::now() + Duration::from_secs(20);
+        let v = loop {
+            let v = sh.status_json()["speedtest"].clone();
+            if v["running"].is_null() { break v; }
+            assert!(Instant::now() < until, "still running: {v}");
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        assert!(v["result"]["down_mbps"].as_f64().unwrap() > 1.0, "{v}");
+        assert!(v["error"].is_null());
     }
 
     #[test]
