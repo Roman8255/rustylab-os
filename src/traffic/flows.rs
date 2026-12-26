@@ -1,5 +1,6 @@
 //! Bounded packet memory plus the statistics built from it.
 use super::dissect::dissect;
+use super::streams::Heads;
 use super::{is_local, Decoded, Flow, Packet, Proto, RawPacket, Transport};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::Hash;
@@ -100,6 +101,8 @@ pub struct Store {
     names: Names<IpAddr>,
     /// Learnt from TLS, QUIC and HTTP requests; outlives the packet that carried it.
     flow_names: Names<Key>,
+    /// Starts of TCP streams whose server name is split over several segments.
+    heads: Heads,
     /// Public IPv6 /64s seen to be on the home link.
     home: HashSet<Prefix>,
 }
@@ -119,6 +122,7 @@ impl Store {
             dropped: 0,
             names: Names::new(),
             flow_names: Names::new(),
+            heads: Heads::default(),
             home: HashSet::new(),
         }
     }
@@ -148,6 +152,12 @@ impl Store {
                 self.flow_names.learn(key, name);
             }
         }
+        if let (Some(seg), Some((key, from, to))) = (d.tcp, ends(&d, |ip| self.at_home(ip))) {
+            let payload = raw.data.get(seg.data.0..seg.data.1).unwrap_or_default();
+            if let Some(name) = self.heads.push(from, to, &seg, payload) {
+                self.flow_names.learn(key, &name);
+            }
+        }
         self.bytes = self.bytes.saturating_add(raw.data.len());
         self.packets.push_back(Packet { seq, raw, d });
         while self.packets.len() > self.max_packets || self.bytes > self.max_bytes {
@@ -167,6 +177,7 @@ impl Store {
         self.dropped = 0;
         self.names.clear();
         self.flow_names.clear();
+        self.heads.clear();
         self.home.clear();
     }
     pub fn packets(&self) -> &VecDeque<Packet> { &self.packets }
