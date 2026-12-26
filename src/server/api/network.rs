@@ -476,10 +476,11 @@ mod tests {
         assert_eq!((&v["rules"][0]["section"], &v["rules"][0]["name"], &v["rules"][0]["kind"]), (&json!("rustylab_other"), &json!("Bob's rule"), &json!("other")));
         assert_eq!(v["rules"][1], json!({"section": "rustylab_pause_024CAB00000A", "kind": "pause", "name": "rustylab_pause_024CAB00000A", "src": "lan", "dest": "wan",
             "target": "REJECT", "mac": "02:4C:AB:00:00:0A", "device": "studio-mac"}));
-        let fake = fake.on("uci show firewall", "firewall.@defaults[0]=defaults\n").on("uci commit firewall", "").on("/etc/init.d/firewall reload", "");
+        let fake = fake.on("uci delete firewall.rustylab_pause_024CAB00000A", "").on("uci commit firewall", "").on("/etc/init.d/firewall reload", "");
         assert_eq!(post(addr, "/api/pause", json!({"mac": "02:4C:AB:00:00:0A", "pause": false})).0, 200);
+        assert_eq!(fake.ran("uci delete firewall.rustylab_pause_024CAB00000A"), 1);
+        let _ = fake.on("uci show firewall", "firewall.@defaults[0]=defaults\n");
         assert_eq!(get_json(addr, "/api/firewall")["rules"], json!([]));
-        assert_eq!(fake.ran("uci -q delete firewall.rustylab_pause_024CAB00000A"), 1);
     }
 
     #[test]

@@ -2,15 +2,11 @@
 // Interfaces, ports, Wi-Fi and the firewall rules made here. Read only, but a rule can be removed.
 {
 const root=$("network"),WAIT="Waiting for the first reading…",NOTHING="—";
-root.append(el("h2","Network"));
-const tabs=el("div",null,"tabs"),panels=[];tabs.setAttribute("role","tablist");root.append(tabs);
-function choose(i){panels.forEach((p,k)=>{p.hidden=k!==i;p.tab.setAttribute("aria-selected",k===i)})}
-function panel(title){
-  const p=el("div"),b=el("button",title),i=panels.length;b.setAttribute("role","tab");p.setAttribute("role","tabpanel");p.setAttribute("aria-label",title);
-  b.onclick=()=>{choose(i);load().catch(()=>{})};p.tab=b;tabs.append(b);panels.push(p);root.append(p);return p;
-}
+const panels=[],TITLES=["Ports & interfaces","Radio & channels","Rules made here"];
+function choose(i){panels.forEach((p,k)=>p.hidden=k!==i)}
+function panel(title){const p=el("div");p.setAttribute("role","tabpanel");p.setAttribute("aria-label",title);panels.push(p);root.append(p);return p}
 const part=(p,title)=>{const b=el("div",null,"group");p.append(el("h3",title),b);b.append(el("p",WAIT,"muted"));return b};
-const first=panel("Ports & interfaces"),radio=panel("Radio & channels"),own=panel("Rules made here");
+const[first,radio,own]=TITLES.map(panel);
 const boxes={ports:part(first,"Physical ports"),interfaces:part(first,"Interfaces"),wifi:part(radio,"Radios & channels"),rules:part(own,"Firewall rules made here")};
 choose(0);
 const note=(box,text)=>box.replaceChildren(el("p",text,"muted"));
@@ -81,5 +77,5 @@ const all=[part_(boxes.ports,"/api/ports",ports),part_(boxes.interfaces,"/api/ne
 let busy=null,again=false,seconds=0;
 async function run(){await null;try{do{again=false;for(const f of all)await f()}while(again&&!root.hidden)}finally{busy=null}}
 function load(){again=!!busy;return busy||(busy=run())}
-page("network","Network",{show:load,every:()=>++seconds%10||busy?undefined:load()});
+page("network","Network",{tabs:TITLES,pick:choose,show:load,every:()=>++seconds%10||busy?undefined:load()});
 }

@@ -12,10 +12,15 @@ use std::sync::Mutex as M;
 
 #[test]
 fn parses_linux_files() {
-    assert_eq!(parse_uptime("3650.50 1"), 3650);
-    assert!((parse_loadavg("0.42 0.3") - 0.42).abs() < 1e-6);
-    assert_eq!(parse_meminfo("MemTotal: 1000 kB\nMemFree: 100 kB\nMemAvailable: 400 kB\n"), (1024000, 409600));
-    assert_eq!(parse_meminfo("MemTotal: 10 kB\nMemFree: 5 kB\n"), (10240, 5120));
+    assert_eq!((parse_uptime("3650.50 1"), parse_uptime("")), (Some(3650), None));
+    assert_eq!((parse_loadavg("0.42 0.3"), parse_loadavg("x")), (Some(0.42), None));
+    assert_eq!(parse_meminfo("MemTotal: 1000 kB\nMemFree: 100 kB\nMemAvailable: 400 kB\n"), (Some(1024000), Some(409600)));
+    assert_eq!(parse_meminfo("MemTotal: 10 kB\nMemFree: 5 kB\n"), (Some(10240), Some(5120)));
+    assert_eq!(parse_meminfo("MemTotal: 10 kB\n"), (Some(10240), None));
+    assert_eq!(parse_release("DISTRIB_ID='X'\nDISTRIB_DESCRIPTION='OpenWrt 23.05.5'\n").as_deref(), Some("OpenWrt 23.05.5"));
+    assert_eq!(parse_release("DISTRIB_DESCRIPTION=''\n"), None);
+    let neigh = "192.168.1.11 dev br-lan lladdr 02:4c:ab:00:00:0b REACHABLE\nfe80::1 dev br-lan  router lladdr 02:4C:AB:00:00:0B STALE\n192.168.1.12 dev br-lan FAILED\n-x dev a lladdr 02:4c:ab:00:00:0b\n";
+    assert_eq!(parse_neigh(neigh, "02:4c:ab:00:00:0B"), ["192.168.1.11", "fe80::1"].map(|a| a.parse::<IpAddr>().unwrap()));
     let dev = "  eth0: 1000 10 0 0 0 0 0 0 500 5 0 0 0 0 0 0\n";
     assert_eq!(parse_net_dev(dev, "eth0"), Some((1000, 500)));
     assert_eq!(parse_net_dev(dev, "wan"), None);
@@ -71,7 +76,8 @@ fn serves_status_and_requires_the_password() {
         assert_eq!((code(file, "pw"), code(file, "no")), (200, 401), "{file}");
     }
     assert_eq!((code("/nothing.js", "pw"), code("/api/nothing", "pw")), (404, 404));
-    assert!(sh.status.lock().unwrap().hist.len() >= 1);
+    assert_eq!((&v["release"], &v["agent_version"]), (&json!("OpenWrt 23.05.5 r24106"), &json!(env!("CARGO_PKG_VERSION"))));
+    drop(sh);
 }
 
 #[test]
@@ -130,8 +136,8 @@ fn rate_comes_from_counter_changes() {
     let dev = sh.host.root.join("proc/net/dev");
     std::thread::sleep(Duration::from_millis(300));
     std::fs::write(&dev, "  eth0: 126000000 10 0 0 0 0 0 0 25500000 5 0 0 0 0 0 0\n").unwrap();
-    sh.refresh(false);
-    let (u, d) = *sh.status.lock().unwrap().hist.back().unwrap();
+    sh.sample();
+    let (u, d) = sh.status.lock().unwrap().hist.iter().flatten().copied().max_by(|a, b| a.1.total_cmp(&b.1)).unwrap();
     assert!(d > 100.0, "download should be large, got {d}");
     assert!(u > 10.0 && u < d, "upload should be smaller, got {u}");
 }
@@ -252,7 +258,7 @@ fn public_ipv6_of_the_lan_counts_as_home() {
 #[test]
 fn devices_are_named_from_the_dhcp_leases() {
     let (addr, sh, _) = up_traffic("names", 0);
-    sh.status.lock().unwrap().leases = openwrt::parse_leases("1 02:4c:ab:00:00:0a 10.0.0.10 studio-mac *\n1 02:4c:ab:00:00:0b 192.0.2.53 * *\n");
+    sh.status.lock().unwrap().leases = Some(openwrt::parse_leases("1 02:4c:ab:00:00:0a 10.0.0.10 studio-mac *\n1 02:4c:ab:00:00:0b 192.0.2.53 * *\n"));
     sh.store().push(traffic::RawPacket { ts_us: 1, orig_len: 46, data: udp_frame(1000) });
     let p = &get_json(addr, "/api/traffic/packets")["packets"][0];
     assert_eq!((&p["src_name"], &p["dst_name"]), (&json!("studio-mac"), &Value::Null));
@@ -402,5 +408,311 @@ fn query_decoding() {
     assert_eq!(percent_decode("%C3%A9").as_deref(), Some("é"));
     for bad in ["%", "%2", "%zz", "%ff"] {
         assert_eq!(percent_decode(bad), None, "{bad}");
+    }
+}
+
+#[test]
+fn what_cannot_be_read_is_unknown_and_not_zero() {
+    let h = host("unknown", Box::new(Odd(Rec(Default::default()), |_: &str| Some(Err("no".to_string())))), Default::default());
+    std::fs::remove_dir_all(&h.root).unwrap();
+    let (addr, _) = start(h, "pw".into(), "127.0.0.1:0").unwrap();
+    let v = get_json(addr, "/api/status");
+    for k in ["uptime_s", "load1", "mem_total", "mem_free", "temp_c", "wan_ip", "leases", "containers", "release"] {
+        assert!(v.get(k).is_some_and(Value::is_null), "{k}: {v}");
+    }
+    assert_eq!(v["rate"], json!({"up": null, "down": null}));
+}
+
+#[test]
+fn speed_history_has_gaps_instead_of_false_values() {
+    let h = host("gaps", Box::new(Rec(Default::default())), Default::default());
+    let dev = h.root.join("proc/net/dev");
+    let sh = Shared::new(h, String::new(), 0);
+    let write = |rx: u64, tx: u64| std::fs::write(&dev, format!("  eth0: {rx} 1 0 0 0 0 0 0 {tx} 1 0 0 0 0 0 0\n")).unwrap();
+    let history = || sh.status_json()["history"].as_array().unwrap().iter().map(Value::is_null).collect::<Vec<_>>();
+    write(1000, 1000);
+    sh.sample();
+    assert_eq!(history(), Vec::<bool>::new(), "one reading is no speed");
+    write(2000, 2000);
+    sh.sample();
+    assert!(sh.status_json()["rate"]["up"].as_f64().unwrap() > 0.0);
+    std::fs::write(&dev, "    lo: 1 1 0 0 0 0 0 0 1 1 0 0 0 0 0 0\n").unwrap();
+    sh.sample();
+    assert_eq!(sh.status_json()["rate"], json!({"up": null, "down": null}), "the last speed must not stay");
+    write(9000, 9000);
+    sh.sample(); // back again: nothing to compare with yet
+    write(9000, 9000);
+    sh.sample();
+    assert_eq!(sh.status_json()["rate"], json!({"up": 0.0, "down": 0.0}), "a quiet second is a real zero");
+    write(10, 10);
+    sh.sample(); // the counter began anew
+    assert_eq!(history(), [false, true, true, false, true]);
+    // reading the rest adds nothing to the chart
+    sh.refresh(true);
+    sh.refresh(false);
+    assert_eq!(history().len(), 5);
+}
+
+#[test]
+fn an_unreadable_firewall_does_not_make_devices_look_free() {
+    let broken = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let b = broken.clone();
+    let (addr, sh, _) = up_odd("fw-unknown", move |c| (c == "uci show firewall" && b.load(std::sync::atomic::Ordering::Relaxed)).then(|| Err("busy".into())));
+    assert_eq!(get_json(addr, "/api/status")["leases"][0]["paused"], true);
+    broken.store(true, std::sync::atomic::Ordering::Relaxed);
+    sh.refresh(true);
+    let v = get_json(addr, "/api/status");
+    assert_eq!((&v["leases"][0]["hostname"], &v["leases"][0]["paused"]), (&json!("studio-mac"), &Value::Null));
+}
+
+#[test]
+fn a_slow_command_blocks_no_request_and_cannot_bring_back_old_news() {
+    let (enter, entered) = std::sync::mpsc::channel::<()>();
+    let (release, gate) = std::sync::mpsc::channel::<()>();
+    let (enter, gate) = (M::new(enter), M::new(gate));
+    let armed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let a = armed.clone();
+    let (addr, sh, _) = up_odd("slow", move |c| {
+        if c == "uci show firewall" && a.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            enter.lock().unwrap().send(()).unwrap();
+            let _ = gate.lock().unwrap().recv_timeout(Duration::from_secs(20));
+            return Some(Ok("firewall.cfg1=defaults\n".into())); // read before the change
+        }
+        None
+    });
+    armed.store(true, std::sync::atomic::Ordering::SeqCst);
+    let shared = sh.clone();
+    let slow = std::thread::spawn(move || shared.refresh(true));
+    entered.recv_timeout(Duration::from_secs(20)).unwrap();
+    let began = Instant::now();
+    get_json(addr, "/api/status");
+    sh.refresh(true); // a later reading finishes first
+    assert!(began.elapsed() < Duration::from_secs(5), "blocked by the slow command");
+    release.send(()).unwrap();
+    slow.join().unwrap();
+    assert_eq!(get_json(addr, "/api/status")["leases"][0]["paused"], true);
+}
+
+#[test]
+fn an_unreadable_connection_table_is_not_an_empty_one() {
+    let (addr, sh, _) = up_traffic("no-table", 0);
+    let v = get_json(addr, "/api/traffic/flows");
+    assert!(v["error"].as_str().unwrap().contains("nf_conntrack"), "{v}");
+    assert_eq!((&v["source"], &v["flows"]), (&json!("conntrack"), &json!([])));
+    std::fs::write(sh.host.root.join("proc/net/nf_conntrack"), "").unwrap();
+    assert_eq!(get_json(addr, "/api/traffic/flows")["error"], Value::Null);
+}
+
+fn pause(addr: SocketAddr, mac: &str, pause: bool) -> (u16, Value) {
+    match crate::http::post(&format!("http://{addr}/api/pause")).set("Authorization", &auth("pw")).send_json(json!({"mac": mac, "pause": pause})) {
+        Ok(r) => (r.status(), r.into_json().unwrap()),
+        Err(crate::http::Error::Status(c, r)) => (c, r.into_json().unwrap()),
+        Err(e) => panic!("{e}"),
+    }
+}
+
+/// The commands that belong to a change, without the regular questions.
+fn changes(log: &M<Vec<String>>) -> Vec<String> {
+    log.lock().unwrap().iter().filter(|l| ["uci delete", "uci commit", "uci revert", "conntrack", "/etc"].iter().any(|p| l.starts_with(p))).cloned().collect()
+}
+
+#[test]
+fn pausing_ends_the_open_connections_of_that_device_only() {
+    let (addr, _, log) = up_odd("cut", |c| c.starts_with("conntrack -D -f ipv6").then(|| Err("conntrack v1.4.8: 0 flow entries have been deleted.".into())));
+    assert_eq!(pause(addr, "02:4C:AB:00:00:0B", true), (200, json!({"ok": true})));
+    assert_eq!(changes(&log), [
+        "uci commit firewall",
+        "/etc/init.d/firewall reload",
+        "conntrack -D -f ipv4 -s 192.168.1.11",
+        "conntrack -D -f ipv6 -s 2001:db8:1:10::b",
+    ]);
+    // letting a device back in cuts nothing
+    log.lock().unwrap().clear();
+    assert_eq!(pause(addr, "02:4c:ab:00:00:0a", false), (200, json!({"ok": true})));
+    assert_eq!(changes(&log), ["uci delete firewall.rustylab_pause_024CAB00000A", "uci commit firewall", "/etc/init.d/firewall reload"]);
+}
+
+#[test]
+fn pausing_says_when_open_connections_go_on() {
+    let (addr, _, _) = up_odd("no-conntrack", |c| c.starts_with("conntrack").then(|| Err("conntrack: No such file or directory".into())));
+    // the address comes from the lease here
+    let (code, v) = pause(addr, "02:4c:ab:00:00:0a", true);
+    assert_eq!((code, &v["ok"]), (200, &json!(true)));
+    assert!(v["note"].as_str().unwrap().contains("conntrack"), "{v}");
+    let (_, v) = pause(addr, "02:4c:ab:00:00:0c", true);
+    assert!(v["note"].as_str().unwrap().contains("not known"), "{v}");
+}
+
+#[test]
+fn a_failed_change_is_undone_and_reported() {
+    for (tag, bad, want) in [
+        ("undo-set", "uci set firewall.rustylab_pause_024CAB00000A.src_mac=02:4C:AB:00:00:0A", vec!["uci delete firewall.rustylab_pause_024CAB00000A", "uci revert firewall"]),
+        ("undo-delete", "uci delete firewall.rustylab_pause_024CAB00000A", vec!["uci delete firewall.rustylab_pause_024CAB00000A", "uci revert firewall"]),
+        ("undo-commit", "uci commit firewall", vec!["uci delete firewall.rustylab_pause_024CAB00000A", "uci commit firewall", "uci revert firewall"]),
+    ] {
+        let (addr, _, log) = up_odd(tag, move |c| (c == bad).then(|| Err("disk full".into())));
+        assert_eq!(pause(addr, "02:4c:ab:00:00:0a", true), (400, json!({"ok": false, "error": "disk full"})), "{tag}");
+        assert_eq!(changes(&log), want, "{tag}");
+    }
+    // letting a device back in: a rule that stays must not look like success
+    let (addr, _, _) = up_odd("undo-resume", |c| c.starts_with("uci delete").then(|| Err("read-only".into())));
+    assert_eq!(pause(addr, "02:4c:ab:00:00:0a", false).0, 400);
+    let (addr, _, _) = up_odd("undo-reload", |c| c.starts_with("/etc/init.d/firewall").then(|| Err("exit 1".into())));
+    assert!(pause(addr, "02:4c:ab:00:00:0a", true).1["error"].as_str().unwrap().contains("saved, but"));
+}
+
+#[test]
+fn without_a_password_only_loopback_names_are_answered() {
+    let (addr, _, log) = up("rebind", "");
+    let ask = |host: &str| raw(addr, &format!("GET /api/status HTTP/1.1\r\n{host}\r\n"));
+    for ok in ["Host: 127.0.0.1\r\n", "Host: LOCALHOST:4180\r\n", "host: [::1]:9\r\n"] {
+        assert!(ask(ok).starts_with("HTTP/1.1 200"), "{ok}");
+    }
+    for bad in ["", "Host: evil.example\r\n", "Host: 127.0.0.1.evil.example\r\n", "Host: localhost.evil.example:4180\r\n", "Host: localhost:x\r\n", "Host: 192.168.1.1\r\n"] {
+        assert!(ask(bad).starts_with("HTTP/1.1 403"), "{bad:?}");
+    }
+    assert!(ask("Host: localhost\r\nHost: evil.example\r\n").starts_with("HTTP/1.1 400"));
+    assert!(!log.lock().unwrap().iter().any(|l| l.starts_with("reboot")));
+    // with a password the name does not matter
+    let (addr, _, _) = up("rebind-pw", "pw");
+    let r = raw(addr, &format!("GET /api/status HTTP/1.1\r\nHost: router.lan\r\nAuthorization: {}\r\n\r\n", auth("pw")));
+    assert!(r.starts_with("HTTP/1.1 200"), "{r}");
+}
+
+#[test]
+fn a_post_from_another_page_is_refused() {
+    for pw in ["", "pw"] {
+        let (addr, _, log) = up(&format!("origin{pw}"), pw);
+        let post = |origin: &str| {
+            let body = r#"{"name":"dns"}"#;
+            raw(addr, &format!("POST /api/action HTTP/1.1\r\nHost: localhost:4180\r\nAuthorization: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{origin}\r\n{body}", auth("pw"), body.len()))
+        };
+        for bad in ["Origin: http://evil.example\r\n", "Origin: null\r\n", "Origin: http://localhost:3000\r\n", "Origin: http://localhost\r\n", "Origin: http://\r\n", "Origin: \r\n"] {
+            assert!(post(bad).starts_with("HTTP/1.1 403"), "{bad}");
+        }
+        assert!(!log.lock().unwrap().iter().any(|l| l.contains("dnsmasq")));
+        for ok in ["", "Origin: http://localhost:4180\r\n", "Origin: https://LOCALHOST:4180\r\n"] {
+            assert!(post(ok).starts_with("HTTP/1.1 200"), "{ok}");
+        }
+    }
+}
+
+#[test]
+fn guessing_gets_slower_for_that_address_only() {
+    let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+    let (a, b) = (ip("192.0.2.1"), ip("192.0.2.2"));
+    let mut g = Guard::default();
+    let t = Instant::now();
+    let after = |s: u64| t + Duration::from_secs(s);
+    let mut n = 0;
+    let mut guess = |g: &mut Guard, from, now| { n += 1; g.check(from, Some(&auth(&format!("wrong{n}"))), "pw", now) };
+    assert_eq!(guess(&mut g, a, t), (Verdict::Wrong, false));
+    assert_eq!(guess(&mut g, a, t), (Verdict::Wrong, false));
+    assert_eq!(guess(&mut g, a, t), (Verdict::Wrong, true), "the one line in the log");
+    // from now on even the right one has to wait, or guessing would lose nothing
+    assert_eq!(g.check(a, Some(&auth("pw")), "pw", t), (Verdict::Wait(2), false));
+    assert_eq!(g.check(b, Some(&auth("pw")), "pw", t), (Verdict::Right, false));
+    assert_eq!(g.check(ip("::ffff:192.0.2.1"), Some(&auth("pw")), "pw", t).0, Verdict::Wait(2));
+    assert_eq!(g.check(a, Some(&auth("pw")), "pw", after(1)), (Verdict::Right, false));
+    assert_eq!(guess(&mut g, a, after(1)), (Verdict::Wrong, false));
+    assert_eq!(guess(&mut g, a, after(1)), (Verdict::Wait(3), false), "it grows");
+    let mut now = after(1);
+    for _ in 0..40 {
+        now += MAX_WAIT;
+        assert_eq!(guess(&mut g, a, now).0, Verdict::Wrong, "never locked out for longer than the limit");
+    }
+    assert_eq!(guess(&mut g, a, now + FORGIVE), (Verdict::Wrong, false));
+    assert_eq!(guess(&mut g, a, now + FORGIVE), (Verdict::Wrong, false), "forgiven after a while");
+}
+
+#[test]
+fn an_old_password_asked_again_and_again_is_one_guess_and_the_table_stays_small() {
+    let mut g = Guard::default();
+    let t = Instant::now();
+    let a: IpAddr = "192.0.2.1".parse().unwrap();
+    for _ in 0..100 {
+        assert_eq!(g.check(a, Some(&auth("old")), "pw", t).0, Verdict::Wrong);
+        assert_eq!(g.check(a, None, "pw", t).0, Verdict::Wrong);
+    }
+    assert_eq!(g.check(a, Some(&auth("pw")), "pw", t).0, Verdict::Right);
+    for i in 0..5 {
+        g.check(a, Some(&auth(&format!("x{i}"))), "pw", t);
+    }
+    // many others cannot push out the one that is being slowed down
+    for i in 0..1000u32 {
+        g.check(IpAddr::from((0xc633_6400 + i).to_be_bytes()), Some(&auth("x")), "pw", t);
+    }
+    assert!(g.len() <= MAX_GUESSERS);
+    assert!(matches!(g.check(a, Some(&auth("pw")), "pw", t).0, Verdict::Wait(_)));
+}
+
+#[test]
+fn guessing_over_the_network_is_answered_at_once() {
+    let (addr, _, _) = up("guess", "pw");
+    let ask = |pw: &str| raw(addr, &format!("GET /api/status HTTP/1.1\r\nHost: x\r\nAuthorization: {}\r\n\r\n", auth(pw)));
+    let began = Instant::now();
+    for i in 0..3 {
+        assert!(ask(&format!("no{i}")).starts_with("HTTP/1.1 401"));
+    }
+    let r = ask("no3");
+    assert!(r.starts_with("HTTP/1.1 429") && r.contains("Retry-After: "), "{r}");
+    assert!(began.elapsed() < Duration::from_secs(1), "nobody sleeps");
+}
+
+#[test]
+fn places_are_limited_and_given_back() {
+    let ip = |n: u8| IpAddr::from([192, 0, 2, n]);
+    let s = Slots::default();
+    let mut held: Vec<_> = (0..MAX_OPEN_EACH).map(|_| s.take(ip(1)).unwrap()).collect();
+    assert!(s.take(ip(1)).is_none(), "one device cannot take them all");
+    held.extend((0..MAX_OPEN - MAX_OPEN_EACH).map(|_| s.take(ip(2)).unwrap()));
+    assert!(s.take(ip(3)).is_none());
+    held.pop();
+    assert!(s.take(ip(3)).is_some());
+    drop(held);
+    assert!((0..MAX_OPEN).map(|_| s.take(IpAddr::from([127, 0, 0, 1]))).collect::<Vec<_>>().iter().all(Option::is_some));
+}
+
+#[test]
+fn too_many_connections_are_turned_away_and_the_agent_lives_on() {
+    let (addr, _, _) = up("crowd", "pw");
+    let idle: Vec<_> = (0..MAX_OPEN).map(|_| TcpStream::connect(addr).unwrap()).collect();
+    let full = || TcpStream::connect(addr).map(|mut s| { let mut t = String::new(); let _ = s.read_to_string(&mut t); t }).unwrap();
+    assert!(full().starts_with("HTTP/1.1 503"));
+    drop(idle);
+    assert!(wait_for(|| get(addr, "/api/status").is_ok()));
+}
+
+#[test]
+fn a_request_that_trickles_in_is_given_up() {
+    use std::io::Write;
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut client = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+    let (served, _) = l.accept().unwrap();
+    // a byte now and then: each single read is quick
+    let slow = std::thread::spawn(move || {
+        let _ = client.write_all(b"GET / HTTP/1.1\r\nX: ");
+        while client.write_all(b"a").is_ok() {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    });
+    let began = Instant::now();
+    assert!(read_request(&served, Duration::from_millis(300)).is_none());
+    assert!((Duration::from_millis(250)..Duration::from_secs(5)).contains(&began.elapsed()), "{:?}", began.elapsed());
+    drop(served);
+    slow.join().unwrap();
+}
+
+#[test]
+fn a_request_that_is_cut_off_is_not_answered_as_a_whole_one() {
+    use std::io::Write;
+    let (addr, _, _) = up("cut-off", "");
+    for part in ["GET /api/status HTTP/1.1\r\nHost: localhost", "GET /api/status HTTP/1.1\r\nHost: localhost\r\n"] {
+        let mut s = TcpStream::connect(addr).unwrap();
+        s.write_all(part.as_bytes()).unwrap();
+        s.shutdown(std::net::Shutdown::Write).unwrap();
+        let mut out = String::new();
+        s.read_to_string(&mut out).unwrap();
+        assert!(out.starts_with("HTTP/1.1 400"), "{out}");
     }
 }

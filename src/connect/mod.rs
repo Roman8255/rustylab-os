@@ -82,6 +82,8 @@ pub trait Connector: Send {
     fn poll(&mut self) -> Result<Status, String>;
 }
 
+/// Checks the settings only. The router is first asked, and signed in to, by `poll`, so a router
+/// that is off at the start is found later.
 pub fn connect(kind: Kind, config: &Config) -> Result<Box<dyn Connector>, String> {
     match kind {
         Kind::Upnp => upnp::connect(config),

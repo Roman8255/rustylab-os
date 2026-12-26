@@ -6,14 +6,10 @@ const note=(box,text)=>box.replaceChildren(el("p",text,"muted"));
 // on a phone each row is a card, with the column titles as labels
 const cards=(heads,rows)=>{const t=table(heads,rows,"cards");t.className="cards";
   for(const tr of t.tBodies[0].rows)[...tr.cells].forEach((c,i)=>{if(heads[i])c.dataset.label=heads[i]});return t};
-root.append(el("h2","System"));
-const tabs=el("div",null,"tabs"),panels=[];tabs.setAttribute("role","tablist");root.append(tabs);
-function choose(i){panels.forEach((p,k)=>{p.hidden=k!==i;p.tab.setAttribute("aria-selected",k===i)})}
-function panel(title){
-  const p=el("div"),b=el("button",title),i=panels.length;b.setAttribute("role","tab");p.setAttribute("role","tabpanel");p.setAttribute("aria-label",title);
-  b.onclick=()=>{choose(i);load(...all).catch(()=>{})};p.tab=b;tabs.append(b);panels.push(p);root.append(p);return p;
-}
-const servicesTab=panel("Services"),logTab=panel("System log"),updatesTab=panel("Updates");choose(0);
+const panels=[],TITLES=["Services","System log","Updates"];
+function choose(i){panels.forEach((p,k)=>p.hidden=k!==i)}
+function panel(title){const p=el("div");p.setAttribute("role","tabpanel");p.setAttribute("aria-label",title);panels.push(p);root.append(p);return p}
+const[servicesTab,logTab,updatesTab]=TITLES.map(panel);choose(0);
 
 const updatesTop=el("div",null,"card"),updatesText=el("div","Waiting for the first reading…"),check=el("button","Check for updates");
 updatesTop.append(updatesText,check);
@@ -66,7 +62,7 @@ async function run(){await null;try{while(wanted.size){const f=wanted.values().n
 function load(...f){f.forEach(x=>wanted.add(x));return busy||(busy=run())}
 find.oninput=()=>{clearTimeout(typing);typing=setTimeout(()=>load(loadLog).catch(()=>{}),300)};
 level.onchange=()=>load(loadLog).catch(()=>{});
-page("system","System",{show:()=>load(...all),every(){
+page("system","System",{tabs:TITLES,pick:choose,show:()=>load(...all),every(){
   seconds++;if(busy)return;
   const f=[];if(seconds%5===0)f.push(loadLog);if(seconds%30===0)f.push(loadServices);if(checking&&seconds%2===0)f.push(loadUpdates);
   if(f.length)return load(...f);

@@ -2,6 +2,7 @@
 //! nothing here is sample data, and a value the router does not send is shown as missing,
 //! never as zero. `None` as the kind means OpenWrt, which can also be given commands.
 use super::body;
+use crate::i18n::trf;
 use crate::icons;
 use crate::connect::worker::{Live, HISTORY};
 use crate::connect::{Client, Kind, Status};
@@ -11,8 +12,6 @@ use crate::theme::pal;
 use crate::widgets::*;
 use crate::{Module, State};
 use egui::{pos2, vec2, Rect, Sense, Ui};
-
-const MISSING: &str = "not reported";
 
 fn speed(v: Option<f32>) -> String {
     v.map(|v| format!("{v:.1} Mbps")).unwrap_or_else(|| "—".into())
@@ -24,6 +23,67 @@ fn size(v: Option<u64>) -> String {
         Some(b) if b >= 1_000_000_000 => format!("{:.1} GB", b as f64 / 1.0e9),
         Some(b) => format!("{:.1} MB", b as f64 / 1.0e6),
     }
+}
+
+/// What is known about the connection. A reading stays after a later error, which is then
+/// shown next to it.
+pub enum Link<'a> {
+    Connecting,
+    Failed(&'a str),
+    Connected(&'a Status),
+}
+
+pub fn link_state(live: &Live) -> Link<'_> {
+    match (&live.status, &live.error) {
+        (Some(s), _) => Link::Connected(s),
+        (None, Some(e)) => Link::Failed(e),
+        (None, None) => Link::Connecting,
+    }
+}
+
+/// One line about a connection that is not (or no longer) working.
+pub fn problem(ui: &mut Ui, live: &Live) {
+    let p = pal(ui);
+    if let Some(e) = &live.error {
+        ui.label(raw(trf("Router problem: {}", &[&super::messages::error(e)]), 13.0, p.bad));
+    } else if live.status.is_none() {
+        muted(ui, "Connecting…");
+    }
+}
+
+/// Fills the place of the data while there is none. True: open the settings.
+fn no_reading(ui: &mut Ui, live: &Live) -> bool {
+    let p = pal(ui);
+    let Link::Failed(why) = link_state(live) else {
+        muted(ui, "Waiting for the first reading…");
+        return false;
+    };
+    ui.label(rt("Could not connect to the router", 16.0, p.ink).strong());
+    ui.add_space(4.0);
+    ui.label(raw(super::messages::error(why), 13.0, p.bad));
+    ui.add_space(4.0);
+    muted(ui, "Check the address, user and password in Settings.");
+    ui.add_space(10.0);
+    button(ui, "Settings", true).clicked()
+}
+
+fn uptime(seconds: u64) -> String {
+    trf("{}d {}h {}m", &[&(seconds / 86400).to_string(), &(seconds / 3600 % 24).to_string(), &(seconds / 60 % 60).to_string()])
+}
+
+fn missing() -> String {
+    crate::i18n::tr("not reported")
+}
+
+/// The name in the middle of the top bar.
+pub fn centre_title(st: &State) -> String {
+    if st.sample { crate::i18n::tr("Sample data") } else { st.title().into() }
+}
+
+/// Tabs of a page that have something to show: Bluetooth devices exist only in the sample home.
+pub fn tabs(st: &State, m: Module) -> &'static [&'static str] {
+    let all = m.tabs();
+    if m == Module::Clients && !st.sample { &all[..1] } else { all }
 }
 
 fn chart(ui: &mut Ui, live: &Live, height: f32) {
@@ -46,11 +106,10 @@ fn chart(ui: &mut Ui, live: &Live, height: f32) {
     }
 }
 
-/// An OpenWrt reading in the same shape as the other routers'. A part the router did not
-/// answer arrives as zeros in the snapshot, so zeros are treated as missing.
+/// An OpenWrt reading in the same shape as the other routers'. An answer that has to be there
+/// but was not understood arrives as zero in the snapshot and is treated as missing.
 pub fn from_openwrt(s: &Snapshot) -> Status {
     let info = s.mem_total > 0;
-    let counters = s.rx_bytes > 0 || s.tx_bytes > 0;
     Status {
         model: Some(s.model.clone()).filter(|m| !m.is_empty()),
         uptime_s: Some(s.uptime_s).filter(|u| *u > 0),
@@ -58,10 +117,10 @@ pub fn from_openwrt(s: &Snapshot) -> Status {
         mem_total: info.then_some(s.mem_total),
         mem_free: info.then_some(s.mem_free),
         wan_ip: s.wan_ip.clone(),
-        wan_rx_bytes: counters.then_some(s.rx_bytes),
-        wan_tx_bytes: counters.then_some(s.tx_bytes),
+        wan_rx_bytes: s.rx_bytes,
+        wan_tx_bytes: s.tx_bytes,
         extra: Vec::new(),
-        clients: Some(s.leases.iter().map(|l| Client { name: l.hostname.clone(), ip: l.ip.clone(), mac: l.mac.clone(), rx_bytes: None, tx_bytes: None, link: String::new() }).collect()),
+        clients: s.leases.as_ref().map(|all| all.iter().map(|l| Client { name: l.hostname.clone(), ip: l.ip.clone(), mac: l.mac.clone(), rx_bytes: None, tx_bytes: None, link: String::new() }).collect()),
     }
 }
 
@@ -75,8 +134,10 @@ pub fn available(sim: &Sim, st: &State, m: Module) -> bool {
     }
     let Some((kind, live)) = &st.rt else { return false };
     match m {
-        Module::Clients => live.status.as_ref().is_none_or(|s| s.clients.is_some()),
+        // one failed read of an OpenWrt router must not close the open page
+        Module::Clients => kind.is_none() || live.status.as_ref().is_none_or(|s| s.clients.is_some()),
         Module::Docker => kind.is_none() && sim.real.as_ref().is_none_or(|r| r.snap.containers.is_some()),
+        Module::Hardware => kind.is_none() && sim.real.as_ref().is_none_or(|r| r.snap.hw.is_some()),
         Module::Console => kind.is_none(),
         _ => false,
     }
@@ -86,6 +147,9 @@ pub fn available(sim: &Sim, st: &State, m: Module) -> bool {
 pub fn leave_empty_page(sim: &Sim, st: &mut State) {
     if !available(sim, st, st.module) {
         st.go(Module::Overview, 0);
+    }
+    if st.tab[st.module.idx()] >= tabs(st, st.module).len() {
+        st.tab[st.module.idx()] = 0;
     }
 }
 
@@ -97,6 +161,7 @@ pub fn real(ui: &mut Ui, sim: &mut Sim, st: &mut State) {
         (_, Module::Traffic) => super::traffic::show(ui, sim, st, st.tab[Module::Traffic.idx()]),
         (None, _) => welcome(ui, st),
         (Some(_), Module::Overview | Module::Clients | Module::Docker) => show(ui, sim, st),
+        (Some(None), Module::Hardware) => super::router_hw::show(ui, sim, st, st.tab[Module::Hardware.idx()]),
         (Some(None), Module::Console) => super::console::show(ui, sim, st),
         (Some(_), _) => body(ui, |ui| {
             title(ui, "Nothing to show here yet");
@@ -155,80 +220,109 @@ fn welcome(ui: &mut Ui, st: &mut State) {
     });
 }
 
-fn info(ui: &mut Ui, kind: Option<Kind>, s: &Status, temp: Option<f32>) {
-    card(ui, |ui| {
-        let or_missing = |v: Option<String>| v.unwrap_or_else(|| MISSING.into());
-        kv(ui, "Internet IP", val(ui, or_missing(s.wan_ip.clone())));
-        let up = match kind {
-            Some(Kind::Upnp) => "Internet connection up",
-            Some(Kind::Snmp) => "Up (router or its SNMP service)",
-            _ => "Uptime",
-        };
-        kv(ui, up, val(ui, or_missing(s.uptime_s.map(|t| format!("{}d {}h {}m", t / 86400, t / 3600 % 24, t / 60 % 60)))));
-        kv(ui, "Load", val(ui, or_missing(s.load1.map(|l| format!("{l:.2}")))));
-        let memory = s.mem_total.zip(s.mem_free).filter(|(t, _)| *t > 0).map(|(t, f)| format!("{:.0}% / {}", (1.0 - f as f64 / t as f64) * 100.0, size(Some(t))));
-        kv(ui, "Memory", val(ui, or_missing(memory)));
-        if kind.is_none() {
-            kv(ui, "Temperature", val(ui, or_missing(temp.map(|t| format!("{t:.0}°C")))));
+fn matches(c: &Client, query: &str) -> bool {
+    let q = query.trim().to_lowercase();
+    q.is_empty() || [&c.name, &c.ip, &c.mac].iter().any(|t| t.to_lowercase().contains(&q))
+}
+
+/// The device list. When it does not fit, columns are left out (the empty ones first, then the
+/// least needed); pointing at the name tells what they said. The pause link always stays.
+/// `paused` is given for OpenWrt, which can block a device.
+fn client_table(ui: &mut Ui, list: &[&Client], paused: Option<&[String]>, traffic: bool, cmds: &mut Vec<Cmd>) {
+    const GAP: f32 = 20.0;
+    const ICON: f32 = 34.0;
+    let p = pal(ui);
+    let or_dash = |t: &str| if t.is_empty() { "—".to_string() } else { t.to_string() };
+    struct Col {
+        head: &'static str,
+        cells: Vec<String>,
+        color: egui::Color32,
+        /// The lowest goes first.
+        worth: u8,
+        width: f32,
+    }
+    let col = |head, worth, color, cell: &dyn Fn(&Client) -> String| {
+        let cells: Vec<String> = list.iter().map(|c| cell(c)).collect();
+        let width = cells.iter().map(|c| text_width(ui, c, 13.0)).fold(text_width(ui, &crate::i18n::tr(head), 12.0), f32::max);
+        let worth = if cells.iter().all(|c| c == "—") { 0 } else { worth };
+        Col { head, cells, color, worth, width }
+    };
+    let mut cols = vec![
+        col("Connection", 2, p.ink2, &|c| or_dash(&c.link)),
+        col("Address", 5, p.ink2, &|c| or_dash(&c.ip)),
+        col("MAC", 1, p.ink2, &|c| or_dash(&c.mac)),
+    ];
+    if traffic {
+        cols.push(col("Download", 4, p.down, &|c| size(c.rx_bytes)));
+        cols.push(col("Upload", 3, p.up, &|c| size(c.tx_bytes)));
+    }
+    let names = col("Name", 9, p.ink, &|c| or_dash(&c.name));
+    let action = match paused {
+        Some(_) => GAP + ["Pause internet", "Resume internet"].iter().map(|t| text_width(ui, &crate::i18n::tr(t), 13.0)).fold(0.0, f32::max),
+        None => 0.0,
+    };
+    let room = |cols: &[Col]| ui.available_width() - ICON - action - cols.iter().map(|c| c.width + GAP).sum::<f32>() - 2.0;
+    let mut hidden: Vec<Col> = Vec::new();
+    while room(&cols) < names.width.min(120.0) {
+        let Some(i) = (0..cols.len()).min_by_key(|i| cols[*i].worth) else { break };
+        hidden.push(cols.remove(i));
+    }
+    let name_width = names.width.min(room(&cols)).max(30.0);
+    // egui remembers column widths by id, so each set of columns has its own
+    let id = ui.scope_id().with(("clients", cols.iter().map(|c| c.head).collect::<Vec<_>>()));
+    egui::Grid::new(id).min_row_height(28.0).min_col_width(0.0).spacing([GAP, 8.0]).show(ui, |ui| {
+        th(ui, names.head);
+        for c in &cols {
+            th(ui, c.head);
         }
-        kv(ui, "Received", val(ui, or_missing(s.wan_rx_bytes.map(|b| size(Some(b))))));
-        kv(ui, "Sent", val(ui, or_missing(s.wan_tx_bytes.map(|b| size(Some(b))))));
-        for (label, value) in &s.extra {
-            kv(ui, label, val(ui, value.clone()));
+        ui.end_row();
+        for (row, c) in list.iter().enumerate() {
+            let name = ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let (r, _) = ui.allocate_exact_size(vec2(ICON - 8.0, 26.0), Sense::hover());
+                icons::device_glyph(ui.painter(), r, glyph_of(&c.name), ui.visuals().dark_mode);
+                ui.label(raw(fit(ui, &names.cells[row], 13.0, name_width), 13.0, p.ink).strong());
+            });
+            if !hidden.is_empty() || name_width < names.width {
+                name.response.on_hover_ui(|ui| {
+                    ui.label(raw(names.cells[row].as_str(), 13.0, p.ink).strong());
+                    for h in &hidden {
+                        ui.label(raw(format!("{}: {}", crate::i18n::tr(h.head), h.cells[row]), 12.0, p.ink2));
+                    }
+                });
+            }
+            for col in &cols {
+                ui.label(raw(col.cells[row].as_str(), 13.0, col.color));
+            }
+            if let Some(paused) = paused {
+                let blocked = paused.iter().any(|m| m.eq_ignore_ascii_case(&c.mac));
+                if link(ui, if blocked { "Resume internet" } else { "Pause internet" }).clicked() {
+                    cmds.push(Cmd::Pause { mac: c.mac.clone(), pause: !blocked });
+                }
+            }
+            ui.end_row();
         }
     });
 }
 
-fn traffic(ui: &mut Ui, s: &Status, live: &Live) {
-    let p = pal(ui);
-    card(ui, |ui| {
-        title(ui, "Internet speed");
-        if s.wan_rx_bytes.is_none() && s.wan_tx_bytes.is_none() {
-            muted(ui, "This router does not report traffic counters.");
-            return;
-        }
-        let (u, d) = live.rate();
-        ui.horizontal(|ui| {
-            rl(ui, format!("↑ {}", speed(u)), 14.0, p.up);
-            rl(ui, format!("↓ {}", speed(d)), 14.0, p.down);
-        });
-        chart(ui, live, 170.0);
-    });
-}
-
-/// The device list; `paused` is given for OpenWrt, which can block a device.
-fn clients(ui: &mut Ui, s: &Status, paused: Option<&[String]>, cmds: &mut Vec<Cmd>) {
-    let p = pal(ui);
+/// The page with only the device list.
+fn clients(ui: &mut Ui, s: &Status, paused: Option<&[String]>, query: &str, cmds: &mut Vec<Cmd>) {
     card(ui, |ui| {
         title(ui, "Network clients");
         let Some(list) = &s.clients else {
             muted(ui, "This router does not report its clients.");
             return;
         };
-        egui::Grid::new("router-clients").num_columns(7).spacing([24.0, 6.0]).striped(true).show(ui, |ui| {
-            for h in ["Name", "Address", "MAC", "Connection", "Download", "Upload", ""] {
-                th(ui, h);
-            }
-            ui.end_row();
-            for c in list {
-                for text in [&c.name, &c.ip, &c.mac, &c.link] {
-                    ui.label(rt(if text.is_empty() { "—" } else { text }, 12.5, p.ink));
-                }
-                ui.label(rt(size(c.rx_bytes), 12.5, p.down));
-                ui.label(rt(size(c.tx_bytes), 12.5, p.up));
-                if let Some(paused) = paused {
-                    let blocked = paused.iter().any(|m| m.eq_ignore_ascii_case(&c.mac));
-                    if link(ui, if blocked { "Resume internet" } else { "Pause internet" }).clicked() {
-                        cmds.push(Cmd::Pause { mac: c.mac.clone(), pause: !blocked });
-                    }
-                }
-                ui.end_row();
-            }
-        });
+        let list: Vec<&Client> = list.iter().filter(|c| matches(c, query)).collect();
+        if list.is_empty() && !query.trim().is_empty() {
+            muted(ui, "No matches");
+            return;
+        }
+        client_table(ui, &list, paused, true, cmds);
     });
 }
 
-fn containers(ui: &mut Ui, snap: Option<&Snapshot>, cmds: &mut Vec<Cmd>) {
+fn containers(ui: &mut Ui, snap: Option<&Snapshot>, query: &str, cmds: &mut Vec<Cmd>) {
     let p = pal(ui);
     card(ui, |ui| {
         title(ui, "Containers");
@@ -236,18 +330,24 @@ fn containers(ui: &mut Ui, snap: Option<&Snapshot>, cmds: &mut Vec<Cmd>) {
             muted(ui, "This router does not report containers.");
             return;
         };
+        let q = query.trim().to_lowercase();
+        let list: Vec<_> = list.iter().filter(|c| c.name.to_lowercase().contains(&q)).collect();
+        if list.is_empty() && !q.is_empty() {
+            muted(ui, "No matches");
+        }
         for c in list {
-            ui.horizontal(|ui| {
-                dot(ui, if c.running { p.ok } else { p.offline });
-                ui.label(rt(c.name.as_str(), 13.0, p.ink).strong());
-                ui.label(rt(c.status.as_str(), 12.0, p.ink3));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let actions: &[(&str, &str)] = if c.running { &[("Stop", "stop"), ("Restart", "restart")] } else { &[("Start", "start")] };
-                    for (label, action) in actions {
-                        if button(ui, label, false).clicked() {
-                            cmds.push(Cmd::Docker { name: c.name.clone(), action: (*action).into() });
-                        }
+            // the buttons take their place first, the texts share the rest
+            ui.allocate_ui_with_layout(vec2(ui.available_width(), 32.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let actions: &[(&str, &str)] = if c.running { &[("Stop", "stop"), ("Restart", "restart")] } else { &[("Start", "start")] };
+                for (label, action) in actions {
+                    if button(ui, label, false).clicked() {
+                        cmds.push(Cmd::Docker { name: c.name.clone(), action: (*action).into() });
                     }
+                }
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    dot(ui, if c.running { p.ok } else { p.offline });
+                    ui.add(egui::Label::new(raw(c.name.as_str(), 13.0, p.ink).strong()).truncate());
+                    ui.add(egui::Label::new(raw(c.status.as_str(), 12.0, p.ink3)).truncate());
                 });
             });
         }
@@ -289,12 +389,12 @@ fn dashboard(ui: &mut Ui, sim: &Sim, st: &mut State) {
 
     let left = |ui: &mut Ui, settings: &mut bool| {
         ui.add_space(14.0);
-        let ports: Vec<bool> = (1..=4).map(|n| list.iter().any(|c| c.link == format!("LAN{n}"))).collect();
+        // without any word on how devices are connected, the ports are unknown: draw none
+        let known = if list.iter().any(|c| !c.link.is_empty()) { 4 } else { 0 };
+        let ports: Vec<bool> = (1..=known).map(|n| list.iter().any(|c| c.link == format!("LAN{n}"))).collect();
         super::overview::chassis(ui, t, &ports);
         ui.vertical_centered(|ui| {
-            let model = s.model.clone().unwrap_or_else(|| "Router".into());
-            let up = s.uptime_s.map(|u| format!(" · up {}d {}h {}m", u / 86400, u / 3600 % 24, u / 60 % 60)).unwrap_or_default();
-            muted(ui, &format!("{model}{up}"));
+            ui.label(raw(s.model.clone().unwrap_or_else(|| crate::i18n::tr("Router")), 12.0, p.ink3));
         });
         ui.add_space(10.0);
         if s.clients.is_some() {
@@ -318,16 +418,25 @@ fn dashboard(ui: &mut Ui, sim: &Sim, st: &mut State) {
                 *settings = true;
             }
         });
-        if let Some(e) = &live.error {
-            ui.label(rt(crate::i18n::trf("Router problem: {}", &[e]), 13.0, p.bad));
+        if live.status.is_none() {
+            // nothing was read yet, so nothing can be "not reported"
+            muted(ui, if live.error.is_some() { "Not connected." } else { "Connecting…" });
+            return;
         }
+        problem(ui, live);
         ui.add_space(6.0);
-        kv(ui, "WAN IPv4", val(ui, s.wan_ip.clone().unwrap_or_else(|| MISSING.into())));
+        kv(ui, "WAN IPv4", raw_val(ui, s.wan_ip.clone().unwrap_or_else(missing)));
+        let up = match kind {
+            Some(Kind::Upnp) => "Internet connection up",
+            Some(Kind::Snmp) => "Up (router or its SNMP service)",
+            _ => "Uptime",
+        };
+        kv(ui, up, raw_val(ui, s.uptime_s.map(uptime).unwrap_or_else(missing)));
         let cpu = extra("Processor").zip(extra("Memory used")).map(|(c, m)| format!("{c}  {m}"));
         let load = s.load1.zip(s.mem_total.zip(s.mem_free)).filter(|(_, (t, _))| *t > 0).map(|(l, (t, f))| format!("{l:.2}  {:.0}% / {}", (1.0 - f as f64 / t as f64) * 100.0, size(Some(t))));
-        kv(ui, if cpu.is_some() { "CPU / memory" } else { "Load / memory" }, val(ui, cpu.or(load).unwrap_or_else(|| MISSING.into())));
+        kv(ui, if cpu.is_some() { "CPU / memory" } else { "Load / memory" }, raw_val(ui, cpu.or(load).unwrap_or_else(missing)));
         if let Some(temp) = extra("Optics temperature").or_else(|| snap.and_then(|s| s.temp_c).map(|t| format!("{t:.0}°C"))) {
-            kv(ui, "Temperature", val(ui, temp));
+            kv(ui, "Temperature", raw_val(ui, temp));
         }
         ui.add_space(8.0);
         hline(ui);
@@ -349,25 +458,25 @@ fn dashboard(ui: &mut Ui, sim: &Sim, st: &mut State) {
             ui.add_space(12.0);
             title(ui, "Device");
             for (label, value) in rest {
-                kv(ui, label, val(ui, value.clone()));
+                kv(ui, label, raw_val(ui, value.clone()));
             }
         }
         ui.add_space(16.0);
     };
 
-    let right = |ui: &mut Ui, cmds: &mut Vec<Cmd>| {
+    let right = |ui: &mut Ui, cmds: &mut Vec<Cmd>, settings: &mut bool| {
         ui.add_space(18.0);
-        ui.horizontal(|ui| {
+        if live.status.is_none() {
+            *settings |= no_reading(ui, live);
+            return;
+        }
+        ui.horizontal_wrapped(|ui| {
             ui.label(rt("Live internet throughput", 16.0, p.ink).strong());
             ui.add_space(8.0);
             rl(ui, format!("↑ {}", speed(u)), 13.5, p.up);
             rl(ui, format!("↓ {}", speed(d)), 13.5, p.down);
         });
         ui.add_space(8.0);
-        if live.status.is_none() {
-            muted(ui, "Waiting for the first reading…");
-            return;
-        }
         if s.wan_rx_bytes.is_none() && s.wan_tx_bytes.is_none() {
             muted(ui, "This router does not report traffic counters.");
         } else {
@@ -388,54 +497,30 @@ fn dashboard(ui: &mut Ui, sim: &Sim, st: &mut State) {
             let n = ((ui.available_width() / 118.0) as usize).clamp(3, 7);
             let cw = ui.available_width() / n as f32;
             let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 92.0), Sense::hover());
-            let short = |c: &Client| {
-                let name = if c.name.is_empty() { &c.ip } else { &c.name };
-                if name.chars().count() > 16 { format!("{}…", name.chars().take(14).collect::<String>()) } else { name.clone() }
-            };
+            let short = |ui: &Ui, c: &Client| fit(ui, if c.name.is_empty() { &c.ip } else { &c.name }, 12.5, cw - 8.0);
             for (k, c) in list.iter().take(n).enumerate() {
                 let cx = row.left() + cw * (k as f32 + 0.5);
                 icons::device_glyph(ui.painter(), Rect::from_center_size(pos2(cx, row.top() + 22.0), vec2(46.0, 46.0)), glyph_of(&c.name), ui.visuals().dark_mode);
-                ui.painter().text(pos2(cx, row.top() + 58.0), egui::Align2::CENTER_CENTER, short(c), egui::FontId::proportional(12.5), p.ink);
-                ui.painter().text(pos2(cx, row.top() + 76.0), egui::Align2::CENTER_CENTER, &c.link, egui::FontId::proportional(12.0), p.ink3);
+                ui.painter().text(pos2(cx, row.top() + 58.0), egui::Align2::CENTER_CENTER, short(ui, c), egui::FontId::proportional(12.5), p.ink);
+                ui.painter().text(pos2(cx, row.top() + 76.0), egui::Align2::CENTER_CENTER, fit(ui, &c.link, 12.0, cw - 8.0), egui::FontId::proportional(12.0), p.ink3);
             }
             ui.add_space(8.0);
             hline(ui);
             ui.add_space(14.0);
             title(ui, "Devices");
             ui.add_space(8.0);
-            let paused = snap.map(|s| s.paused.as_slice());
-            egui::Grid::new("dash-clients").min_row_height(28.0).num_columns(5).spacing([28.0, 8.0]).show(ui, |ui| {
-                for h in ["Name", "Connection", "Address", "MAC", ""] {
-                    th(ui, h);
-                }
-                ui.end_row();
-                for c in list {
-                    ui.horizontal(|ui| {
-                        let (r, _) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::hover());
-                        icons::device_glyph(ui.painter(), r, glyph_of(&c.name), ui.visuals().dark_mode);
-                        ui.label(rt(if c.name.is_empty() { "—" } else { &c.name }, 13.0, p.ink).strong());
-                    });
-                    for text in [&c.link, &c.ip, &c.mac] {
-                        ui.label(rt(if text.is_empty() { "—" } else { text }, 13.0, p.ink2));
-                    }
-                    if let Some(paused) = paused {
-                        let blocked = paused.iter().any(|m| m.eq_ignore_ascii_case(&c.mac));
-                        if link(ui, if blocked { "Resume internet" } else { "Pause internet" }).clicked() {
-                            cmds.push(Cmd::Pause { mac: c.mac.clone(), pause: !blocked });
-                        }
-                    }
-                    ui.end_row();
-                }
-            });
+            client_table(ui, &list.iter().collect::<Vec<_>>(), snap.and_then(|s| s.paused.as_deref()), false, cmds);
         }
         if kind.is_none() {
             ui.add_space(16.0);
-            containers(ui, snap, cmds);
+            containers(ui, snap, "", cmds);
         }
         ui.add_space(20.0);
     };
 
-    egui::Panel::left("rt_left").exact_size(380.0).resizable(false).frame(egui::Frame::new().fill(p.canvas)).show(ui, |ui| {
+    // the drawn router needs 250 points, the device list gets what is left
+    let left_width = (ui.available_width() * 0.36).clamp(300.0, 380.0);
+    egui::Panel::left("rt_left").exact_size(left_width).resizable(false).frame(egui::Frame::new().fill(p.canvas)).show(ui, |ui| {
         let r = ui.max_rect();
         ui.painter().line_segment([pos2(r.right(), r.top()), pos2(r.right(), r.bottom())], egui::Stroke::new(1.0_f32, p.hairline));
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
@@ -449,7 +534,7 @@ fn dashboard(ui: &mut Ui, sim: &Sim, st: &mut State) {
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             egui::Frame::new().inner_margin(egui::Margin { left: 32, right: 30, top: 0, bottom: 0 }).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                right(ui, &mut cmds);
+                right(ui, &mut cmds, &mut settings);
             });
         });
     });
@@ -470,42 +555,35 @@ pub fn show(ui: &mut Ui, sim: &mut Sim, st: &mut State) {
     let snap = if kind.is_none() { sim.real.as_ref().map(|r| &r.snap) } else { None };
     let mut cmds = Vec::new();
     let mut settings = false;
+    let query = if module == Module::Docker { &mut st.docker_filter } else { &mut st.cl_query };
     body(ui, |ui| {
         let model = live.status.as_ref().and_then(|s| s.model.clone());
         ui.horizontal(|ui| {
-            ui.label(rt(model.unwrap_or_else(|| "Router".into()), 18.0, p.ink).strong());
+            let name = model.unwrap_or_else(|| crate::i18n::tr("Router"));
+            ui.label(raw(fit(ui, &name, 18.0, ui.available_width() * 0.4), 18.0, p.ink).strong());
             if kind.is_some() {
                 badge(ui, "read only", p.ink2, p.subtle);
             }
             if link(ui, "Settings").clicked() {
                 settings = true;
             }
-        });
-        if let Some(e) = &live.error {
-            ui.label(rt(crate::i18n::trf("Router problem: {}", &[e]), 13.0, p.bad));
-        }
-        ui.add_space(10.0);
-        let Some(s) = &live.status else {
-            if live.error.is_none() {
-                muted(ui, "Waiting for the first reading…");
+            if live.status.is_some() {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let hint = if module == Module::Docker { "Filter containers" } else { "Filter by name, IP or MAC" };
+                    ui.add(egui::TextEdit::singleline(query).hint_text(crate::i18n::tr(hint)).desired_width(220.0));
+                });
             }
+        });
+        let Link::Connected(s) = link_state(live) else {
+            ui.add_space(10.0);
+            settings |= no_reading(ui, live);
             return;
         };
-        let paused = snap.map(|s| s.paused.as_slice());
+        problem(ui, live);
+        ui.add_space(10.0);
         match module {
-            Module::Clients => clients(ui, s, paused, &mut cmds),
-            Module::Docker => containers(ui, snap, &mut cmds),
-            _ => {
-                info(ui, kind, s, snap.and_then(|s| s.temp_c));
-                ui.add_space(12.0);
-                traffic(ui, s, live);
-                ui.add_space(12.0);
-                clients(ui, s, paused, &mut cmds);
-                if kind.is_none() {
-                    ui.add_space(12.0);
-                    containers(ui, snap, &mut cmds);
-                }
-            }
+            Module::Docker => containers(ui, snap, query, &mut cmds),
+            _ => clients(ui, s, snap.and_then(|s| s.paused.as_deref()), query, &mut cmds),
         }
     });
     st.cmds.append(&mut cmds);
