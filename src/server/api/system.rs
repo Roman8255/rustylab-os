@@ -473,20 +473,42 @@ mod tests {
         }
     }
 
-    /// `opkg update` that takes until the test says how it ended.
-    struct Slow(Mutex<Receiver<Result<String, String>>>, Fake);
+    /// One command that takes until the test says how it ended.
+    struct Slow(&'static str, Mutex<Receiver<Result<String, String>>>, Fake);
     impl Runner for Slow {
         fn run(&self, cmd: &str, args: &[&str]) -> Result<String, String> {
-            let known = self.1.run(cmd, args);
-            if (cmd, args) == ("opkg", &["update"]) { self.0.lock().unwrap().recv().unwrap() } else { known }
+            let known = self.2.run(cmd, args);
+            if [&[cmd], args].concat().join(" ") == self.0 { self.1.lock().unwrap().recv().unwrap() } else { known }
         }
+    }
+
+    #[test]
+    fn a_slow_list_of_services_holds_up_nobody_else() {
+        let (end, wait) = channel();
+        let fake = Fake::default().on("uci commit firewall", "").on("/etc/init.d/firewall reload", "");
+        let (addr, _) = start(host("api-slow", Box::new(Slow("ubus call rc list", Mutex::new(wait), fake.clone())), Default::default()), "pw".into(), "127.0.0.1:0").unwrap();
+        let slow = std::thread::spawn(move || get_json(addr, "/api/services"));
+        for _ in 0..500 {
+            if fake.ran("ubus call rc list") == 1 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(fake.ran("ubus call rc list"), 1);
+        assert_eq!(post(addr, "/api/pause", json!({"mac": "02:4C:AB:00:00:0A", "pause": false})).0, 200);
+        assert!(!slow.is_finished());
+        // an answer begun before the change is not used for the next one
+        end.send(Ok(SERVICES.into())).unwrap();
+        end.send(Ok("{}".into())).unwrap();
+        assert_eq!(slow.join().unwrap()["services"].as_array().unwrap().len(), 7);
+        assert_eq!(get_json(addr, "/api/services")["services"], json!([]));
     }
 
     #[test]
     fn one_check_at_a_time_in_the_background() {
         let (end, wait) = channel();
         let fake = Fake::default().on("opkg list-upgradable", include_str!("fixtures/opkg.txt"));
-        let (addr, sh) = start(host("api-check", Box::new(Slow(Mutex::new(wait), fake.clone())), Default::default()), "pw".into(), "127.0.0.1:0").unwrap();
+        let (addr, sh) = start(host("api-check", Box::new(Slow("opkg update", Mutex::new(wait), fake.clone())), Default::default()), "pw".into(), "127.0.0.1:0").unwrap();
         let ask = || post(addr, "/api/updates", json!({"action": "check"}));
         assert_eq!(ask().0, 400, "no package manager");
         put(&sh, "bin/opkg", "");

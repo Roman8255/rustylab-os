@@ -15,6 +15,7 @@ mod testing;
 use super::http::Reply;
 use super::{Host, Shared};
 use serde_json::{json, Value};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -52,30 +53,36 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// One answer, kept for `FRESH`. Failures are kept too. Its own lock is held while the router is
 /// asked, so several people asking at once start the command once.
-struct Cache<T>(Mutex<Option<(Instant, T)>>);
+struct Cache<T> {
+    kept: Mutex<Option<(Instant, u32, T)>>,
+    /// Counts the changes. An answer read before the latest one is not used again.
+    round: AtomicU32,
+}
 
 impl<T> Default for Cache<T> {
     fn default() -> Self {
-        Cache(Mutex::new(None))
+        Cache { kept: Mutex::new(None), round: AtomicU32::new(0) }
     }
 }
 
 impl<T: Clone> Cache<T> {
     fn get(&self, read: impl FnOnce() -> T) -> T {
-        let mut kept = lock(&self.0);
-        if let Some((at, v)) = kept.as_ref() {
-            if at.elapsed() < FRESH {
+        let mut kept = lock(&self.kept);
+        let round = self.round.load(Ordering::SeqCst);
+        if let Some((at, r, v)) = kept.as_ref() {
+            if *r == round && at.elapsed() < FRESH {
                 return v.clone();
             }
         }
         *kept = None; // not both the old and the new answer in memory
         let v = read();
-        *kept = Some((Instant::now(), v.clone()));
+        *kept = Some((Instant::now(), round, v.clone()));
         v
     }
 
+    /// Never waits, also while a slow command is being answered.
     fn clear(&self) {
-        *lock(&self.0) = None;
+        self.round.fetch_add(1, Ordering::SeqCst);
     }
 }
 
