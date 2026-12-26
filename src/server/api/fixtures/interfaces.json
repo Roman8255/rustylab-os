@@ -1,0 +1,35 @@
+{
+  "interface": [
+    {
+      "interface": "lan", "up": true, "pending": false, "available": true, "autostart": true, "dynamic": false,
+      "uptime": 5400, "l3_device": "br-lan", "proto": "static", "device": "br-lan",
+      "ipv4-address": [{"address": "192.0.2.1", "mask": 24}],
+      "ipv6-address": [],
+      "ipv6-prefix": [],
+      "ipv6-prefix-assignment": [{"address": "2001:db8:1::", "mask": 60, "local-address": {"address": "2001:db8:1::1", "mask": 60}}],
+      "route": [], "dns-server": [], "dns-search": [], "inactive": {"ipv4-address": [], "route": []}, "data": {}
+    },
+    {
+      "interface": "loopback", "up": true, "pending": false, "available": true, "autostart": true, "dynamic": false,
+      "uptime": 5401, "l3_device": "lo", "proto": "static", "device": "lo",
+      "ipv4-address": [{"address": "127.0.0.1", "mask": 8}],
+      "ipv6-address": [], "ipv6-prefix-assignment": [], "route": [], "dns-server": [], "data": {}
+    },
+    {
+      "interface": "wan", "up": true, "pending": false, "available": true, "autostart": true, "dynamic": false,
+      "uptime": 5300, "l3_device": "pppoe-wan", "proto": "pppoe", "device": "eth1",
+      "ipv4-address": [{"address": "203.0.113.9", "mask": 32, "ptpaddress": "203.0.113.1"}],
+      "ipv6-address": [{"address": "2001:db8:ffff::9", "mask": 64, "preferred": 3000, "valid": 6000}],
+      "route": [
+        {"target": "198.51.100.0", "mask": 24, "nexthop": "203.0.113.77", "source": "0.0.0.0/0"},
+        {"target": "0.0.0.0", "mask": 0, "nexthop": "203.0.113.1", "source": "0.0.0.0/0"}
+      ],
+      "dns-server": ["198.51.100.53", "2001:db8::53"],
+      "data": {"password": "sample-ppp-password"}
+    },
+    {
+      "interface": "guest", "up": false, "pending": false, "available": false, "autostart": false, "dynamic": false,
+      "proto": "dhcp", "data": {}
+    }
+  ]
+}

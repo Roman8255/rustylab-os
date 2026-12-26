@@ -26,9 +26,7 @@ const TIMEOUT: Duration = Duration::from_secs(8);
 const UNSUPPORTED: &str = "this TP-Link firmware uses a login this connector does not support";
 
 pub fn connect(config: &Config) -> Result<Box<dyn Connector>, String> {
-    let mut router = TpLink::new(config)?;
-    router.session = Some(router.login()?);
-    Ok(Box::new(router))
+    Ok(Box::new(TpLink::new(config)?))
 }
 
 struct RsaKey {
@@ -150,7 +148,7 @@ struct TpLink {
     base: String,
     user: String,
     password: String,
-    http: ureq::Agent,
+    http: crate::http::Agent,
     session: Option<Session>,
     model: Option<String>,
     /// The model is asked for only once.
@@ -177,7 +175,7 @@ impl TpLink {
             base: format!("http://{host}"),
             user,
             password: config.password.clone(),
-            http: ureq::AgentBuilder::new().timeout(TIMEOUT).redirects(0).build(),
+            http: crate::http::AgentBuilder::new().timeout(TIMEOUT).redirects(0).build(),
             session: None,
             model: None,
             model_tried: false,
@@ -196,8 +194,8 @@ impl TpLink {
             request = request.set("Cookie", &format!("sysauth={cookie}"));
         }
         let response = match request.send_form(form) {
-            Ok(r) | Err(ureq::Error::Status(_, r)) => r,
-            Err(ureq::Error::Transport(t)) => return Err(format!("cannot reach the router: {}", t.kind())),
+            Ok(r) | Err(crate::http::Error::Status(_, r)) => r,
+            Err(crate::http::Error::Transport(t)) => return Err(format!("cannot reach the router: {t}")),
         };
         let status = response.status();
         if (300..400).contains(&status) {
@@ -645,9 +643,20 @@ mod tests {
     fn signs_in_again_after_timeout() {
         let (config, router) = serve(sample());
         let mut tp = connect(&config).unwrap();
+        assert!(tp.poll().is_ok());
         router.lock().unwrap().expire = true;
         assert!(tp.poll().is_ok());
         assert_eq!(router.lock().unwrap().logins, 2);
+    }
+
+    #[test]
+    fn a_router_that_is_off_at_the_start_is_found_later() {
+        let (config, router) = serve(Router { redirect: true, ..sample() });
+        let mut tp = connect(&config).unwrap();
+        assert!(tp.poll().is_err());
+        router.lock().unwrap().redirect = false;
+        assert!(tp.poll().is_ok());
+        assert_eq!(router.lock().unwrap().logins, 1);
     }
 
     #[test]
@@ -716,7 +725,7 @@ mod tests {
         let config = Config { host, user: String::new(), password: PASSWORD.into() };
         let mut tp = TpLink::new(&config).unwrap();
         for _ in 0..3 {
-            let error = tp.login().err().unwrap();
+            let error = tp.poll().err().unwrap();
             assert!(error.contains("check the password") && error.contains("9 attempts"), "{error}");
             assert!(!error.contains(PASSWORD));
         }
@@ -725,7 +734,7 @@ mod tests {
 
     #[test]
     fn says_when_the_firmware_is_not_supported() {
-        let error = |router| connect(&serve(router).0).err().unwrap();
+        let error = |router| connect(&serve(router).0).unwrap().poll().err().unwrap();
         assert!(error(Router { password_key: Some("f".repeat(512)), ..Router::default() }).contains("2048-bit"));
         assert!(error(Router { password_key: Some("nonsense".into()), ..Router::default() }).contains("does not support"));
         assert!(error(Router { redirect: true, ..Router::default() }).contains("HTTPS"));
