@@ -6,7 +6,10 @@
 # With a real OpenWrt system image (downloads packages, needs internet):
 #   docker compose --profile real up -d openwrt
 #   docker compose --profile real run --rm app-shot-real
+#   scripts/docker.sh openwrt                         OpenWrt with the router agent inside it (:4180, :8081)
 #   docker compose --profile agent up agent-demo      the router agent (web console) on http://localhost:4180 (password: demo)
+# one project name in every checkout (git worktrees too), so containers and ports are not doubled
+name: rustylab-os
 # Published ports are bound to 127.0.0.1: the passwords below are known to everybody.
 services:
   agent-demo:
@@ -14,6 +17,21 @@ services:
     command: ["--serve", "--listen", "0.0.0.0:4180", "--password", "demo"]
     ports: ["127.0.0.1:4180:4180"]
     profiles: ["agent"]
+
+  # OpenWrt with the agent inside. Only reachable from this computer (privileged, known passwords).
+  openwrt-agent:
+    build:
+      context: .
+      dockerfile: docker/openwrt-agent.Dockerfile
+      args:
+        ROOTFS: ${OPENWRT_ROOTFS:-x86-64-23.05.5}
+        PLATFORM: ${OPENWRT_PLATFORM:-linux/amd64}
+        ROOTFS_PLATFORM: ${OPENWRT_ROOTFS_PLATFORM:-linux/amd64}
+    privileged: true
+    environment:
+      RUSTYLAB_PASSWORD: ${RUSTYLAB_PASSWORD:-demo}
+    ports: ["127.0.0.1:4180:4180", "127.0.0.1:8081:80"]
+    profiles: ["router"]
 
   mock-openwrt:
     build: { context: ., target: runtime }
