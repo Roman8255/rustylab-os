@@ -11,6 +11,9 @@ pub(super) fn asset(path: &str) -> Option<(&'static str, &'static str)> {
         "/core.js" => (JS, include_str!("../web/core.js")),
         "/overview.js" => (JS, include_str!("../web/overview.js")),
         "/clients.js" => (JS, include_str!("../web/clients.js")),
+        "/console.js" => (JS, include_str!("../web/console.js")),
+        "/lists.js" => (JS, include_str!("../web/lists.js")),
+        "/speed.js" => (JS, include_str!("../web/speed.js")),
         "/containers.js" => (JS, include_str!("../web/containers.js")),
         "/traffic.js" => (JS, include_str!("../web/traffic.js")),
         "/network.js" => (JS, include_str!("../web/network.js")),
@@ -67,7 +70,7 @@ mod tests {
     #[test]
     fn every_page_has_its_container_and_icon() {
         let html = asset("/").unwrap().1;
-        for id in ["overview", "clients", "containers", "traffic", "network", "system"] {
+        for id in ["overview", "clients", "traffic", "network", "speed", "containers", "console", "system"] {
             assert!(html.contains(&format!("<div class=\"page\" id=\"{id}\" hidden>")) && html.contains(&format!("<symbol id=\"i-{id}\"")), "{id}");
         }
     }
