@@ -1,0 +1,8 @@
+{
+  "results": [
+    {"mac": "02:4C:AB:00:00:0A", "signal": -48, "signal_avg": -49, "noise": -95, "inactive": 10, "connected_time": 3600, "authorized": true,
+     "rx": {"packets": 10, "bytes": 1000, "ht": false, "mhz": 20, "rate": 24000}, "tx": {"packets": 9, "bytes": 900, "he": true, "mhz": 20, "rate": 286800}},
+    {"mac": "02:4C:AB:00:00:0B", "signal": 4294967226, "rx": {"rate": 0}, "tx": {}},
+    {"mac": "not a mac", "signal": -40}
+  ]
+}
