@@ -75,6 +75,7 @@ Everything above has a short script in `scripts/` (and a `make` name — run `ma
 | `scripts/demo.sh` | Window app + pretend router; the pretend router stops when you close the window |
 | `scripts/build.sh [app\|agent\|all]` | Build the window app and/or the small router agent |
 | `scripts/test.sh [--docker]` | All tests (window app and agent), optionally inside Docker |
+| `scripts/e2e-capture.sh` | Packet capture with a real `tcpdump` in a Linux container (needs Docker) |
 | `scripts/start-agent.sh [listen] [password]` / `stop-agent.sh` | Router agent in the background (default `127.0.0.1:4180`; a network address needs a password) |
 | `scripts/start-mock-router.sh [port]` / `stop-mock-router.sh` | Pretend OpenWrt router in the background (root / rustylab) |
 | `scripts/status.sh` | What is running (pid files and logs live in `.run/`) |

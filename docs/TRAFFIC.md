@@ -57,6 +57,12 @@ nf_conntrack ──> conntrack::parse ──> Flow ──> Connections
 * Captures contain other people's traffic. Tell the people who use your network.
 * The agent speaks plain HTTP: use it on a network you trust.
 
+## Tests
+
+`scripts/test.sh` uses stand-ins for `tcpdump`. `scripts/e2e-capture.sh` (`make test-capture`)
+runs the agent with a real one in a Linux container and checks the password, the presets,
+the pcap download and that stopping leaves no process.
+
 ## Known limits
 
 * Device names in the agent's answers come from DHCP leases (IPv4), so IPv6 addresses stay unnamed.
