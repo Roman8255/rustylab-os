@@ -215,12 +215,164 @@ fn random_input_never_panics() {
     for round in 0..5000 {
         let noise: Vec<u8> = (0..next() % 400).map(|_| next() as u8).collect();
         check(&noise);
-        let port = [53, 5353, 67, 123, 443, 80][round % 6];
+        let port = [53, 5353, 67, 123, 443, 80, 1900, 5355, 137, 1883, 3478][round % 11];
         check(&eth(0x0800, &ip4(17, 0, &udp(40000, port, &noise))));
-        let mut start = match round % 3 { 0 => vec![22, 3, 1, 1, 0, 1], 1 => b"GET / HTTP/1.1\r\n".to_vec(), _ => vec![0, 9] };
+        check(&eth(0x0800, &ip4(2, 0, &noise)));
+        let stun = [&[0, 1, 0, 40, 0x21, 0x12, 0xa4, 0x42][..], &noise].concat();
+        check(&eth(0x0800, &ip4(17, 0, &udp(40000, 3478, &stun))));
+        let ssdp = [&b"NOTIFY * HTTP/1.1\r\nNT: "[..], &noise].concat();
+        check(&eth(0x0800, &ip4(17, 0, &udp(1900, 1900, &ssdp))));
+        check(&eth(0x86dd, &ip6(58, &[&[134, 0][..], &noise].concat())));
+        let mut start = match round % 6 {
+            0 => vec![22, 3, 1, 1, 0, 1],
+            1 => b"GET / HTTP/1.1\r\n".to_vec(),
+            2 => vec![22, 3, 3, 1, 0, 11, 0, 0, 200, 0, 0, 190, 0, 0, 180, 0x30, 0x81],
+            3 => b"SSH-".to_vec(),
+            4 => vec![0x10, 40, 0, 4, b'M', b'Q', b'T', b'T', 5],
+            _ => vec![0, 9],
+        };
         start.extend(&noise);
         check(&eth(0x0800, &ip4(6, 0, &tcp(40000, port, &start))));
         check(&eth(0x86dd, &ip6((next() % 61) as u8, &noise)));
         check(&eth([0x0806, 0x8100, 0x0800, 0x86dd][round % 4], &noise));
     }
+}
+
+/// Sample frames of a protocol whose info line contains `part`.
+fn sample(proto: Proto, part: &str) -> (Vec<u8>, Decoded) {
+    super::super::sample::packets(1_000_000_000, 1_120_000_000)
+        .into_iter()
+        .map(|p| (dissect(&p.data), p.data))
+        .find(|(d, _)| d.proto == proto && d.info.contains(part))
+        .map(|(d, f)| (f, d))
+        .unwrap_or_else(|| panic!("no {} packet with {part:?}", proto.label()))
+}
+
+/// Value of the first field of that name.
+fn value(frame: &[u8], name: &str) -> String {
+    let tree = layers(frame);
+    let found = tree.iter().flat_map(|l| &l.fields).find(|f| f.name == name);
+    found.unwrap_or_else(|| panic!("no field {name}: {tree:?}")).value.clone()
+}
+
+#[test]
+fn client_hello_details_and_fingerprint() {
+    let (f, _) = sample(Proto::Tls, "SNI=video.example.net");
+    assert_eq!(value(&f, "Handshake version"), "TLS 1.2 (0x0303)");
+    assert_eq!(value(&f, "Supported versions"), "TLS 1.3 (0x0304), TLS 1.2 (0x0303)");
+    assert!(value(&f, "Cipher suites").starts_with("TLS_AES_128_GCM_SHA256 (0x1301), "));
+    assert_eq!(value(&f, "Supported groups"), "x25519, secp256r1");
+    assert_eq!(value(&f, "ALPN"), "h2, http/1.1");
+    assert_eq!(value(&f, "Extensions"), "server_name, supported_groups, signature_algorithms, alpn, supported_versions");
+    let ja4 = value(&f, "JA4");
+    assert!(ja4.starts_with("t13d0505h2_") && ja4.len() == 36, "{ja4}");
+    // half a hello has no fingerprint
+    assert!(!layers(&f[..f.len() - 4]).iter().flat_map(|l| &l.fields).any(|x| x.name == "JA4"));
+}
+
+#[test]
+fn server_hello_choice_and_certificate() {
+    let (f, d) = sample(Proto::Tls, "Server Hello (TLS 1.3");
+    assert_eq!(value(&f, "Negotiated version"), "TLS 1.3 (0x0304)");
+    assert_eq!(value(&f, "Cipher suite"), "TLS_AES_128_GCM_SHA256 (0x1301)");
+    assert!(!d.problem);
+    let (f, d) = sample(Proto::Tls, "Certificate (updates.example.net)");
+    assert_eq!(value(&f, "Certificate subject"), "updates.example.net");
+    assert_eq!(value(&f, "Certificate issuer"), "Example Test CA");
+    assert_eq!(value(&f, "Certificate names"), "updates.example.net, www.updates.example.net");
+    assert_eq!(value(&f, "ALPN"), "http/1.1");
+    assert!(d.info.starts_with("Server Hello (TLS 1.2, ") && d.info.ends_with("Server Hello Done"), "{}", d.info);
+    assert_eq!(d.server_name, None, "a certificate is not what was asked for");
+}
+
+#[test]
+fn problems_are_marked() {
+    for (proto, part) in [
+        (Proto::Tls, "Alert (handshake_failure)"),
+        (Proto::Dns, "no such name"),
+        (Proto::Tcp, "RST"),
+        (Proto::Http, "404 Not Found"),
+    ] {
+        assert!(sample(proto, part).1.problem, "{part}");
+    }
+    assert!(!sample(Proto::Http, "200 OK").1.problem);
+    assert!(!sample(Proto::Tcp, "[SYN]").1.problem);
+}
+
+#[test]
+fn dns_record_types_and_sections() {
+    for (part, want) in [
+        ("HTTPS example.com", "example.com: HTTPS 1 . alpn=h2|h3 ipv4hint=192.0.2.33"),
+        ("TXT example.com", "example.com: TXT v=spf1 mx -all"),
+        ("MX example.com", "example.com: MX 10 mail.example.com"),
+        ("NS example.com", "example.com: NS ns.example.com"),
+        ("SRV _sip", "_sip._udp.example.com: SRV 10 5 5060 sip.example.com"),
+        ("PTR 10.2.0.192", "10.2.0.192.in-addr.arpa: PTR host.example.com"),
+    ] {
+        let (f, d) = sample(Proto::Dns, &format!("Response {part}"));
+        assert_eq!(value(&f, "Answer"), want);
+        assert_eq!(value(&f, "Reply code"), "No error (0)");
+        assert!(d.names.is_empty(), "{part}");
+    }
+    let (f, d) = sample(Proto::Dns, "no such name");
+    assert_eq!(value(&f, "Authority"), "example.com: SOA ns.example.com admin.example.com serial 7");
+    assert_eq!(value(&f, "Reply code"), "NXDOMAIN (3)");
+    assert_eq!(value(&f, "Flag bits"), "QR, RD, RA");
+    assert!(d.names.is_empty());
+}
+
+#[test]
+fn discovery_and_small_protocols() {
+    let (f, d) = sample(Proto::Igmp, "report");
+    assert_eq!(value(&f, "Group address"), "239.255.255.250");
+    assert_eq!(d.info, "Membership report (version 2) 239.255.255.250");
+    let (f, _) = sample(Proto::Ssdp, "M-SEARCH");
+    assert_eq!(value(&f, "Search target"), "urn:schemas-upnp-org:device:MediaRenderer:1");
+    let (f, _) = sample(Proto::Ssdp, "NOTIFY");
+    assert_eq!(value(&f, "Location"), "http://10.0.0.11:8008/description.xml");
+    let (_, d) = sample(Proto::Llmnr, "wpad");
+    assert_eq!((d.info.as_str(), d.server_name, d.names.len()), ("Query A wpad", None, 0));
+    assert_eq!(sample(Proto::Nbns, "Query").1.info, "Query NB STORAGE<20>");
+    let (f, d) = sample(Proto::Icmpv6, "Router advertisement");
+    assert_eq!(value(&f, "Prefix"), "2001:db8:1::/64");
+    assert_eq!(value(&f, "MTU"), "1500");
+    assert_eq!(value(&f, "Router lifetime"), "1800 s");
+    assert!(d.info.ends_with("prefix 2001:db8:1::/64"));
+    assert_eq!(sample(Proto::Ssh, "9.6").1.info, "SSH-2.0-OpenSSH_9.6");
+    let (f, d) = sample(Proto::Mqtt, "Connect, client");
+    assert_eq!(value(&f, "Client ID"), "fridge");
+    assert_eq!(value(&f, "Credentials"), "user name and password");
+    assert!(!format!("{d:?}{:?}", layers(&f)).contains("sample-secret"));
+    assert_eq!(value(&sample(Proto::Mqtt, "Publish").0, "Topic"), "home/kitchen/temperature");
+    let (f, _) = sample(Proto::Stun, "Success");
+    assert_eq!(value(&f, "Mapped address"), "203.0.113.77");
+}
+
+#[test]
+fn dhcp_options() {
+    let (f, _) = sample(Proto::Dhcp, "ACK");
+    assert_eq!(value(&f, "Lease time"), "43200 s");
+    assert_eq!(value(&f, "Server"), "10.0.0.1");
+    let mut m = vec![0u8; 236];
+    m[0] = 2;
+    m.extend([0x63, 0x82, 0x53, 0x63, 53, 1, 6, 1, 4, 255, 255, 255, 0, 3, 4, 10, 0, 0, 1, 6, 8, 10, 0, 0, 1, 192, 0, 2, 53]);
+    m.extend([15, 4, b'h', b'o', b'm', b'e', 55, 3, 1, 3, 6, 60, 3, b'd', b'e', b'v', 255]);
+    let f = eth(0x0800, &ip4(17, 0, &udp(67, 68, &m)));
+    assert!(check(&f).problem, "a refused lease");
+    assert_eq!(value(&f, "Subnet mask"), "255.255.255.0");
+    assert_eq!(value(&f, "DNS servers"), "10.0.0.1, 192.0.2.53");
+    assert_eq!(value(&f, "Domain name"), "home");
+    assert_eq!(value(&f, "Parameter request list"), "1, 3, 6");
+    assert_eq!(value(&f, "Vendor class"), "dev");
+    truncate(&f);
+}
+
+#[test]
+fn http_fields_without_secrets() {
+    let f = eth(0x0800, &ip4(6, 0, &tcp(40000, 80, b"POST /in HTTP/1.1\r\nUser-Agent: home-device/1.0\r\nCookie: id=sample-secret\r\nContent-Type: text/plain\r\n\r\n")));
+    check(&f);
+    assert_eq!((value(&f, "Method"), value(&f, "URI")), ("POST".into(), "/in".into()));
+    assert_eq!(value(&f, "User-Agent"), "home-device/1.0");
+    assert_eq!(value(&f, "Content-Type"), "text/plain");
+    assert_eq!(value(&f, "Cookie"), "present (not shown)");
 }

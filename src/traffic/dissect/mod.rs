@@ -15,12 +15,20 @@
 mod dhcp;
 mod dns;
 mod http;
+mod igmp;
 mod ip;
+mod ja4;
 mod link;
+mod mqtt;
+mod nbns;
+mod ndp;
 mod ntp;
 mod quic;
+mod ssdp;
+mod stun;
 mod tls;
 mod transport;
+mod x509;
 
 use super::{Decoded, Field, Layer};
 use std::fmt::Display;
@@ -28,6 +36,24 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 
 const MAX_NAME: usize = 253;
 const MAX_TEXT: usize = 120;
+/// Longest text of a list field (cipher suites, extensions, names).
+const MAX_LIST: usize = 1000;
+
+/// Items joined with `, `; what does not fit in [`MAX_LIST`] is left out and marked.
+fn join(items: impl IntoIterator<Item = String>) -> String {
+    let mut out = String::new();
+    for item in items {
+        if out.len() + item.len() + 2 > MAX_LIST {
+            out.push_str(", ...");
+            break;
+        }
+        if !out.is_empty() {
+            out.push_str(", ");
+        }
+        out.push_str(&item);
+    }
+    out
+}
 
 /// What the frame is, without the layer tree.
 pub fn dissect(frame: &[u8]) -> Decoded {

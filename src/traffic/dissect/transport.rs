@@ -9,6 +9,7 @@ impl Parser<'_> {
             17 => self.udp(at),
             1 => self.icmp(at),
             58 => self.icmpv6(at),
+            2 => self.igmp(at),
             _ => {
                 self.d.info = format!("IP protocol {proto}");
                 Some(())
@@ -49,6 +50,7 @@ impl Parser<'_> {
             .map(|(_, n)| *n)
             .collect();
         let flags = flags.join(", ");
+        self.d.problem = bits & 0x04 != 0;
         self.field("Flags", &flags, at + 13, at + 14);
         let window = self.u16(at + 14)?;
         self.field("Window", window, at + 14, at + 16);
@@ -61,10 +63,17 @@ impl Parser<'_> {
             return Some(());
         }
         if (sp == 53 || dp == 53) && payload.len() > 2 {
-            return self.dns(at + 2, false);
+            return self.dns(at + 2, Proto::Dns);
         }
         if let [20..=23, 3, 0..=4, ..] = payload {
             return self.tls(at);
+        }
+        if payload.starts_with(b"SSH-") {
+            self.ssh(at);
+            return Some(());
+        }
+        if (sp == 1883 || dp == 1883) && self.mqtt(at) {
+            return Some(());
         }
         let request = [&b"GET "[..], b"POST ", b"HEAD ", b"PUT ", b"DELETE ", b"OPTIONS ", b"PATCH ", b"CONNECT "]
             .iter()
@@ -92,9 +101,18 @@ impl Parser<'_> {
         self.d.info = format!("{sp} > {dp} Len={}", length - 8);
         let on = |p: u16| sp == p || dp == p;
         if on(5353) {
-            self.dns(at, true)
+            self.dns(at, Proto::Mdns)
         } else if on(53) {
-            self.dns(at, false)
+            self.dns(at, Proto::Dns)
+        } else if on(5355) {
+            self.dns(at, Proto::Llmnr)
+        } else if on(137) {
+            self.nbns(at)
+        } else if on(1900) {
+            self.ssdp(at);
+            Some(())
+        } else if self.is_stun(at) {
+            self.stun(at)
         } else if on(67) || on(68) {
             self.dhcp(at)
         } else if on(123) {
@@ -115,6 +133,7 @@ impl Parser<'_> {
         let code = self.u8(at + 1)?;
         self.field("Code", code, at + 1, at + 2);
         self.field("Checksum", format!("0x{:04x}", self.u16(at + 2)?), at + 2, at + 4);
+        self.d.problem = matches!(kind, 3 | 11);
         self.d.info = match kind {
             0 => "Echo (ping) reply".into(),
             3 => format!("Destination unreachable (code {code})"),
@@ -146,6 +165,7 @@ impl Parser<'_> {
         let code = self.u8(at + 1)?;
         self.field("Code", code, at + 1, at + 2);
         self.field("Checksum", format!("0x{:04x}", self.u16(at + 2)?), at + 2, at + 4);
+        self.d.problem = matches!(kind, 1..=4);
         self.d.info = match kind {
             1 => format!("Destination unreachable (code {code})"),
             128 => "Echo (ping) request".into(),
@@ -159,10 +179,13 @@ impl Parser<'_> {
         };
         match kind {
             128 | 129 => self.echo(at + 4)?,
+            133 => self.ndp_options(at + 8),
+            134 => self.router_advertisement(at)?,
             135 | 136 => {
                 let target = self.ip6(at + 8)?;
                 self.field("Target address", target, at + 8, at + 24);
                 self.d.info = format!("{} for {target}", self.d.info);
+                self.ndp_options(at + 24);
             }
             _ => {}
         }
