@@ -18,7 +18,23 @@ function chart(){
 const time=u=>Math.floor(u/86400)+"d "+Math.floor(u/3600)%24+"h "+Math.floor(u/60)%60+"m";
 const size=b=>b>=1e9?(b/1e9).toFixed(1)+" GB":(b/1e6).toFixed(1)+" MB";
 function line(id,v,always){const k=$(id).parentElement;k.hidden=!v&&!always;setText($(id),v||"not reported")}
+// The LAN sockets of the drawn router: only the ports the router reports, none while they are unknown.
+// A dot says that something is connected. Ports change rarely, so they are asked for twice a minute.
+let asked=0;
+function sockets(ports){
+  const n=ports.length,step=n>6?200/(n-1):30,first=n>6?25:38+(6-n)*15,wide=Math.min(22,step-4);
+  const shape=(tag,set)=>{const e=document.createElementNS(SVG,tag);for(const k in set)e.setAttribute(k,set[k]);return e};
+  $("sockets").replaceChildren(...ports.flatMap((p,i)=>{const x=first+i*step,
+    all=[shape("rect",{x:x-wide/2,y:54.5,width:wide,height:15,rx:2,fill:"#c9cdd6"}),shape("rect",{x:x-wide/2+3,y:57.5,width:wide-6,height:9,rx:1,fill:"#2c2f36"})];
+    if(p.carrier)all.push(shape("circle",{cx:x,cy:76,r:1.8,fill:"#34d399"}));return all}));
+}
+async function askPorts(){
+  if(Date.now()-asked<30000)return;asked=Date.now();
+  let j;try{j=await getJson("/api/ports")}catch(e){return sockets([])}
+  sockets(j.available?j.ports.filter(p=>p.physical&&!p.wan):[]);
+}
 function draw(j){
+  askPorts();
   const l=j.leases,c=j.containers,r=j.rate||{},up=rate(r.up),down=rate(r.down);
   setText($("model"),(j.model||"Router")+(j.uptime_s==null?"":" · up "+time(j.uptime_s)));
   setText($("nclients"),l?l.length:NONE);setText($("ncont"),c?c.filter(x=>x.running).length:NONE);$("ncont").parentElement.hidden=!c;
