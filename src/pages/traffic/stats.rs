@@ -382,7 +382,7 @@ mod tests {
     fn device_detail_draws_and_export_keeps_existing_files() {
         let ctx = egui::Context::default();
         let mut sim = Sim::new();
-        let mut st = State::default();
+        let mut st = State { sample: true, ..State::default() };
         st.go(Module::Traffic, 2);
         sim.time += 100.0;
         draw(&ctx, &mut sim, &mut st);
