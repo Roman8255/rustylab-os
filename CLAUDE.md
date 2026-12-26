@@ -14,12 +14,17 @@ The window app shows only real data from a connected router. The made-up sample 
 | `src/main.rs` | Entry point. Declares `openwrt`, `server` and `speedtest` (always built) and pulls in `gui_main.rs` when feature `gui` is on. |
 | `src/gui_main.rs` | The window app: app state, shell (top bar, rail), `--screenshot` option, tests that draw every page. Included with `include!`, so `crate::` paths work. |
 | `src/pages/*.rs` | One file per page (overview, clients, hardware, topology, traffic, timeline, proxy, policy, speed, docker, drive, console, settings). |
+| `src/pages/messages.rs` | Translates finished sentences from `openwrt.rs` and `connect/` (errors, command names) at the place of drawing. A new error text there needs a line in `TEMPLATES` and in all `lang/` files. |
 | `src/widgets.rs`, `icons.rs`, `theme.rs` | Shared widgets, painted icons and device glyphs, light/dark palettes. |
+| `src/settings.rs` | What the window app remembers between starts (JSON in the user's config folder). Only what the user changed, never passwords; start options and `RUSTYLAB_*` are not saved. A new setting goes into `values` and `apply`. |
+| `src/watch.rs` | Compares readings of the connected router for the notifications. |
 | `src/sim.rs` | Sample data. Curves are pure functions of time (`T0` keeps "seconds ago" positive). |
 | `src/openwrt.rs` | ubus client, background worker, commands, and the stand-in router (`--mock-openwrt`) used by tests and Docker. No window code. |
 | `src/connect/*.rs` | Read-only connectors for other routers (UPnP, TP-Link, Huawei, SNMP), one file each behind `Connector`. No window code. |
-| `src/server.rs` | Router agent: Linux file parsers, HTTP server, embedded web page. No window code. |
+| `src/server/*.rs`, `src/server/api/*.rs` | Router agent: HTTP server, Linux file parsers and commands (`host.rs`), status, traffic; `api/` holds one file per further group of requests. No window code. |
+| `src/web/*` | The agent's web page, built into the program (`src/server/web.rs`). Plain scripts without a build step; each page calls `page()` from `core.js`. |
 | `src/traffic/*.rs` | Traffic inspector core: pcap, dissectors, flows, filter, capture, agent client, sample traffic. No window code; no unchecked indexing on packet bytes (router build aborts on panic). Design: `docs/TRAFFIC.md`. |
+| `src/http.rs` | HTTP client used by everything that talks to a router, the agent or the test server (on top of `ureq`). It ignores proxies from the environment. No window code. |
 | `src/speedtest.rs` | Internet speed test used by the window app and the agent. On an OpenWrt router `openwrt::Client::speed_test` runs it; `deploy/openwrt/rustylab-acl.json` must list exactly the commands it starts. No window code. |
 | `src/search.rs` | Command palette (Cmd/Ctrl+K). |
 | `src/i18n.rs`, `lang/*.txt` | Translations, one file per language. |
@@ -44,12 +49,13 @@ Use a separate `--target-dir` for the agent build: both builds write `rustylab-o
 
 ## Rules for changes
 
-- UI text is English in the code; the English text is the translation key. Wrap new labels through `rt()` / `i18n::tr()`; for text with values use `i18n::trf("... {} ...", &[..])`. Add every new text to **all** files in `lang/` — the `i18n` tests fail if a language is missing one or a placeholder count differs.
+- UI text is English in the code; the English text is the translation key. Wrap new labels through `rt()` / `i18n::tr()`; for text with values use `i18n::trf("... {} ...", &[..])`. Add every new text to **all** files in `lang/` — the `i18n` tests fail if a language is missing one or a placeholder count differs. `scripts/translate.sh` (and the Translations workflow) fills in what is missing: a text that is not a plain literal in `rt`/`tr`/`trf`/… must be in one language file first.
+- Text from outside (device, container and router names) is drawn with `raw()`, never `rt()`, which would translate a device called "Console".
 - Upload is blue and goes up, download is green and goes down, on every speed chart. One 2 px bar per sample, newest on the right. Never show a missing measurement as a real zero.
 - Keep the look: tokens live in `theme.rs` (porcelain light, graphite dark). The bundled fonts have no arrow glyphs — use `rl()` for `↑`/`↓`.
 - Anything that changes the router goes through `openwrt::Cmd` (window app) or `server::Host` (agent). Values are validated (`valid_mac`, `valid_container`), programs start without a shell, nothing from DHCP names or the network is ever put into HTML as markup (the page uses `textContent`).
 - The agent must not listen on the network without a password. Keep it that way.
-- No window types (`egui`, `eframe`) in `openwrt.rs`, `server.rs` or `speedtest.rs`: the agent build has to work without them.
+- No window types (`egui`, `eframe`) in `openwrt.rs`, `server/` or `speedtest.rs`: the agent build has to work without them.
 - Tests never use the internet: `speedtest::testing::server` stands in for the test server.
 - Sample data only: no real names, addresses or brands. Addresses come from documentation ranges.
 - Add a test for new behaviour. Pages must keep drawing without panics (`every_page_draws`).

@@ -18,6 +18,7 @@ pub mod filter;
 pub mod follow;
 pub mod filter_fields;
 pub mod flows;
+#[cfg(any(feature = "gui", test))] // the agent serves none of it
 pub mod insight;
 pub mod pcap;
 pub mod remote;
@@ -99,7 +100,7 @@ pub struct Decoded {
     pub info: String,
     /// Name the client asked for: DNS question, TLS SNI or HTTP Host.
     pub server_name: Option<String>,
-    /// Address to name pairs learnt from DNS answers.
+    /// Address to name pairs learnt from DNS answers. Empty in a kept packet: the store takes them.
     pub names: Vec<(IpAddr, String)>,
     /// Something went wrong: a reset, an error answer, a refusal. The list marks the row.
     pub problem: bool,

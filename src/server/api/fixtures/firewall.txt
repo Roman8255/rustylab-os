@@ -1,0 +1,16 @@
+firewall.@defaults[0]=defaults
+firewall.@defaults[0].syn_flood='1'
+firewall.@rule[0]=rule
+firewall.@rule[0].name='Allow-Ping'
+firewall.@rule[0].icmp_type='echo-request' 'echo-reply'
+firewall.rustylab_pause_024CAB00000A=rule
+firewall.rustylab_pause_024CAB00000A.name='rustylab_pause_024CAB00000A'
+firewall.rustylab_pause_024CAB00000A.src='lan'
+firewall.rustylab_pause_024CAB00000A.dest='wan'
+firewall.rustylab_pause_024CAB00000A.target='REJECT'
+firewall.rustylab_pause_024CAB00000A.src_mac='02:4C:AB:00:00:0A'
+firewall.rustylab_other=rule
+firewall.rustylab_other.name='Bob'\''s rule'
+firewall.rustylab_other.proto='tcp' 'udp'
+firewall.my_rustylab_rule=rule
+firewall.my_rustylab_rule.name='made by hand'

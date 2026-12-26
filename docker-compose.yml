@@ -10,11 +10,12 @@
 #   docker compose --profile agent up agent-demo      the router agent (web console) on http://localhost:4180 (password: demo)
 # one project name in every checkout (git worktrees too), so containers and ports are not doubled
 name: rustylab-os
+# Published ports are bound to 127.0.0.1: the passwords below are known to everybody.
 services:
   agent-demo:
     build: { context: ., target: runtime }
     command: ["--serve", "--listen", "0.0.0.0:4180", "--password", "demo"]
-    ports: ["4180:4180"]
+    ports: ["127.0.0.1:4180:4180"]
     profiles: ["agent"]
 
   # OpenWrt with the agent inside. Only reachable from this computer (privileged, known passwords).
@@ -35,7 +36,7 @@ services:
   mock-openwrt:
     build: { context: ., target: runtime }
     command: ["--mock-openwrt", "8080"]
-    ports: ["8080:8080"]
+    ports: ["127.0.0.1:8080:8080"]
 
   test:
     build: { context: ., target: test }
@@ -58,8 +59,7 @@ services:
 
   openwrt:
     build: { context: ./docker, dockerfile: openwrt.Dockerfile }
-    privileged: true
-    ports: ["8081:80"]
+    ports: ["127.0.0.1:8081:80"]
     profiles: ["real"]
 
   app-shot-real:

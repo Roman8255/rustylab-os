@@ -1,11 +1,20 @@
 {
 	"rustylab-status": {
-		"description": "RustyLab OS: read the uplink address, LAN prefixes and traffic counters",
+		"description": "RustyLab OS: read the uplink address and LAN prefixes",
+		"read": {
+			"ubus": {
+				"network.interface.lan": [ "status" ],
+				"network.interface.wan": [ "status" ]
+			}
+		}
+	},
+	"rustylab-hardware": {
+		"description": "RustyLab OS: read ports and Wi-Fi of the router",
 		"read": {
 			"ubus": {
 				"network.device": [ "status" ],
-				"network.interface.lan": [ "status" ],
-				"network.interface.wan": [ "status" ]
+				"network.wireless": [ "status" ],
+				"iwinfo": [ "info", "assoclist" ]
 			}
 		}
 	},

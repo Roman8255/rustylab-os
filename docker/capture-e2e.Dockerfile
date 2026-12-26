@@ -3,10 +3,10 @@
 FROM rust:1-alpine AS build
 RUN apk add --no-cache musl-dev
 WORKDIR /src
-COPY Cargo.toml Cargo.lock* ./
+COPY Cargo.toml Cargo.lock ./
 COPY src ./src
 COPY lang ./lang
-RUN cargo build --profile agent --no-default-features \
+RUN cargo build --locked --profile agent --no-default-features \
  && cp target/agent/rustylab-os /rustylab-os
 
 FROM alpine:3.20

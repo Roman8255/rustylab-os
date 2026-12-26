@@ -48,7 +48,7 @@ impl Fail {
 }
 
 struct Huawei {
-    agent: ureq::Agent,
+    agent: crate::http::Agent,
     base: String,
     user: String,
     password: String,
@@ -73,7 +73,7 @@ impl Huawei {
             return Err("the router address is not valid".into());
         }
         // Redirects are not followed, so the login never travels to another address.
-        let agent = ureq::AgentBuilder::new().redirects(0).timeout(Duration::from_secs(8)).build();
+        let agent = crate::http::AgentBuilder::new().redirects(0).timeout(Duration::from_secs(8)).build();
         let user = if config.user.is_empty() { "admin".into() } else { config.user.clone() };
         Ok(Huawei {
             agent,
@@ -106,8 +106,8 @@ impl Huawei {
             Ok(r) if r.status() == 200 => r,
             Ok(r) => return Err(Fail::Other(format!("the router answered HTTP {} (HTTPS only, or not a HiLink device?)", r.status()))),
             // Firmware without a page may say so with 404 instead of an error document.
-            Err(ureq::Error::Status(404, _)) => return Err(Fail::Api(UNSUPPORTED)),
-            Err(ureq::Error::Status(code, _)) => return Err(Fail::Other(format!("the router answered HTTP {code} (not a HiLink device?)"))),
+            Err(crate::http::Error::Status(404, _)) => return Err(Fail::Api(UNSUPPORTED)),
+            Err(crate::http::Error::Status(code, _)) => return Err(Fail::Other(format!("the router answered HTTP {code} (not a HiLink device?)"))),
             Err(e) => return Err(Fail::Other(format!("cannot reach the router: {e}"))),
         };
         self.keep_cookie(&response);
@@ -119,9 +119,11 @@ impl Huawei {
         if let Some(t) = token {
             self.token = t.to_string();
         }
-        let mut text = String::new();
-        std::io::Read::read_to_string(&mut std::io::Read::take(response.into_reader(), MAX_BODY), &mut text)
+        // A device name in another encoding must not cost the whole reading.
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut std::io::Read::take(response.into_reader(), MAX_BODY), &mut bytes)
             .map_err(|e| Fail::Other(format!("cannot read the answer: {e}")))?;
+        let text = String::from_utf8_lossy(&bytes);
         if text.contains("<error>") {
             let code = field(&text, "code").and_then(|c| c.parse().ok()).unwrap_or(0);
             return Err(Fail::Api(code));
@@ -129,10 +131,10 @@ impl Huawei {
         if !text.contains("<response") {
             return Err(Fail::Other("the answer is not HiLink XML (not a HiLink device?)".into()));
         }
-        Ok(text)
+        Ok(text.into_owned())
     }
 
-    fn keep_cookie(&mut self, response: &ureq::Response) {
+    fn keep_cookie(&mut self, response: &crate::http::Response) {
         for c in response.all("Set-Cookie") {
             if let Some(c) = c.split(';').next().filter(|c| c.starts_with("SessionID=")) {
                 self.cookie = c.to_string();
@@ -165,7 +167,7 @@ impl Huawei {
         // Not XML, so not through `send`. A missing page is fine.
         match self.agent.get(&format!("{}/html/index.html", self.base)).call() {
             Ok(page) => self.keep_cookie(&page),
-            Err(ureq::Error::Status(..)) => {}
+            Err(crate::http::Error::Status(..)) => {}
             Err(e) => return Err(Fail::Other(format!("cannot reach the router: {e}"))),
         }
         match self.send("/api/webserver/token", None) {
@@ -479,6 +481,8 @@ mod tests {
         /// Old firmware: no SesTokInfo, cookie from the web page, token on its own page.
         old: bool,
         scram: bool,
+        /// Send `lamp` as `lampé` in Latin-1, which is not valid UTF-8.
+        latin1: bool,
         session: u32,
         logged_in: bool,
         /// Keep accepting the cookie given at login although nobody is logged in.
@@ -489,7 +493,7 @@ mod tests {
 
     impl Default for Fake {
         fn default() -> Self {
-            Fake { password_type: "4", password: PASSWORD, protected: true, lan_hosts: true, not_found: false, old: false, scram: false, session: 0, logged_in: false, session_cookie_is_login: false, logins: 0, requests: Vec::new() }
+            Fake { password_type: "4", password: PASSWORD, protected: true, lan_hosts: true, not_found: false, old: false, scram: false, latin1: false, session: 0, logged_in: false, session_cookie_is_login: false, logins: 0, requests: Vec::new() }
         }
     }
 
@@ -598,7 +602,12 @@ mod tests {
         let (headers, text) = fake.lock().unwrap().answer(&method, &path, &cookie, &token, &String::from_utf8_lossy(&body));
         let missing = fake.lock().unwrap().not_found && text.contains(&format!("<code>{UNSUPPORTED}</code>"));
         let status = if missing { "404 Not Found" } else { "200 OK" };
-        let _ = write!(reader.get_mut(), "HTTP/1.1 {status}\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{text}", text.len());
+        let mut bytes = text.into_bytes();
+        if let Some(at) = bytes.windows(4).position(|w| w == b"lamp").filter(|_| fake.lock().unwrap().latin1) {
+            bytes.insert(at + 4, 0xe9);
+        }
+        let _ = write!(reader.get_mut(), "HTTP/1.1 {status}\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n", bytes.len());
+        let _ = reader.get_mut().write_all(&bytes);
     }
 
     fn start(fake: Fake) -> (Arc<Mutex<Fake>>, Config) {
@@ -717,6 +726,14 @@ mod tests {
         let (fake, config) = start(Fake { password_type: "9", ..Fake::default() });
         assert!(connect(&config).unwrap().poll().unwrap_err().contains("not supported"));
         assert_eq!(fake.lock().unwrap().logins, 0);
+    }
+
+    #[test]
+    fn a_name_in_another_encoding_costs_only_that_letter() {
+        let (_fake, config) = start(Fake { latin1: true, ..Fake::default() });
+        let s = connect(&config).unwrap().poll().unwrap();
+        assert_eq!(s.wan_rx_bytes, Some(5_000_000_000));
+        assert_eq!(s.clients.unwrap()[0].name, "desk & <lamp\u{fffd}>");
     }
 
     #[test]

@@ -143,10 +143,10 @@ impl Read for Zeros {
     }
 }
 
-fn request(agent: &ureq::Agent, url: &str, part: Part, moved: &Arc<AtomicU64>, stop: &Arc<AtomicBool>) -> Result<(), String> {
-    let explain = |e: ureq::Error| match e {
-        ureq::Error::Status(429, _) => "the test server asks for a pause, try again later".to_string(),
-        ureq::Error::Status(c, _) => format!("the test server answered {c}"),
+fn request(agent: &crate::http::Agent, url: &str, part: Part, moved: &Arc<AtomicU64>, stop: &Arc<AtomicBool>) -> Result<(), String> {
+    let explain = |e: crate::http::Error| match e {
+        crate::http::Error::Status(429, _) => "the test server asks for a pause, try again later".to_string(),
+        crate::http::Error::Status(c, _) => format!("the test server answered {c}"),
         e => format!("cannot reach the test server: {e}"),
     };
     if part == Part::Upload {
@@ -166,11 +166,11 @@ fn request(agent: &ureq::Agent, url: &str, part: Part, moved: &Arc<AtomicU64>, s
 }
 
 fn transfer(url: &str, part: Part, plan: Plan, on: &mut dyn FnMut(Event)) -> Result<f32, String> {
-    let agent = ureq::AgentBuilder::new()
+    let agent = crate::http::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(5))
         .timeout_read(Duration::from_secs(8))
         .timeout_write(Duration::from_secs(8))
-        .max_idle_connections_per_host(plan.streams)
+        .max_idle_connections(plan.streams)
         .build();
     let moved = Arc::new(AtomicU64::new(0));
     let stop = Arc::new(AtomicBool::new(false));

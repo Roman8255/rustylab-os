@@ -1,0 +1,38 @@
+{
+  "radio0": {
+    "up": true, "pending": false, "autostart": true, "disabled": false, "retry_setup_failed": false,
+    "config": {"path": "platform/soc/18000000.wifi", "band": "2g", "channel": "auto", "htmode": "HE20", "country": "SK"},
+    "interfaces": [
+      {
+        "section": "default_radio0", "ifname": "phy0-ap0",
+        "config": {
+          "mode": "ap", "ssid": "Home <b>2.4</b>", "encryption": "psk2+ccmp", "network": ["lan"],
+          "key": "sample-wifi-key", "sae_password": "sample-sae-key", "auth_secret": "sample-radius-key", "wps_pin": "sample-pin"
+        },
+        "vlans": [{"section": "v1", "ifname": "phy0-ap0-iot", "config": {"name": "iot", "vid": "10", "key": "sample-vlan-key"}}],
+        "stations": [{"section": "s1", "config": {"mac": ["02:4c:ab:00:00:0a"], "key": "sample-station-key"}}]
+      }
+    ]
+  },
+  "radio1": {
+    "up": true, "pending": false, "autostart": true, "disabled": false, "retry_setup_failed": false,
+    "config": {"band": "5g", "channel": "36", "htmode": "HE80"},
+    "interfaces": [
+      {
+        "section": "uplink", "ifname": "phy1-sta0",
+        "config": {"mode": "sta", "ssid": "Upstairs", "encryption": "sae", "key": "sample-uplink-key"},
+        "vlans": [], "stations": []
+      },
+      {
+        "section": "odd", "ifname": "-t 9; reboot",
+        "config": {"mode": "ap", "ssid": "Odd", "encryption": "sample-key with spaces", "key": "sample-odd-key"},
+        "vlans": [], "stations": []
+      }
+    ]
+  },
+  "radio2": {
+    "up": false, "pending": false, "autostart": true, "disabled": true, "retry_setup_failed": false,
+    "config": {"hwmode": "11a", "channel": 100, "disabled": true},
+    "interfaces": [{"section": "off", "config": {"mode": "ap", "ssid": "Spare", "key": "sample-spare-key"}, "vlans": [], "stations": []}]
+  }
+}
