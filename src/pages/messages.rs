@@ -73,6 +73,10 @@ const TEMPLATES: &[&str] = &[
     "SNMP network error: {}",
     "the router answers SNMP but shows no system information to this community",
     "malformed SNMP reply",
+    "malformed SNMP number",
+    "malformed SNMP counter",
+    "malformed SNMP object id",
+    "reply is not SNMP v2c",
 ];
 
 /// The parts of `text` that stand in the holes of `template`.
