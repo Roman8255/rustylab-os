@@ -74,6 +74,8 @@ ok "pcap download and connections"
 [ "$(post '{"action":"stop"}')" = 200 ] || fail "stop"
 [ -z "$(pgrep -P "$AGENT_PID")" ] || fail "tcpdump is still running after stop"
 ok "stop leaves no process behind"
+get /api/traffic/status | grep -q '"kernel_dropped":[0-9]' || fail "tcpdump did not say what the kernel dropped"
+ok "the kernel's count of dropped packets is known after stop"
 
 [ "$(post '{"action":"clear"}')" = 200 ] || fail "clear"
 [ "$(post '{"action":"start","preset":"dns"}')" = 200 ] || fail "start with the DNS preset"
