@@ -17,7 +17,7 @@ struct Tuple {
     bytes: Option<u64>,
 }
 
-fn line(text: &str) -> Option<Flow> {
+fn line(text: &str, at_home: &dyn Fn(IpAddr) -> bool) -> Option<Flow> {
     let mut words = text.split_whitespace();
     if !matches!(words.next()?, "ipv4" | "ipv6") {
         return None;
@@ -79,10 +79,10 @@ fn line(text: &str) -> Option<Flow> {
     }
     // A home sender is the device. Otherwise a home replier is a port forward into the
     // home network: the device is the replier, and the counters swap direction.
-    let outbound = is_local(orig_src);
+    let outbound = at_home(orig_src);
     let (local, local_port, remote, remote_port, up, down) = if outbound {
         (orig_src, orig.sport, orig_dst, orig.dport, orig.bytes, reply.bytes)
-    } else if is_local(reply_src) {
+    } else if at_home(reply_src) {
         (reply_src, reply.sport, orig_src, orig.sport, reply.bytes, orig.bytes)
     } else {
         return None;
@@ -124,13 +124,18 @@ fn biggest(flows: &mut Vec<Flow>) {
 /// Flows that have one end at home, at most 2000, biggest first. A half-written last
 /// line is ignored.
 pub fn parse(text: &str) -> Vec<Flow> {
+    parse_with(text, &is_local)
+}
+
+/// Like [`parse`], with the caller saying which addresses are at home.
+pub fn parse_with(text: &str, at_home: &dyn Fn(IpAddr) -> bool) -> Vec<Flow> {
     let mut flows = Vec::new();
     for l in text.split_inclusive('\n') {
         // A cut line can still look right (port 44 for 443). The kernel ends each with `use=`.
         if !l.ends_with('\n') && !l.split_whitespace().any(|w| w.starts_with("use=")) {
             continue;
         }
-        if let Some(f) = line(l) {
+        if let Some(f) = line(l, at_home) {
             flows.push(f);
             if flows.len() >= 2 * MAX_FLOWS {
                 biggest(&mut flows);
@@ -186,6 +191,15 @@ ipv4     2 tcp      6 10 ESTABLISHED src=192.168.1.20 dst=203.0.113.9 sport=1 dp
         assert_eq!((f.local_port, f.remote.to_string().as_str()), (443, "203.0.113.50"));
         assert_eq!((f.up, f.down), (Some(700), Some(300)));
         assert_eq!((f.proto, f.state.as_str()), (Proto::Tls, "SYN_SENT"));
+    }
+
+    #[test]
+    fn the_caller_can_count_public_addresses_as_home() {
+        let line = "ipv6 10 tcp 6 10 ESTABLISHED src=2001:db8:1:2::10 dst=2001:db8:ffff::1 sport=5000 dport=443 src=2001:db8:ffff::1 dst=2001:db8:1:2::10 sport=443 dport=5000 use=1\n";
+        assert!(parse(line).is_empty());
+        let lan = ["2001:db8:1:2::".parse().unwrap()];
+        let f = parse_with(line, &|ip| crate::traffic::flows::is_home(ip, &lan));
+        assert_eq!(f[0].local.to_string(), "2001:db8:1:2::10");
     }
 
     #[test]

@@ -1,19 +1,27 @@
 //! The window app's link to a router agent that captures for it. Plain HTTP, own thread.
+use super::capture::Preset;
 use super::{pcap, RawPacket};
 use serde_json::{json, Value};
 use std::io::Read;
+use std::net::Ipv6Addr;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum RemoteCmd { Start, Stop, Clear }
+pub enum RemoteCmd { Start(Preset), Stop, Clear }
 
 #[derive(Debug)]
 pub enum RemoteMsg {
+    /// Packets the agent dropped before we could fetch them.
+    Missed(u64),
     /// New packets since the last message, oldest first.
     Packets(Vec<RawPacket>),
-    /// Capture state on the router; `error` is why it stopped, if it failed.
-    Status { running: bool, error: Option<String> },
+    /// Capture state on the router; `error` is why it stopped, if it failed. `preset` is
+    /// what the latest run was narrowed to, `None` if the agent does not say.
+    /// `home6` are the LAN's public IPv6 prefixes; `offload` says that flow offloading is on.
+    Status { running: bool, error: Option<String>, preset: Option<Preset>, home6: Vec<Ipv6Addr>, offload: bool },
+    /// The agent did not do what was asked; stays true after the next status.
+    Refused(String),
     /// The agent could not be reached or refused.
     Error(String),
 }
@@ -113,15 +121,22 @@ impl Link {
     }
 
     fn command(&self, cmd: RemoteCmd) -> Result<(), String> {
-        let action = match cmd {
-            RemoteCmd::Start => "start",
-            RemoteCmd::Stop => "stop",
-            RemoteCmd::Clear => "clear",
+        let body = match cmd {
+            RemoteCmd::Start(Preset::All) => json!({"action": "start"}),
+            RemoteCmd::Start(p) => {
+                // an agent without presets would ignore them and capture everything
+                if read_json(self.get("/api/traffic/status")?)?["preset"].is_null() {
+                    return Err("the agent is too old for capture presets".into());
+                }
+                json!({"action": "start", "preset": p.kind(), "value": p.value()})
+            }
+            RemoteCmd::Stop => json!({"action": "stop"}),
+            RemoteCmd::Clear => json!({"action": "clear"}),
         };
         self.agent
             .post(&format!("{}/api/traffic", self.base))
             .set("Authorization", &self.auth)
-            .send_json(json!({"action": action}))
+            .send_json(body)
             .map(|_| ())
             .map_err(explain)
     }
@@ -134,10 +149,14 @@ impl Link {
         if newest < self.since {
             self.since = 0; // the agent was restarted and counts from the start again
         }
-        send(RemoteMsg::Status { running, error: v["error"].as_str().map(String::from) });
+        let word = |k: &str| v["preset"][k].as_str().unwrap_or("");
+        let preset = Preset::parse(word("kind"), word("value")).ok();
+        let home6 = v["home6"].as_array().into_iter().flatten().filter_map(|a| a.as_str()?.parse().ok()).take(16).collect();
+        send(RemoteMsg::Status { running, error: v["error"].as_str().map(String::from), preset, home6, offload: v["offload"] == true });
 
         let r = self.get(&format!("/api/traffic/pcap?since={}&limit={BATCH}", self.since))?;
         let next: u64 = r.header("X-Next-Seq").and_then(|h| h.parse().ok()).ok_or("bad answer from the agent")?;
+        let missed: u64 = r.header("X-Missed").and_then(|h| h.parse().ok()).unwrap_or(0);
         let mut data = Vec::new();
         r.into_reader().take(MAX_PCAP + 1).read_to_end(&mut data).map_err(|e| format!("cannot reach the agent: {e}"))?;
         if data.len() as u64 > MAX_PCAP {
@@ -146,6 +165,9 @@ impl Link {
         let packets = pcap::from_bytes(&data, BATCH)?;
         let more = next > self.since && next < newest;
         self.since = next;
+        if missed > 0 {
+            send(RemoteMsg::Missed(missed));
+        }
         if !packets.is_empty() {
             send(RemoteMsg::Packets(packets));
         }
@@ -158,7 +180,7 @@ impl Link {
             match cmds.recv_timeout(wait) {
                 Ok(cmd) => {
                     if let Err(e) = self.command(cmd) {
-                        if !send(RemoteMsg::Error(e)) {
+                        if !send(RemoteMsg::Refused(e)) {
                             return;
                         }
                     }
@@ -235,13 +257,14 @@ mod tests {
         let r = Remote::start(agent(), "pw".into(), move || {
             let _ = &held;
         });
-        r.send(RemoteCmd::Start);
+        r.send(RemoteCmd::Start(Preset::All));
         let mut got = Vec::new();
         assert!(until(&r, |m| {
             match m {
                 RemoteMsg::Packets(p) => got.extend(p),
-                RemoteMsg::Error(e) => panic!("{e}"),
+                RemoteMsg::Error(e) | RemoteMsg::Refused(e) => panic!("{e}"),
                 RemoteMsg::Status { .. } => {}
+                RemoteMsg::Missed(n) => panic!("missed {n}"),
             }
             got.len() >= 3
         }));
@@ -250,10 +273,20 @@ mod tests {
         r.send(RemoteCmd::Stop);
         assert!(until(&r, |m| {
             assert!(!matches!(m, RemoteMsg::Packets(_)), "sent twice");
-            matches!(m, RemoteMsg::Status { running: false, error: None })
+            matches!(m, RemoteMsg::Status { running: false, error: None, .. })
         }));
         drop(r);
         assert!(wait_for(|| Arc::strong_count(&alive) == 1), "the thread is still running");
+    }
+
+    #[test]
+    fn a_preset_is_sent_and_a_refusal_is_reported() {
+        let addr = agent();
+        let r = Remote::start(addr.clone(), "pw".into(), || {});
+        r.send(RemoteCmd::Start(Preset::Dns));
+        assert!(until(&r, |m| matches!(m, RemoteMsg::Status { running: true, preset: Some(Preset::Dns), .. })));
+        r.send(RemoteCmd::Start(Preset::Port(80)));
+        assert!(until(&r, |m| matches!(m, RemoteMsg::Refused(e) if e.contains("stop it first"))));
     }
 
     #[test]

@@ -1,4 +1,5 @@
 //! The "Connections" tab: which device talks to which host.
+use super::stats::export_connections;
 use super::{body, device_of, empty_flows, fmt_opt, label_cell, origin, txt, up_down, Source};
 use crate::i18n::{tr, trf};
 use crate::icons;
@@ -22,11 +23,16 @@ pub(super) fn connections(ui: &mut Ui, sim: &Sim, st: &mut State) {
             muted(ui, "The router's connection table could not be read.");
         }
         ui.add_space(10.0);
+        if st.traffic.flow_cache.as_ref().is_some_and(|c| !c.devices.is_empty()) {
+            export_connections(ui, &mut st.traffic);
+            ui.add_space(10.0);
+        }
         let t = &mut st.traffic;
         let Some(cache) = t.flow_cache.as_ref().filter(|c| !c.devices.is_empty()) else {
             return empty_flows(ui, st);
         };
         let mut toggle = None;
+        let mut details = None;
         for d in &cache.devices {
             let dev = device_of(sim, t.source, d.ip);
             card(ui, |ui| {
@@ -40,6 +46,9 @@ pub(super) fn connections(ui: &mut Ui, sim: &Sim, st: &mut State) {
                         ui.label(txt(d.ip.to_string(), 14.0, p.ink).strong());
                     }
                     ui.label(txt(trf("{} connections", &[&d.flows.to_string()]), 12.0, p.ink3));
+                    if !kernel && t.store.insight().device(d.ip).is_some() && link(ui, "Details").clicked() {
+                        details = Some(d.ip);
+                    }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         rl(ui, format!("↓ {}", fmt_opt(d.down)), 13.0, p.down);
                         rl(ui, format!("↑ {}", fmt_opt(d.up)), 13.0, p.up);
@@ -71,6 +80,10 @@ pub(super) fn connections(ui: &mut Ui, sim: &Sim, st: &mut State) {
                 }
             });
             ui.add_space(10.0);
+        }
+        if details.is_some() {
+            t.insight_ui.selected = details;
+            st.tab[st.module.idx()] = 2;
         }
         if let Some(ip) = toggle {
             if !t.expanded.remove(&ip) {
