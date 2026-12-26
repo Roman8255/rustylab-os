@@ -148,6 +148,11 @@ impl Sim {
         Sim { time: T0, devices, aps, containers, groups, conns, events, proxy_mode: 1, start_clock: 12 * 3600 + 58 * 60, real: None }
     }
 
+    /// For a real router: no made-up devices or containers, only what it reports.
+    pub fn empty() -> Self {
+        Sim { devices: Vec::new(), containers: Vec::new(), ..Sim::new() }
+    }
+
     pub fn clock(&self, offset: f64) -> String {
         let t = (self.start_clock as f64 + (self.time - T0) + offset).max(0.0) as u32 % 86400;
         format!("{:02}:{:02}", t / 3600, (t / 60) % 60)
@@ -157,7 +162,8 @@ impl Sim {
     pub fn wan(&self, t: f64) -> (f32, f32) {
         if let Some(r) = &self.real {
             let ago = (self.time - t).round().max(0.0) as usize;
-            return if ago < r.hist.len() { r.hist[r.hist.len() - 1 - ago] } else { (0.0, 0.0) };
+            let (up, down) = r.hist.iter().rev().nth(ago).copied().unwrap_or_default();
+            return (up.unwrap_or(0.0), down.unwrap_or(0.0));
         }
         let k = t.floor();
         let n = hash(k as u64 * 3 + 1);
@@ -210,19 +216,17 @@ impl Sim {
         if self.real.is_some() { self.devices.len() } else { self.devices.len() + 1 }
     }
 
-    /// Replace the sample containers with what Docker on the router reports.
+    /// Show the containers that Docker on the router reports; none is an answer too.
     pub fn adopt_containers(&mut self, list: &[crate::openwrt::ContainerInfo]) {
-        if list.is_empty() { return; }
         let same = list.len() == self.containers.len() && list.iter().zip(&self.containers).all(|(l, c)| c.live && c.name == l.name && c.running == l.running && c.uptime == l.status);
         if same { return; }
         let leak = |s: &str| -> &'static str { Box::leak(s.to_string().into_boxed_str()) };
         self.containers = list.iter().map(|l| Container { live: true, name: leak(&l.name), image: leak(&l.image), port: leak(&l.port), running: l.running, cpu: 0.0, mem: 0, uptime: leak(&l.status) }).collect();
     }
 
-    /// Replace the sample clients with the router's DHCP leases.
+    /// Show the router's DHCP leases as the clients, also when there are none.
     pub fn adopt_leases(&mut self, leases: &[crate::openwrt::Lease]) {
-        if leases.is_empty() { return; }
-        let same = leases.len() == self.devices.len() && leases.iter().zip(&self.devices).all(|(l, d)| d.mac == l.mac);
+        let same = leases.len() == self.devices.len() && leases.iter().zip(&self.devices).all(|(l, d)| d.mac == l.mac && d.ip == l.ip && d.name == l.hostname);
         if same { return; }
         self.devices = leases.iter().enumerate().map(|(i, l)| {
             let name: &'static str = Box::leak(l.hostname.clone().into_boxed_str());
@@ -287,7 +291,7 @@ mod tests {
     fn real_router_history_replaces_sample_curves() {
         let mut s = Sim::new();
         let mut r = crate::openwrt::Real::new(crate::openwrt::Snapshot::default());
-        r.rate = (3.0, 9.0);
+        r.rate = (Some(3.0), Some(9.0));
         r.push_sample();
         s.real = Some(r);
         assert_eq!(s.wan(s.time), (3.0, 9.0));
@@ -301,5 +305,17 @@ mod tests {
         s.adopt_leases(&leases);
         assert_eq!(s.devices.len(), 1);
         assert_eq!(s.devices[0].kind, Kind::Phone);
+        let moved = crate::openwrt::Lease { ip: "192.168.1.6".into(), ..leases[0].clone() };
+        s.adopt_leases(&[moved]);
+        assert_eq!(s.devices[0].ip, "192.168.1.6");
+    }
+
+    #[test]
+    fn nothing_made_up_stays_when_the_router_lists_nothing() {
+        assert!(Sim::empty().devices.is_empty() && Sim::empty().containers.is_empty());
+        let mut s = Sim::new();
+        s.adopt_leases(&[]);
+        s.adopt_containers(&[]);
+        assert!(s.devices.is_empty() && s.containers.is_empty());
     }
 }

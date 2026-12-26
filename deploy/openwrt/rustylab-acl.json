@@ -1,4 +1,14 @@
 {
+	"rustylab-hardware": {
+		"description": "RustyLab OS: read ports and Wi-Fi of the router",
+		"read": {
+			"ubus": {
+				"network.device": [ "status" ],
+				"network.wireless": [ "status" ],
+				"iwinfo": [ "info", "assoclist" ]
+			}
+		}
+	},
 	"rustylab-speed-test": {
 		"description": "RustyLab OS: internet speed test on the router",
 		"write": {
