@@ -1,0 +1,11 @@
+#!/bin/sh
+# The first installer copied its files by hand. Stop that agent and take its service file away,
+# or the package manager would keep it as a changed setting.
+[ -n "${IPKG_INSTROOT}" ] && exit 0
+[ -s /usr/lib/opkg/info/rustylab-agent.list ] && exit 0
+[ -s /lib/apk/packages/rustylab-agent.list ] && exit 0
+if [ -f /etc/init.d/rustylab-agent ]; then
+	/etc/init.d/rustylab-agent stop
+	rm -f /etc/init.d/rustylab-agent
+fi
+exit 0
