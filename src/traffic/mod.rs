@@ -13,6 +13,7 @@
 pub mod capture;
 pub mod conntrack;
 pub mod dissect;
+pub mod dns_time;
 pub mod exchanges;
 pub mod filter;
 pub mod follow;
