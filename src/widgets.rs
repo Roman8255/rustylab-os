@@ -94,7 +94,7 @@ pub fn seg(ui: &mut Ui, sel: &mut usize, labels: &[&str], full: bool) -> bool {
         let w = if full { inner.width() / n } else { widths[i] };
         let r = Rect::from_min_size(pos2(x, inner.top()), vec2(w, inner.height()));
         x += w;
-        let resp = ui.interact(r, ui.id().with(("seg", i, l)), Sense::click());
+        let resp = ui.interact(r, ui.scope_id().with(("seg", i, l)), Sense::click());
         if *sel == i {
             ui.painter().rect_filled(r, 8.0, p.surface);
             ui.painter().rect_stroke(r, 8.0, Stroke::new(1.0, p.hairline), StrokeKind::Inside);
@@ -207,7 +207,7 @@ pub fn mirror_chart(ui: &mut Ui, sim: &Sim, series: impl Fn(&Sim, f64) -> (f32, 
             let s = samples[idx as usize];
             painter.line_segment([pos2(pt.x, rect.top()), pos2(pt.x, rect.bottom())], Stroke::new(1.0, p.border));
             let ago = n - 1 - idx as usize;
-            egui::show_tooltip_at_pointer(ui.ctx(), ui.layer_id(), ui.id().with("mc"), |ui: &mut Ui| {
+            egui::Tooltip::always_open(ui.ctx().clone(), ui.layer_id(), ui.scope_id().with("mc"), egui::PopupAnchor::Pointer).gap(12.0).show(|ui| {
                 ui.label(rt(crate::i18n::trf("{} s ago", &[&ago.to_string()]), 11.5, p.ink3));
                 ui.label(rt(format!("Up {}", fmt_rate(s.0)), 12.5, p.up).strong());
                 ui.label(rt(format!("Down {}", fmt_rate(s.1)), 12.5, p.down).strong());
@@ -241,12 +241,6 @@ pub fn arrow_text(ui: &mut Ui, up: f32, down: f32, size: f32) {
     ui.spacing_mut().item_spacing.x = 4.0;
     rl(ui, format!("↑ {}", fmt_rate(up)), size, p.up);
     rl(ui, format!("↓ {}", fmt_rate(down)), size, p.down);
-}
-
-pub fn device_tile(ui: &mut Ui, kind: crate::icons::Kind, size: f32) -> Response {
-    let (r, resp) = ui.allocate_exact_size(vec2(size, size), Sense::click());
-    icons::device_glyph(ui.painter(), r, kind, ui.visuals().dark_mode);
-    resp
 }
 
 pub fn th(ui: &mut Ui, s: &str) {

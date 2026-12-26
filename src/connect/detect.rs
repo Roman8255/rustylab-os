@@ -15,9 +15,9 @@ pub enum Found {
 pub fn detect(host: &str) -> Result<Found, String> {
     let host = super::host_of(host)?;
     let base = format!("http://{host}");
-    let agent = ureq::AgentBuilder::new().redirects(0).timeout(Duration::from_secs(4)).build();
-    let text = |r: Result<ureq::Response, ureq::Error>| match r {
-        Ok(r) | Err(ureq::Error::Status(_, r)) => {
+    let agent = crate::http::AgentBuilder::new().redirects(0).timeout(Duration::from_secs(4)).build();
+    let text = |r: Result<crate::http::Response, crate::http::Error>| match r {
+        Ok(r) | Err(crate::http::Error::Status(_, r)) => {
             let mut bytes = Vec::new();
             let _ = std::io::Read::read_to_end(&mut std::io::Read::take(r.into_reader(), 1 << 20), &mut bytes);
             Some(String::from_utf8_lossy(&bytes).into_owned())

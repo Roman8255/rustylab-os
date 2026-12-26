@@ -132,7 +132,7 @@ pub fn shortcut_label() -> &'static str {
 /// Handles the open shortcut. Call once per frame before drawing.
 pub fn handle_shortcut(ctx: &egui::Context, st: &mut State) {
     let pressed = ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::K))
-        || (!st.search_open && !ctx.wants_keyboard_input() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Slash)));
+        || (!st.search_open && !ctx.egui_wants_keyboard_input() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Slash)));
     if pressed {
         st.search_open = !st.search_open;
         st.search.clear();
@@ -173,9 +173,9 @@ pub fn show(ctx: &egui::Context, sim: &mut Sim, st: &mut State) {
     if !st.search_open {
         return;
     }
-    let dark = ctx.style().visuals.dark_mode;
+    let dark = ctx.global_style().visuals.dark_mode;
     let p = theme::pal_for(dark);
-    let screen = ctx.screen_rect();
+    let screen = ctx.content_rect();
     let mut list = results(sim, &st.search);
     if !st.sample {
         list.retain(|i| !matches!(i.group, "Devices" | "Containers"));
@@ -198,14 +198,14 @@ pub fn show(ctx: &egui::Context, sim: &mut Sim, st: &mut State) {
     let mut chosen: Option<Action> = if enter { list.get(st.search_sel).map(|i| i.action.clone()) } else { None };
 
     // dimmed backdrop; a click outside closes
-    egui::Area::new("search_backdrop".into()).order(Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
+    egui::Area::new(egui::Id::unique("search_backdrop")).order(Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
         let r = ui.allocate_rect(screen, Sense::click());
         ui.painter().rect_filled(screen, 0.0, Color32::from_black_alpha(if dark { 150 } else { 80 }));
         if r.clicked() { close = true; }
     });
 
     let before = st.search.clone();
-    egui::Area::new("search_panel".into()).order(Order::Tooltip).anchor(Align2::CENTER_TOP, vec2(0.0, (screen.height() * 0.12).max(40.0))).show(ctx, |ui| {
+    egui::Area::new(egui::Id::unique("search_panel")).order(Order::Tooltip).anchor(Align2::CENTER_TOP, vec2(0.0, (screen.height() * 0.12).max(40.0))).show(ctx, |ui| {
         egui::Frame::new()
             .fill(p.surface)
             .stroke(Stroke::new(1.0, p.border))
@@ -223,7 +223,7 @@ pub fn show(ctx: &egui::Context, sim: &mut Sim, st: &mut State) {
                     icons::draw(ui.painter(), Icon::Search, Rect::from_center_size(r.center(), vec2(18.0, 18.0)), p.ink3);
                     ui.add_space(10.0);
                     let hint = crate::i18n::tr("Search pages, settings, devices, actions…");
-                    let te = egui::TextEdit::singleline(&mut st.search).frame(false).hint_text(rt(hint, 17.0, p.ink3)).font(FontId::proportional(17.0)).desired_width(w - 120.0).margin(Margin::symmetric(0, 16));
+                    let te = egui::TextEdit::singleline(&mut st.search).frame(egui::Frame::NONE).hint_text(rt(hint, 17.0, p.ink3)).font(FontId::proportional(17.0)).desired_width(w - 120.0).margin(Margin::symmetric(0, 16));
                     let r = ui.add(te);
                     r.request_focus();
                     ui.add_space(6.0);
