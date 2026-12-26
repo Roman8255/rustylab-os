@@ -157,7 +157,8 @@ impl Sim {
     pub fn wan(&self, t: f64) -> (f32, f32) {
         if let Some(r) = &self.real {
             let ago = (self.time - t).round().max(0.0) as usize;
-            return if ago < r.hist.len() { r.hist[r.hist.len() - 1 - ago] } else { (0.0, 0.0) };
+            let (up, down) = r.hist.iter().rev().nth(ago).copied().unwrap_or_default();
+            return (up.unwrap_or(0.0), down.unwrap_or(0.0));
         }
         let k = t.floor();
         let n = hash(k as u64 * 3 + 1);
@@ -287,7 +288,7 @@ mod tests {
     fn real_router_history_replaces_sample_curves() {
         let mut s = Sim::new();
         let mut r = crate::openwrt::Real::new(crate::openwrt::Snapshot::default());
-        r.rate = (3.0, 9.0);
+        r.rate = (Some(3.0), Some(9.0));
         r.push_sample();
         s.real = Some(r);
         assert_eq!(s.wan(s.time), (3.0, 9.0));

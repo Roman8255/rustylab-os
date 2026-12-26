@@ -19,7 +19,6 @@ fn entries(path: &[&str]) -> Vec<(&'static str, bool, &'static str)> {
 
 pub fn show(ui: &mut Ui, sim: &mut Sim, st: &mut State) {
     let p = pal(ui);
-    let now = ui.ctx().input(|i| i.time);
     let _ = sim;
     body(ui, |ui| {
         ui.label(rt("Disks", 18.0, p.ink).strong());
@@ -56,9 +55,6 @@ pub fn show(ui: &mut Ui, sim: &mut Sim, st: &mut State) {
                 if link(ui, s).clicked() { cut = Some(k + 1); }
             }
             if let Some(k) = cut { st.dr_path.truncate(k); }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if button(ui, "Upload", false).clicked() { st.notify_toast(now, "Uploads never overwrite existing files"); }
-            });
         });
         ui.add_space(6.0);
         let list = entries(&st.dr_path);
