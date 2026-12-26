@@ -29,8 +29,9 @@ function keyed(box,items,key,make,draw){
 }
 
 // ---- messages and questions
-function say(t,bad){const m=el("button",t,bad?"bad":"");m.type="button";m.title="Close";m.onclick=()=>m.remove();
-  $("msg").replaceChildren(m);clearTimeout(say.t);say.t=setTimeout(()=>m.remove(),bad?10000:3500)}
+// long: stays for 10 seconds; bad is also red
+function say(t,bad,long){const m=el("button",t,bad?"bad":"");m.type="button";m.title="Close";m.onclick=()=>m.remove();
+  $("msg").replaceChildren(m);clearTimeout(say.t);say.t=setTimeout(()=>m.remove(),bad||long?10000:3500)}
 // Own dialog in place of the browser's. The answer is true only for the named button.
 function question(q){
   if(typeof q==="string")q={text:q};
@@ -76,7 +77,7 @@ const send=(path,body)=>conn.ask(path,{method:"POST",headers:{"Content-Type":"ap
 async function post(path,body,ask){
   if(ask&&!await question(ask))return false;
   let done=false;
-  try{await send(path,body);done=true;say(ask&&ask.lost||"Done")}
+  try{const j=await send(path,body);done=true;say(j.note?"Done. "+j.note:ask&&ask.lost||"Done",false,!!j.note)}
   catch(e){if(e.net&&ask&&ask.lost)say(ask.lost);
     else say(e.net?"No answer from the router. The action may still have been carried out.":"Failed: "+e.message,true)}
   await refresh();return done;
@@ -110,7 +111,7 @@ function tick(p,fn,again){
   p.run=(async()=>{
     do{p.again=false;let t="";
       try{await fn()}catch(e){if(!e.net&&e.status!==401){t=e.status?"The router reported a problem: "+e.message:"This page cannot be shown: "+e.message;if(!e.status)console.error(e)}}
-      if(p===pages.get(current)){conn.trouble=t;conn.draw()}
+      if(p===pages.get(current)){conn.trouble=t;if(t)conn.tried=Date.now();conn.draw()}
       fn=p.show||fn;
     }while(p.again&&p===pages.get(current)&&!document.hidden);
   })().finally(()=>p.run=null);
@@ -134,6 +135,6 @@ function start(){
   addEventListener("hashchange",route);document.addEventListener("visibilitychange",refresh);route();
   if(!useStatus.run)getJson("/api/status").then(showName,()=>{}); // other pages do not ask for the router's name
   setInterval(()=>{const p=pages.get(current);if(!p||document.hidden)return;
-    if(conn.state!=="lost")tick(p,p.every);
+    if(conn.state!=="lost"&&!conn.trouble)tick(p,p.every);
     else if(Date.now()-conn.tried>=5000)tick(p,p.show||p.every)},1000);
 }
