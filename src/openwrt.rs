@@ -42,6 +42,90 @@ pub struct ContainerInfo {
     pub status: String,
 }
 
+/// Why a part of the router could not be read.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Missing {
+    /// The router has no such service: a package is not installed.
+    NotInstalled,
+    /// The permission file is not on the router.
+    Denied,
+    /// It answered something else, or nothing.
+    Failed,
+}
+
+impl Missing {
+    /// `uhttpd` answers for services it does not know and for missing permissions by itself.
+    fn from_error(e: String) -> Missing {
+        let e = e.to_lowercase();
+        if e.contains("object not found") {
+            Missing::NotInstalled
+        } else if e.contains("access denied") {
+            Missing::Denied
+        } else {
+            Missing::Failed
+        }
+    }
+}
+
+/// A network socket of the router. Received and sent are as the router sees them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Port {
+    pub name: String,
+    /// Whether something is connected.
+    pub link: Option<bool>,
+    /// Mbps and full duplex, as agreed with the other end.
+    pub speed: Option<(u32, bool)>,
+    pub rx_bytes: Option<u64>,
+    pub tx_bytes: Option<u64>,
+    /// Mbps since the reading before, filled in by [`Real`].
+    pub rx_mbps: Option<f32>,
+    pub tx_mbps: Option<f32>,
+}
+
+/// A device connected over Wi-Fi.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Station {
+    pub mac: String,
+    /// dBm
+    pub signal: Option<i32>,
+    /// Mbps the radio link allows right now, from and to the device.
+    pub rx_link: Option<f32>,
+    pub tx_link: Option<f32>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct WifiNetwork {
+    /// Empty while the network is off.
+    pub device: String,
+    pub ssid: String,
+    /// `ap`, `sta`, …
+    pub mode: String,
+    pub noise: Option<i32>,
+    pub stations: Result<Vec<Station>, Missing>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Radio {
+    pub name: String,
+    pub up: Option<bool>,
+    pub band: Option<&'static str>,
+    /// The channel in use, else the configured one, which may be `auto`.
+    pub channel: Option<String>,
+    pub width_mhz: Option<u32>,
+    pub networks: Vec<WifiNetwork>,
+}
+
+/// Ports and Wi-Fi. Asked for less often than the counters.
+#[derive(Clone, Debug)]
+pub struct Hardware {
+    pub ports: Result<Vec<Port>, Missing>,
+    pub radios: Result<Vec<Radio>, Missing>,
+    /// The socket behind the WAN, e.g. `eth1` for `pppoe-wan`.
+    pub wan_port: Option<String>,
+    /// When the port counters were read.
+    pub at: Instant,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Snapshot {
     pub hostname: String,
@@ -51,13 +135,18 @@ pub struct Snapshot {
     pub load1: f32,
     pub mem_total: u64,
     pub mem_free: u64,
-    pub leases: Vec<Lease>,
-    pub rx_bytes: u64,
-    pub tx_bytes: u64,
+    /// `None` when the lease file could not be read, which is not the same as no devices.
+    pub leases: Option<Vec<Lease>>,
+    /// Counters of the WAN device; `None` when there is no reading.
+    pub rx_bytes: Option<u64>,
+    pub tx_bytes: Option<u64>,
     pub wan_ip: Option<String>,
+    /// `None` when it was not asked about this time.
+    pub hw: Option<Hardware>,
     pub temp_c: Option<f32>,
     /// MAC addresses currently blocked by a RustyLab pause rule in the router firewall.
-    pub paused: Vec<String>,
+    /// `None` when the firewall could not be read.
+    pub paused: Option<Vec<String>>,
     /// `None` when Docker was not asked about this time (or is not installed).
     pub containers: Option<Vec<ContainerInfo>>,
     /// The kernel's connection table; `None` when it was not asked for or could not be read.
@@ -88,20 +177,23 @@ pub enum Msg {
     Speed(speedtest::Event),
 }
 
+/// (upload, download) in Mbps. `None` means not measured, which is not the same as zero.
+pub type Rate = (Option<f32>, Option<f32>);
+
 /// What the UI keeps about a connected router.
 pub struct Real {
     pub snap: Snapshot,
-    /// (upload, download) in Mbps, measured between the last two polls.
-    pub rate: (f32, f32),
-    /// One sample per second, newest last.
-    pub hist: VecDeque<(f32, f32)>,
-    last: Option<(u64, u64, Instant)>,
+    /// Measured between the last two polls.
+    pub rate: Rate,
+    /// One sample per second, newest last; a missing measurement stays a gap.
+    pub hist: VecDeque<Rate>,
+    last: Option<(Option<u64>, Option<u64>, Instant)>,
     pub last_push: f64,
 }
 
 impl Real {
     pub fn new(snap: Snapshot) -> Self {
-        let mut r = Real { snap: Snapshot::default(), rate: (0.0, 0.0), hist: VecDeque::new(), last: None, last_push: 0.0 };
+        let mut r = Real { snap: Snapshot::default(), rate: (None, None), hist: VecDeque::new(), last: None, last_push: 0.0 };
         r.update(snap, Instant::now());
         r
     }
@@ -110,12 +202,17 @@ impl Real {
         if let Some((rx, tx, t0)) = self.last {
             let dt = at.duration_since(t0).as_secs_f32();
             if dt > 0.2 {
-                self.rate = rate_mbps(tx, snap.tx_bytes, dt, rx, snap.rx_bytes);
+                self.rate = (mbps(tx, snap.tx_bytes, dt), mbps(rx, snap.rx_bytes, dt));
             }
         }
         // keep the last container list when this poll did not ask for one
         if snap.containers.is_none() {
             snap.containers = self.snap.containers.take();
+        }
+        match (&mut snap.hw, self.snap.hw.take()) {
+            (Some(now), Some(before)) => port_speeds(&before, now),
+            (none @ None, before) => *none = before,
+            _ => {}
         }
         // asked for on the same polls, so the last table stands in between
         // A read that failed must not leave the old table on screen as if it were current.
@@ -124,6 +221,15 @@ impl Real {
         }
         self.last = Some((snap.rx_bytes, snap.tx_bytes, at));
         self.snap = snap;
+    }
+
+    /// A poll that failed: the speed is unknown until there are two new readings.
+    pub fn missed(&mut self) {
+        self.last = None;
+        self.rate = (None, None);
+        for p in self.snap.hw.iter_mut().flat_map(|h| h.ports.iter_mut().flatten()) {
+            (p.rx_mbps, p.tx_mbps) = (None, None);
+        }
     }
 
     pub fn push_sample(&mut self) {
@@ -138,6 +244,24 @@ impl Real {
             0.0
         } else {
             1.0 - self.snap.mem_free as f32 / self.snap.mem_total as f32
+        }
+    }
+}
+
+/// Speed between two readings of one counter. Unknown when a reading is missing or the counter
+/// went down (it wrapped or started again).
+fn mbps(before: Option<u64>, now: Option<u64>, seconds: f32) -> Option<f32> {
+    let bytes = now?.checked_sub(before?)?;
+    (seconds > 0.2).then(|| bytes as f32 * 8.0 / seconds / 1.0e6)
+}
+
+fn port_speeds(before: &Hardware, now: &mut Hardware) {
+    let seconds = now.at.saturating_duration_since(before.at).as_secs_f32();
+    let (Ok(old), Ok(new)) = (&before.ports, &mut now.ports) else { return };
+    for p in new {
+        if let Some(o) = old.iter().find(|o| o.name == p.name) {
+            p.rx_mbps = mbps(o.rx_bytes, p.rx_bytes, seconds);
+            p.tx_mbps = mbps(o.tx_bytes, p.tx_bytes, seconds);
         }
     }
 }
@@ -166,12 +290,17 @@ pub fn parse_info(v: &Value) -> (u64, f32, u64, u64) {
     (up, load, tot, free)
 }
 
-/// `/tmp/dhcp.leases`: `expiry mac ip hostname clientid` per line.
+pub fn valid_mac(s: &str) -> bool {
+    s.len() == 17 && s.split(':').count() == 6 && s.split(':').all(|p| p.len() == 2 && p.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// `/tmp/dhcp.leases`: `expiry mac ip hostname clientid` per line. IPv6 leases have a number in
+/// place of the MAC address; they belong to devices that are listed anyway and are left out.
 pub fn parse_leases(text: &str) -> Vec<Lease> {
     text.lines()
         .filter_map(|l| {
             let f: Vec<&str> = l.split_whitespace().collect();
-            if f.len() < 4 {
+            if f.len() < 4 || !valid_mac(f[1]) {
                 return None;
             }
             let name = if f[3] == "*" { f[2].to_string() } else { f[3].to_string() };
@@ -180,9 +309,100 @@ pub fn parse_leases(text: &str) -> Vec<Lease> {
         .collect()
 }
 
-pub fn parse_counters(v: &Value) -> (u64, u64) {
-    let g = |k: &str| v.pointer(&format!("/statistics/{k}")).and_then(|x| x.as_u64()).unwrap_or(0);
-    (g("rx_bytes"), g("tx_bytes"))
+/// (received, sent) bytes of one device.
+pub fn parse_counters(v: &Value) -> (Option<u64>, Option<u64>) {
+    (v["statistics"]["rx_bytes"].as_u64(), v["statistics"]["tx_bytes"].as_u64())
+}
+
+/// `eth10` after `eth9`.
+fn port_order(name: &str) -> (String, u32) {
+    let word = name.trim_end_matches(|c: char| c.is_ascii_digit());
+    (word.into(), name[word.len()..].parse().unwrap_or(0))
+}
+
+/// The sockets among all network devices in ubus `network.device status`.
+pub fn parse_ports(v: &Value, wan_port: Option<&str>) -> Vec<Port> {
+    let Some(all) = v.as_object() else { return vec![] };
+    // on routers with a built-in switch this one leads to the switch, not to a socket
+    let inside: Vec<&str> = all.values().filter_map(|d| d["conduit"].as_str()).collect();
+    // OpenWrt 22.03 does not name it, so there only the WAN is sure to be a socket of its own
+    let unnamed = inside.is_empty() && all.values().any(|d| d["devtype"] == "dsa");
+    let mut ports: Vec<Port> = all
+        .iter()
+        .filter(|(name, d)| {
+            // virtual devices claim to be Ethernet too, but list no link modes; so do the
+            // network cards of virtual machines, which are known by their names
+            let modes = d["link-supported"].as_array().is_some_and(|m| !m.is_empty());
+            let named = ["eth", "en", "lan", "wan"].iter().any(|n| name.starts_with(n));
+            let socket = match d["devtype"].as_str() {
+                Some("dsa") => true,
+                Some("ethernet") if unnamed => wan_port == Some(name),
+                Some("ethernet") => modes || named,
+                Some(_) => false,
+                // releases before 22.03 do not tell
+                None => modes || (named && !name.contains('.')),
+            };
+            socket && d["type"].as_str().is_none_or(|t| t == "Network device") && !inside.contains(&name.as_str())
+        })
+        .map(|(name, d)| {
+            let link = d["carrier"].as_bool();
+            let speed = d["speed"].as_str().filter(|_| link == Some(true)).and_then(|s| {
+                let mbps = s.trim_end_matches(['F', 'H']).parse().ok().filter(|n| *n > 0)?;
+                Some((mbps, !s.ends_with('H')))
+            });
+            let (rx_bytes, tx_bytes) = parse_counters(d);
+            Port { name: name.clone(), link, speed, rx_bytes, tx_bytes, rx_mbps: None, tx_mbps: None }
+        })
+        .collect();
+    ports.sort_by_cached_key(|p| port_order(&p.name));
+    ports
+}
+
+/// ubus `network.wireless status`. The answer also holds the Wi-Fi passwords: only the fields
+/// named here are taken, and the answer itself must never be kept or logged.
+pub fn parse_radios(v: &Value) -> Vec<Radio> {
+    let text = |v: &Value| v.as_str().map(String::from).or_else(|| v.as_u64().map(|n| n.to_string()));
+    let Some(all) = v.as_object() else { return vec![] };
+    all.iter()
+        .map(|(name, r)| {
+            let config = &r["config"];
+            let band = match (config["band"].as_str(), config["hwmode"].as_str()) {
+                (Some("2g"), _) | (None, Some("11g" | "11b" | "11ng")) => Some("2.4 GHz"),
+                (Some("5g"), _) | (None, Some("11a" | "11na")) => Some("5 GHz"),
+                (Some("6g"), _) => Some("6 GHz"),
+                (Some("60g"), _) | (None, Some("11ad")) => Some("60 GHz"),
+                _ => None,
+            };
+            // HE80, VHT160, HT40+
+            let width_mhz = config["htmode"].as_str().and_then(|m| match m {
+                "NOHT" => Some(20),
+                _ => m.trim_start_matches(|c: char| c.is_ascii_alphabetic()).trim_end_matches(['+', '-']).parse().ok(),
+            });
+            let networks = r["interfaces"].as_array().map(Vec::as_slice).unwrap_or_default().iter().map(|i| WifiNetwork {
+                device: text(&i["ifname"]).unwrap_or_default(),
+                ssid: text(&i["config"]["ssid"]).unwrap_or_default(),
+                mode: text(&i["config"]["mode"]).unwrap_or_default(),
+                noise: None,
+                stations: Err(Missing::Failed),
+            });
+            Radio { name: name.clone(), up: r["up"].as_bool(), band, channel: text(&config["channel"]), width_mhz, networks: networks.collect() }
+        })
+        .collect()
+}
+
+/// Signal and noise in dBm; the router says 0 when it does not know.
+fn dbm(v: &Value) -> Option<i32> {
+    v.as_i64().filter(|n| (-200..0).contains(n)).map(|n| n as i32)
+}
+
+/// ubus `iwinfo assoclist`.
+pub fn parse_stations(v: &Value) -> Option<Vec<Station>> {
+    let link = |v: &Value| v["rate"].as_f64().filter(|r| *r > 0.0).map(|r| r as f32 / 1000.0);
+    let all = v["results"].as_array()?.iter().filter_map(|s| {
+        let mac = s["mac"].as_str().filter(|m| valid_mac(m))?.to_uppercase();
+        Some(Station { mac, signal: dbm(&s["signal"]), rx_link: link(&s["rx"]), tx_link: link(&s["tx"]) })
+    });
+    Some(all.collect())
 }
 
 pub fn parse_wan_ip(v: &Value) -> Option<String> {
@@ -268,7 +488,7 @@ pub fn paused_from_sections(v: &Value) -> Vec<String> {
     let Some(map) = v.get("values").and_then(|x| x.as_object()) else { return vec![] };
     map.keys()
         .filter_map(|k| k.strip_prefix(PAUSE_PREFIX))
-        .filter(|h| h.len() == 12)
+        .filter(|h| h.len() == 12 && h.bytes().all(|b| b.is_ascii_hexdigit()))
         .map(|h| (0..6).map(|i| &h[i * 2..i * 2 + 2]).collect::<Vec<_>>().join(":"))
         .collect()
 }
@@ -277,10 +497,16 @@ pub struct Client {
     base: String,
     sid: String,
     agent: crate::http::Agent,
+    /// Empty: the device the router itself uses for its WAN.
     wan_dev: String,
+    /// The device of the reading before. Another one counts from another number.
+    last_wan: Mutex<Option<String>>,
     user: String,
     pass: String,
 }
+
+/// ubus status 5. Before autumn 2026 `file.read` also answers it for an empty file.
+const NO_DATA: &str = "no data";
 
 impl Client {
     pub fn new(url: &str, user: &str, pass: &str, wan_dev: &str) -> Self {
@@ -288,7 +514,7 @@ impl Client {
         let url = if url.starts_with("http") { url.to_string() } else { format!("http://{url}") };
         let base = if url.ends_with("/ubus") { url } else { format!("{url}/ubus") };
         let agent = crate::http::AgentBuilder::new().timeout(Duration::from_secs(8)).build();
-        Client { base, sid: NULL_SESSION.into(), agent, wan_dev: wan_dev.into(), user: user.into(), pass: pass.into() }
+        Client { base, sid: NULL_SESSION.into(), agent, wan_dev: wan_dev.trim().into(), last_wan: Mutex::new(None), user: user.into(), pass: pass.into() }
     }
 
     fn call(&self, obj: &str, method: &str, args: Value) -> Result<Value, String> {
@@ -308,6 +534,7 @@ impl Client {
             Some(0) => Ok(r.get(1).cloned().unwrap_or(Value::Null)),
             Some(6) => Err("access denied (wrong password or missing permission)".into()),
             Some(4) => Err("not available on this router".into()),
+            Some(5) => Err(NO_DATA.into()),
             Some(c) => Err(format!("ubus error code {c}")),
             None => Err("bad reply".into()),
         }
@@ -346,23 +573,70 @@ impl Client {
     pub fn snapshot(&self, with_docker: bool) -> Result<Snapshot, String> {
         let (hostname, model, release) = parse_board(&self.call("system", "board", json!({}))?);
         let (uptime_s, load1, mem_total, mem_free) = parse_info(&self.call("system", "info", json!({}))?);
-        let read = |path: &str| self.call("file", "read", json!({"path": path})).ok().and_then(|v| v.get("data").and_then(|d| d.as_str()).map(|s| s.to_string()));
-        let leases = read("/tmp/dhcp.leases").map(|t| parse_leases(&t)).unwrap_or_default();
+        let read = |path: &str| match self.call("file", "read", json!({"path": path})) {
+            Ok(v) => v["data"].as_str().map(String::from),
+            Err(e) if e == NO_DATA => Some(String::new()),
+            Err(_) => None,
+        };
+        let leases = read("/tmp/dhcp.leases").map(|t| parse_leases(&t));
         let temp_c = read("/sys/class/thermal/thermal_zone0/temp").and_then(|t| parse_temp(&t));
-        let (rx_bytes, tx_bytes) = self
-            .call("network.device", "status", json!({"name": self.wan_dev}))
-            .map(|v| parse_counters(&v))
-            .unwrap_or((0, 0));
-        let wan_ip = self.call("network.interface.wan", "status", json!({})).ok().and_then(|v| parse_wan_ip(&v));
+        let wan = self.call("network.interface.wan", "status", json!({})).unwrap_or(Value::Null);
+        let wan_ip = parse_wan_ip(&wan);
         let lan6 = self.call("network.interface.lan", "status", json!({})).map(|v| parse_lan_status(&v)).unwrap_or_default();
-        let firewall = self.call("uci", "get", json!({"config": "firewall"})).ok();
-        let paused = firewall.as_ref().map(paused_from_sections).unwrap_or_default();
+        let firewall = self.call("uci", "get", json!({"config": "firewall"})).ok().filter(|v| v["values"].is_object());
+        let paused = firewall.as_ref().map(paused_from_sections);
         let offload = firewall.as_ref().and_then(offload_from_sections);
         let containers = if with_docker { self.docker_ps().ok() } else { None };
         // `file.read` silently cuts /proc files at 4096 bytes; command output may be 256 KiB.
         // Asked for as rarely as the containers, the reply can be large.
         let conntrack = if with_docker { self.exec("/bin/cat", &["/proc/net/nf_conntrack"]).ok() } else { None };
-        Ok(Snapshot { hostname, model, release, uptime_s, load1, mem_total, mem_free, leases, rx_bytes, tx_bytes, wan_ip, temp_c, paused, containers, conntrack, conntrack_asked: with_docker, lan6, offload })
+        // last, so that the slow questions above do not come between the counters and their time
+        let (rx_bytes, tx_bytes) = self.wan_counters(&wan);
+        Ok(Snapshot { hostname, model, release, uptime_s, load1, mem_total, mem_free, leases, rx_bytes, tx_bytes, wan_ip, hw: None, temp_c, paused, containers, conntrack, conntrack_asked: with_docker, lan6, offload })
+    }
+
+    /// (received, sent) bytes of the WAN device. When the device changes, for example after a
+    /// new dial-in, one reading is left out: the new counters do not continue the old ones.
+    fn wan_counters(&self, wan: &Value) -> (Option<u64>, Option<u64>) {
+        let device = if self.wan_dev.is_empty() { wan["l3_device"].as_str().unwrap_or_default() } else { &self.wan_dev };
+        let device = Some(device).filter(|d| !d.is_empty()).map(String::from);
+        let before = std::mem::replace(&mut *self.last_wan.lock().unwrap_or_else(|e| e.into_inner()), device.clone());
+        match device {
+            Some(d) if before.is_none() || before.as_ref() == Some(&d) => self.call("network.device", "status", json!({"name": d})).map(|v| parse_counters(&v)).unwrap_or_default(),
+            _ => (None, None),
+        }
+    }
+
+    /// Ports and Wi-Fi. Several questions, so ask rarely. Clients and signal come from the
+    /// package `rpcd-mod-iwinfo`, which not every router has.
+    pub fn hardware(&self) -> Hardware {
+        let wan = self.call("network.interface.wan", "status", json!({})).unwrap_or(Value::Null);
+        let wan_port = wan["device"].as_str().and_then(|d| d.split('.').next()).map(String::from);
+        let ports = self.call("network.device", "status", json!({})).map(|v| parse_ports(&v, wan_port.as_deref())).map_err(Missing::from_error);
+        let at = Instant::now();
+        let mut radios = self.call("network.wireless", "status", json!({})).map(|v| parse_radios(&v)).map_err(Missing::from_error);
+        // asking again for the next network would give the same answer
+        let mut refused = None;
+        for radio in radios.iter_mut().flatten() {
+            for net in radio.networks.iter_mut().filter(|n| !n.device.is_empty()) {
+                if let Some(why) = refused {
+                    net.stations = Err(why);
+                    continue;
+                }
+                let ask = |method: &str| self.call("iwinfo", method, json!({"device": net.device})).map_err(Missing::from_error);
+                net.stations = ask("assoclist").and_then(|v| parse_stations(&v).ok_or(Missing::Failed));
+                match net.stations {
+                    Err(why @ (Missing::NotInstalled | Missing::Denied)) => refused = Some(why),
+                    _ => if let Ok(info) = ask("info") {
+                        net.noise = dbm(&info["noise"]);
+                        if let Some(channel) = info["channel"].as_u64().filter(|c| *c > 0) {
+                            radio.channel = Some(channel.to_string());
+                        }
+                    },
+                }
+            }
+        }
+        Hardware { ports, radios, wan_port, at }
     }
 
     fn reload_firewall(&self) -> Result<(), String> {
@@ -372,6 +646,9 @@ impl Client {
 
     /// Block or unblock one device's internet access with a named firewall rule.
     pub fn set_paused(&self, mac: &str, pause: bool) -> Result<String, String> {
+        if !valid_mac(mac) {
+            return Err("this is not a valid MAC address".into());
+        }
         let section = pause_section(mac);
         if pause {
             let vals = json!({"name": section, "src": "lan", "dest": "wan", "src_mac": mac.to_uppercase(), "target": "REJECT"});
@@ -481,6 +758,9 @@ pub fn cmd_label(cmd: &Cmd) -> String {
     }
 }
 
+/// How often ports and Wi-Fi are asked about.
+const HARDWARE_EVERY: Duration = Duration::from_secs(10);
+
 /// Background poller. Dropping the handle (or calling `stop`) ends the thread.
 pub struct Worker {
     pub rx: mpsc::Receiver<Msg>,
@@ -500,18 +780,24 @@ impl Worker {
             let mut logged = false;
             let mut n = 0u32;
             let mut force_docker = true;
+            let mut hw_at: Option<Instant> = None;
             while !flag.load(Ordering::Relaxed) {
                 let with_docker = force_docker || n % 5 == 0;
                 force_docker = false;
                 n += 1;
-                let res = if logged {
-                    c.snapshot(with_docker)
-                } else {
-                    c.login().and_then(|_| {
-                        logged = true;
-                        c.snapshot(with_docker)
-                    })
-                };
+                let res = if logged { Ok(()) } else { c.login() }.and_then(|_| {
+                    logged = true;
+                    // The first reading has everything, so the page never opens empty. Before the
+                    // rest: the time of the counters is when this poll ends.
+                    let due = hw_at.is_none_or(|t| t.elapsed() >= HARDWARE_EVERY);
+                    let hw = due.then(|| c.hardware());
+                    let mut snap = c.snapshot(with_docker)?;
+                    if due {
+                        hw_at = Some(Instant::now());
+                        snap.hw = hw;
+                    }
+                    Ok(snap)
+                });
                 if res.is_err() {
                     logged = false;
                 }
@@ -571,6 +857,9 @@ const MOCK_CONNTRACK: &str = "ipv4     2 tcp      6 7440 ESTABLISHED src=192.168
 ipv4     2 udp      17 25 src=192.168.1.21 dst=192.0.2.53 sport=40000 dport=53 packets=1 bytes=71 src=192.0.2.53 dst=203.0.113.77 sport=53 dport=40000 packets=1 bytes=87 mark=0 use=2\n\
 ipv4     2 tcp      6 431999 ESTABLISHED src=192.168.1.12 dst=203.0.113.200 sport=44210 dport=80 packets=40 bytes=3900 src=203.0.113.200 dst=203.0.113.77 sport=80 dport=44210 packets=55 bytes=61000 [ASSURED] mark=0 use=2\n";
 
+/// Stands where a router keeps the Wi-Fi password. It must never leave `parse_radios`.
+pub const MOCK_WIFI_KEY: &str = "not-a-real-password";
+
 /// Everything the pretend router remembers, so tests can see what was asked of it.
 #[derive(Default)]
 pub struct MockState {
@@ -586,6 +875,14 @@ pub struct MockState {
     pub speed_file: Option<u64>,
     /// Added to every transfer of the speed test, for a router that is slow to start programs.
     pub speed_delay: Duration,
+    /// The WAN device; empty stands for `eth0`.
+    pub wan_dev: String,
+    /// Questions that fail, as `object method` or, for files, the path.
+    pub broken: Vec<&'static str>,
+    /// The package `rpcd-mod-iwinfo` is not installed.
+    pub no_iwinfo: bool,
+    /// Ports and Wi-Fi are not in the permission file.
+    pub deny_hardware: bool,
 }
 
 /// How long a pretend transfer takes: 100 Mbps down and 40 Mbps up for each connection.
@@ -600,6 +897,41 @@ fn mock_delay(req: &Value, st: &Mutex<MockState>) -> Duration {
     Duration::from_secs_f64(secs.min(10.0)) + st.lock().unwrap().speed_delay
 }
 
+/// All network devices of the pretend router: five sockets, one of them empty, and the rest
+/// that is no socket.
+fn mock_devices(secs: f64, rx: u64, tx: u64) -> Value {
+    let port = |carrier: bool, speed: Option<&str>, rx: u64, tx: u64| {
+        let mut d = json!({"external": false, "present": true, "type": "Network device", "up": true, "carrier": carrier, "link-supported": ["1000baseT-F", "2500baseT-F"], "devtype": "ethernet", "statistics": {"rx_bytes": rx, "tx_bytes": tx}});
+        if let Some(s) = speed { d["speed"] = s.into(); }
+        d
+    };
+    let grow = |base: u64, per_s: f64| base + (secs * per_s) as u64;
+    json!({
+        "lo": {"present": true, "type": "Network device", "up": true, "carrier": true, "devtype": "loopback", "statistics": {"rx_bytes": 5000, "tx_bytes": 5000}},
+        "eth0": port(true, Some("2500F"), rx, tx),
+        "eth1": port(true, Some("1000F"), grow(210_000_000, 400_000.0), grow(3_900_000_000, 3_100_000.0)),
+        "eth2": port(true, Some("1000F"), grow(82_000_000_000, 90_000.0), grow(41_000_000_000, 250_000.0)),
+        "eth3": port(true, Some("100H"), grow(700_000, 900.0), grow(1_900_000, 2_500.0)),
+        "eth4": port(false, None, 0, 0),
+        "br-lan": {"present": true, "type": "bridge", "up": true, "carrier": true, "devtype": "bridge", "statistics": {"rx_bytes": 9, "tx_bytes": 9}},
+        "phy1-ap0": {"present": true, "type": "Network device", "up": true, "carrier": true, "devtype": "wlan", "statistics": {"rx_bytes": 9, "tx_bytes": 9}},
+        "veth1a2b3c": {"present": true, "type": "Network device", "up": true, "carrier": true, "speed": "10000F", "link-supported": [], "devtype": "ethernet"},
+    })
+}
+
+/// Two radios with three networks, and passwords in every place where OpenWrt has them.
+fn mock_wireless() -> Value {
+    let network = |ifname: &str, ssid: &str| json!({
+        "section": format!("default_{ifname}"), "ifname": ifname,
+        "config": {"mode": "ap", "ssid": ssid, "encryption": "sae-mixed", "key": MOCK_WIFI_KEY, "sae_password": [MOCK_WIFI_KEY]},
+        "vlans": [{"config": {"name": "v1", "key": MOCK_WIFI_KEY}}], "stations": [{"config": {"key": MOCK_WIFI_KEY}}],
+    });
+    json!({
+        "radio0": {"up": true, "pending": false, "disabled": false, "config": {"channel": "auto", "band": "2g", "htmode": "HE20", "country": "SK"}, "interfaces": [network("phy0-ap0", "Example-Home")]},
+        "radio1": {"up": true, "pending": false, "disabled": false, "config": {"channel": "36", "band": "5g", "htmode": "HE80", "country": "SK"}, "interfaces": [network("phy1-ap0", "Example-Home"), network("phy1-ap1", "Example-Guest")]},
+    })
+}
+
 fn mock_reply(req: &Value, started: Instant, st: &Mutex<MockState>) -> Value {
     let p = req.get("params").and_then(|p| p.as_array()).cloned().unwrap_or_default();
     let sid = p.first().and_then(|x| x.as_str()).unwrap_or("");
@@ -607,6 +939,19 @@ fn mock_reply(req: &Value, started: Instant, st: &Mutex<MockState>) -> Value {
     let args = p.get(3).cloned().unwrap_or(Value::Null);
     let secs = started.elapsed().as_secs_f64();
     let mut s = st.lock().unwrap();
+    // the web server of the router refuses these before anything is called
+    let refused = match obj {
+        "iwinfo" if s.no_iwinfo => Some((-32000, "Object not found")),
+        "iwinfo" | "network.wireless" if s.deny_hardware => Some((-32002, "Access denied")),
+        "network.device" if s.deny_hardware && args["name"].is_null() => Some((-32002, "Access denied")),
+        _ => None,
+    };
+    if let Some((code, message)) = refused {
+        return json!({"jsonrpc": "2.0", "id": req["id"], "error": {"code": code, "message": message}});
+    }
+    if matches!(obj, "iwinfo" | "network.wireless") {
+        s.log.push(format!("{obj} {method}"));
+    }
     let result = match (obj, method) {
         ("session", "login") => {
             if args["username"] == MOCK_USER && args["password"] == MOCK_PASS {
@@ -616,6 +961,7 @@ fn mock_reply(req: &Value, started: Instant, st: &Mutex<MockState>) -> Value {
             }
         }
         _ if sid == NULL_SESSION => json!([6]),
+        _ if s.broken.iter().any(|b| *b == format!("{obj} {method}") || args["path"] == **b) => json!([9]),
         ("system", "board") => json!([0, {"hostname": "mock-gateway", "model": "Mock x86 Gateway", "release": {"distribution": "OpenWrt", "version": "23.05.5", "description": "OpenWrt 23.05.5 (mock)"}}]),
         ("system", "info") => json!([0, {"uptime": 3_650_000 + secs as u64, "load": [(0.42 * 65536.0) as u64, 20000, 15000], "memory": {"total": 16_200_000_000u64, "free": 9_000_000_000u64, "available": 11_000_000_000u64}}]),
         ("system", "reboot") => {
@@ -678,10 +1024,31 @@ fn mock_reply(req: &Value, started: Instant, st: &Mutex<MockState>) -> Value {
             let wob = 1.0 + 0.3 * (secs * 0.7).sin();
             let rx = 5_000_000_000u64 + (secs * 5_000_000.0 * wob) as u64;
             let tx = 900_000_000u64 + (secs * 1_000_000.0 * wob) as u64;
-            json!([0, {"up": true, "statistics": {"rx_bytes": rx, "tx_bytes": tx}}])
+            let wan = if s.wan_dev.is_empty() { "eth0" } else { &s.wan_dev };
+            match args["name"].as_str() {
+                Some(n) if n == wan => json!([0, {"up": true, "statistics": {"rx_bytes": rx, "tx_bytes": tx}}]),
+                None => json!([0, mock_devices(secs, rx, tx)]),
+                _ => json!([2]),
+            }
+        }
+        ("network.wireless", "status") => json!([0, mock_wireless()]),
+        ("iwinfo", "info") => match args["device"].as_str() {
+            Some("phy0-ap0") => json!([0, {"phy": "phy0", "ssid": "Example-Home", "mode": "Master", "channel": 6, "signal": -52, "noise": -89}]),
+            Some("phy1-ap0") => json!([0, {"phy": "phy1", "ssid": "Example-Home", "mode": "Master", "channel": 36, "signal": -48, "noise": -95}]),
+            Some("phy1-ap1") => json!([0, {"phy": "phy1", "ssid": "Example-Guest", "mode": "Master", "channel": 36, "signal": 0, "noise": -95}]),
+            _ => json!([4]),
+        },
+        ("iwinfo", "assoclist") => {
+            let station = |mac: &str, signal: i32, rx: u32, tx: u32| json!({"mac": mac, "signal": signal, "noise": -95, "rx": {"rate": rx}, "tx": {"rate": tx}});
+            match args["device"].as_str() {
+                Some("phy0-ap0") => json!([0, {"results": [station("02:4C:AB:00:00:21", -78, 26_000, 52_000)]}]),
+                Some("phy1-ap0") => json!([0, {"results": [station("02:4C:AB:00:00:0A", -48, 1_080_600, 1_200_900), station("02:4C:AB:00:00:15", -66, 432_300, 648_500)]}]),
+                Some("phy1-ap1") => json!([0, {"results": []}]),
+                _ => json!([4]),
+            }
         }
         ("network.interface.lan", "status") => json!([0, {"up": true, "ipv6-prefix-assignment": [{"address": "2001:db8:77:10::", "mask": 60, "local-address": {"address": "2001:db8:77:10::1", "mask": 60}}]}]),
-        ("network.interface.wan", "status") => json!([0, {"up": true, "ipv4-address": [{"address": "203.0.113.77", "mask": 24}]}]),
+        ("network.interface.wan", "status") => json!([0, {"up": true, "l3_device": if s.wan_dev.is_empty() { "eth0" } else { &s.wan_dev }, "device": "eth0", "ipv4-address": [{"address": "203.0.113.77", "mask": 24}]}]),
         ("network.interface.wan", m @ ("up" | "down")) => {
             s.log.push(format!("wan {m}"));
             json!([0, {}])
@@ -801,7 +1168,8 @@ mod tests {
         let (up, load, tot, free) = parse_info(&json!({"uptime": 90, "load": [65536, 0, 0], "memory": {"total": 100, "free": 10, "available": 40}}));
         assert_eq!((up, tot, free), (90, 100, 40));
         assert!((load - 1.0).abs() < 1e-6);
-        assert_eq!(parse_counters(&json!({"statistics": {"rx_bytes": 7, "tx_bytes": 3}})), (7, 3));
+        assert_eq!(parse_counters(&json!({"statistics": {"rx_bytes": 7, "tx_bytes": 3}})), (Some(7), Some(3)));
+        assert_eq!(parse_counters(&json!({"up": true})), (None, None));
         assert_eq!(
             parse_board(&json!({"hostname": "r", "model": "m", "release": {"description": "OpenWrt"}})),
             ("r".to_string(), "m".to_string(), "OpenWrt".to_string())
@@ -872,9 +1240,9 @@ mod tests {
         let c = logged_in(addr);
         let s = c.snapshot(true).expect("snapshot");
         assert_eq!(s.hostname, "mock-gateway");
-        assert_eq!(s.leases.len(), 3);
+        assert_eq!(s.leases.unwrap().len(), 3);
         assert!(s.uptime_s > 3_000_000);
-        assert!(s.rx_bytes > 0);
+        assert!(s.rx_bytes > Some(0));
         assert_eq!(s.wan_ip.as_deref(), Some("203.0.113.77"));
         assert_eq!(s.temp_c, Some(46.0));
         assert_eq!(s.lan6, vec!["2001:db8:77:10::".parse::<Ipv6Addr>().unwrap()]);
@@ -893,7 +1261,7 @@ mod tests {
         let c = logged_in(addr);
         c.run(&Cmd::Pause { mac: "02:4C:AB:00:00:0A".into(), pause: true }).unwrap();
         assert_eq!(st.lock().unwrap().rules, vec!["rustylab_pause_024CAB00000A".to_string()]);
-        assert_eq!(c.snapshot(false).unwrap().paused, vec!["02:4C:AB:00:00:0A".to_string()]);
+        assert_eq!(c.snapshot(false).unwrap().paused, Some(vec!["02:4C:AB:00:00:0A".to_string()]));
         assert!(st.lock().unwrap().log.iter().any(|l| l.contains("firewall reload")));
         c.run(&Cmd::Pause { mac: "02:4C:AB:00:00:0A".into(), pause: false }).unwrap();
         assert!(st.lock().unwrap().rules.is_empty());
@@ -991,6 +1359,197 @@ mod tests {
     fn reads_the_ping_summary() {
         assert_eq!(parse_ping("64 bytes from 192.0.2.1\nround-trip min/avg/max = 16.426/17.036/17.466 ms\n"), Some(17.036));
         assert_eq!(parse_ping("5 packets transmitted, 0 packets received, 100% packet loss\n"), None);
+    }
+
+    fn counted(rx: Option<u64>) -> Snapshot {
+        Snapshot { rx_bytes: rx, tx_bytes: rx, ..Default::default() }
+    }
+
+    #[test]
+    fn a_missing_counter_leaves_a_gap_and_no_spike() {
+        let t = Instant::now();
+        let at = |s| t + Duration::from_secs(s);
+        let mut r = Real::new(counted(Some(5_000_000_000)));
+        assert_eq!(r.rate, (None, None), "one reading is not a speed");
+        r.last = Some((Some(5_000_000_000), Some(5_000_000_000), t));
+        r.update(counted(Some(5_001_000_000)), at(1));
+        assert_eq!(r.rate, (Some(8.0), Some(8.0)));
+        r.push_sample();
+        r.update(counted(None), at(2));
+        r.push_sample();
+        r.update(counted(Some(5_003_000_000)), at(3));
+        r.push_sample();
+        r.update(counted(Some(5_004_000_000)), at(4));
+        r.push_sample();
+        r.missed();
+        r.push_sample();
+        r.update(counted(Some(5_009_000_000)), at(9));
+        r.push_sample();
+        let down: Vec<_> = r.hist.iter().map(|h| h.1).collect();
+        assert_eq!(down, [Some(8.0), None, None, Some(8.0), None, None]);
+    }
+
+    #[test]
+    fn what_could_not_be_read_stays_unknown() {
+        let (addr, st) = serve_mock_state("127.0.0.1:0").unwrap();
+        let c = logged_in(addr);
+        st.lock().unwrap().broken = vec!["/tmp/dhcp.leases", "network.device status", "uci get"];
+        let s = c.snapshot(false).unwrap();
+        assert_eq!((s.leases, s.rx_bytes, s.tx_bytes, s.paused, s.offload), (None, None, None, None, None));
+        st.lock().unwrap().broken.clear();
+        let s = c.snapshot(false).unwrap();
+        assert_eq!((s.leases.unwrap().len(), s.paused), (3, Some(vec![])));
+        assert!(s.rx_bytes.is_some());
+    }
+
+    #[test]
+    fn the_router_names_its_wan_device() {
+        let (addr, st) = serve_mock_state("127.0.0.1:0").unwrap();
+        let client = |dev: &str| {
+            let mut c = Client::new(&format!("http://{addr}"), MOCK_USER, MOCK_PASS, dev);
+            c.login().unwrap();
+            c
+        };
+        st.lock().unwrap().wan_dev = "pppoe-wan".into();
+        let c = client("");
+        assert!(c.snapshot(false).unwrap().rx_bytes.is_some());
+        assert_eq!(client("eth0").snapshot(false).unwrap().rx_bytes, None, "a wrong name is not a zero");
+        // another device: one reading is left out, so no speed is computed across the change
+        st.lock().unwrap().wan_dev = "wwan0".into();
+        assert_eq!(c.snapshot(false).unwrap().rx_bytes, None);
+        assert!(c.snapshot(false).unwrap().rx_bytes.is_some());
+    }
+
+    #[test]
+    fn ipv6_leases_are_not_devices() {
+        let text = "1767000000 02:4c:ab:00:00:0a 192.168.1.10 studio-mac *\nduid 00:01:00:01:02:03\n1767000000 11259375 2001:db8::15 phone-pro 00:01:00:01\n1767000000 [0] 2001:db8::16 * *\n";
+        let l = parse_leases(text);
+        assert_eq!(l.len(), 1);
+        assert_eq!(l[0].hostname, "studio-mac");
+    }
+
+    #[test]
+    fn only_a_mac_address_can_be_paused() {
+        let (addr, st) = serve_mock_state("127.0.0.1:0").unwrap();
+        let c = logged_in(addr);
+        for bad in ["", "11259375", "02:4C:AB:00:00", "02:4C:AB:00:00:0G", "02:4C:AB:00:00:0A "] {
+            for pause in [true, false] {
+                assert!(c.set_paused(bad, pause).is_err(), "{bad}");
+            }
+        }
+        assert!(st.lock().unwrap().log.is_empty(), "nothing may reach the router");
+        // names in the firewall are not trusted either
+        assert!(paused_from_sections(&json!({"values": {"rustylab_pause_ééé024CAB": {}, "rustylab_pause_024CAB0000ZZ": {}}})).is_empty());
+    }
+
+    #[test]
+    fn finds_the_sockets_among_the_network_devices() {
+        let ports = parse_ports(&mock_devices(0.0, 7, 3), None);
+        assert_eq!(ports.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["eth0", "eth1", "eth2", "eth3", "eth4"]);
+        assert_eq!((ports[0].link, ports[0].speed, ports[0].rx_bytes, ports[0].tx_bytes), (Some(true), Some((2500, true)), Some(7), Some(3)));
+        assert_eq!(ports[3].speed, Some((100, false)));
+        assert_eq!((ports[4].link, ports[4].speed), (Some(false), None));
+        // a router with a built-in switch: eth0 leads to the switch
+        let dsa = |name: &str| json!({"type": "Network device", "carrier": true, "speed": "1000F", "devtype": "dsa", "conduit": "eth0", "name": name});
+        let v = json!({"eth0": {"type": "Network device", "devtype": "ethernet", "carrier": true, "link-supported": ["x"]}, "eth1": {"type": "Network device", "devtype": "ethernet", "link-supported": ["x"]},
+            "lan10": dsa("lan10"), "lan2": dsa("lan2"), "lan2.5": {"type": "VLAN", "devtype": "vlan"}});
+        let ports = parse_ports(&v, None);
+        assert_eq!(ports.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["eth1", "lan2", "lan10"]);
+        assert_eq!((ports[0].link, ports[0].rx_bytes), (None, None), "not told is not zero");
+        // 22.03 does not say which one leads to the switch
+        let mut v = v;
+        for d in v.as_object_mut().unwrap().values_mut() { d.as_object_mut().unwrap().remove("conduit"); }
+        let names = |wan| parse_ports(&v, wan).into_iter().map(|p| p.name).collect::<Vec<_>>();
+        assert_eq!(names(None), ["lan2", "lan10"]);
+        assert_eq!(names(Some("eth1")), ["eth1", "lan2", "lan10"]);
+        // an older release that does not tell the kind of device
+        let old = json!({"eth0": {"type": "Network device", "carrier": true, "speed": "-1F"}, "eth0.1": {"type": "VLAN"}, "wlan0": {"type": "Network device"}, "tap0": {"type": "Network device"}});
+        let ports = parse_ports(&old, None);
+        assert_eq!((ports.len(), ports[0].speed), (1, None));
+        assert!(parse_ports(&json!(null), None).is_empty());
+    }
+
+    #[test]
+    fn reads_radios_and_their_clients_without_the_password() {
+        let (addr, _) = serve_mock_state("127.0.0.1:0").unwrap();
+        assert!(mock_wireless().to_string().contains(MOCK_WIFI_KEY));
+        let hw = logged_in(addr).hardware();
+        assert!(!format!("{hw:?}").contains(MOCK_WIFI_KEY), "the Wi-Fi password was kept");
+        let radios = hw.radios.unwrap();
+        assert_eq!(radios.len(), 2);
+        let r = &radios[0];
+        assert_eq!((r.up, r.band, r.channel.as_deref(), r.width_mhz), (Some(true), Some("2.4 GHz"), Some("6"), Some(20)));
+        let r = &radios[1];
+        assert_eq!((r.band, r.channel.as_deref(), r.width_mhz, r.networks.len()), (Some("5 GHz"), Some("36"), Some(80), 2));
+        assert_eq!((r.networks[0].ssid.as_str(), r.networks[0].noise), ("Example-Home", Some(-95)));
+        let s = r.networks[0].stations.as_ref().unwrap();
+        assert_eq!((s.len(), s[0].mac.as_str(), s[0].signal, s[0].rx_link), (2, "02:4C:AB:00:00:0A", Some(-48), Some(1080.6)));
+        assert_eq!(r.networks[1].stations, Ok(vec![]), "no clients is not unknown");
+        // values the router does not know
+        let s = parse_stations(&json!({"results": [{"mac": "02:00:00:00:00:01", "signal": 0, "rx": {"rate": 0}}, {"mac": "x"}]})).unwrap();
+        assert_eq!(s, [Station { mac: "02:00:00:00:00:01".into(), signal: None, rx_link: None, tx_link: None }]);
+        let old = parse_radios(&json!({"radio0": {"config": {"hwmode": "11a", "channel": 44, "htmode": "HT40+"}}}));
+        assert_eq!((old[0].band, old[0].channel.as_deref(), old[0].width_mhz, old[0].up), (Some("5 GHz"), Some("44"), Some(40), None));
+    }
+
+    #[test]
+    fn says_why_ports_and_radios_are_missing() {
+        let (addr, st) = serve_mock_state("127.0.0.1:0").unwrap();
+        let c = logged_in(addr);
+        st.lock().unwrap().no_iwinfo = true;
+        let radios = c.hardware().radios.unwrap();
+        assert!(radios.iter().flat_map(|r| &r.networks).all(|n| n.stations == Err(Missing::NotInstalled)));
+        assert_eq!(radios[0].channel.as_deref(), Some("auto"));
+        st.lock().unwrap().deny_hardware = true;
+        let hw = c.hardware();
+        assert_eq!((hw.ports.err(), hw.radios.err()), (Some(Missing::Denied), Some(Missing::Denied)));
+        *st.lock().unwrap() = MockState { broken: vec!["network.device status", "network.wireless status"], ..Default::default() };
+        let hw = c.hardware();
+        assert_eq!((hw.ports.err(), hw.radios.err()), (Some(Missing::Failed), Some(Missing::Failed)));
+    }
+
+    #[test]
+    fn port_speed_needs_two_readings() {
+        let t = Instant::now();
+        let snap = |s: u64, rx: Option<u64>| Snapshot {
+            hw: Some(Hardware { ports: Ok(vec![Port { name: "lan1".into(), rx_bytes: rx, tx_bytes: Some(0), ..Default::default() }]), radios: Ok(vec![]), wan_port: None, at: t + Duration::from_secs(s) }),
+            ..Default::default()
+        };
+        let speed = |r: &Real| { let p = &r.snap.hw.as_ref().unwrap().ports.as_ref().unwrap()[0]; (p.rx_mbps, p.tx_mbps) };
+        let mut r = Real::new(snap(0, Some(1_000_000)));
+        assert_eq!(speed(&r), (None, None));
+        r.update(snap(10, Some(11_000_000)), t);
+        assert_eq!(speed(&r), (Some(8.0), Some(0.0)));
+        r.update(Snapshot::default(), t);
+        assert_eq!(speed(&r), (Some(8.0), Some(0.0)), "stands between two readings");
+        r.missed();
+        assert_eq!(speed(&r), (None, None));
+        r.update(snap(20, None), t);
+        assert_eq!(speed(&r), (None, Some(0.0)));
+        r.update(snap(30, Some(99_000_000)), t);
+        assert_eq!(speed(&r), (None, Some(0.0)), "no speed across a gap");
+    }
+
+    #[test]
+    fn ports_and_radios_are_asked_less_often() {
+        let (addr, st) = serve_mock_state("127.0.0.1:0").unwrap();
+        let w = Worker::start(format!("http://{addr}"), MOCK_USER.into(), MOCK_PASS.into(), String::new(), || {});
+        let mut with = Vec::new();
+        while with.len() < 3 {
+            if let Msg::Snapshot(r) = w.rx.recv_timeout(Duration::from_secs(20)).expect("an answer") {
+                with.push(r.unwrap().hw.is_some());
+            }
+        }
+        assert_eq!(with, [true, false, false]);
+        assert_eq!(st.lock().unwrap().log.iter().filter(|l| *l == "network.wireless status").count(), 1);
+    }
+
+    #[test]
+    fn permission_file_covers_ports_and_radios() {
+        let acl: Value = serde_json::from_str(include_str!("../deploy/openwrt/rustylab-acl.json")).unwrap();
+        let group = &acl["rustylab-hardware"];
+        assert_eq!(group["read"]["ubus"], json!({"network.device": ["status"], "network.wireless": ["status"], "iwinfo": ["info", "assoclist"]}));
+        assert!(group["write"].is_null(), "reading only");
     }
 
     #[test]
