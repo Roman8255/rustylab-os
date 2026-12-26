@@ -17,8 +17,9 @@ export RUSTYLAB_LANG
 unset RUSTYLAB_OPENWRT_URL RUSTYLAB_OPENWRT_USER RUSTYLAB_OPENWRT_PASS RUSTYLAB_OPENWRT_WAN
 mkdir -p "$OUT"
 
-# shot <name> [options]
-shot() {
+# shot <name> [options]: the made-up home; live_shot <name> [options]: a connected router
+shot() { live_shot "$@" --sample; }
+live_shot() {
   name="$1"; shift
   rm -f "$OUT/$name.png"
   "$APP" --screenshot "$OUT/$name.png" "$@"
@@ -35,6 +36,7 @@ shot connections --page proxy --tab 3
 shot policy --page policy
 shot containers --page docker
 shot storage --page drive
+shot traffic --page traffic
 
 # the OpenWrt link, against the pretend router
 "$APP" --mock-openwrt "$PORT" >/dev/null &
@@ -43,4 +45,4 @@ trap 'kill "$mock" 2>/dev/null || true' EXIT
 trap 'exit 1' INT TERM
 sleep 1
 kill -0 "$mock" 2>/dev/null || { echo "The pretend router did not start (port $PORT in use?)" >&2; exit 1; }
-shot openwrt --page settings --openwrt-url "http://127.0.0.1:$PORT" --openwrt-user root --openwrt-pass rustylab
+live_shot openwrt --page overview --openwrt-url "http://127.0.0.1:$PORT" --openwrt-user root --openwrt-pass rustylab

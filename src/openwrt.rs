@@ -2,16 +2,29 @@
 //! (`uhttpd-mod-ubus` + `rpcd`, plain HTTP on the LAN): reads status and sends commands.
 //! Also contains a tiny stand-in router (`--mock-openwrt <port>`) so everything can be
 //! tested in Docker without hardware.
+use crate::speedtest::{self, Part};
 use serde_json::{json, Value};
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{Ipv6Addr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub const NULL_SESSION: &str = "00000000000000000000000000000000";
 const PAUSE_PREFIX: &str = "rustylab_pause_";
+/// Upload body on the router (in memory), removed after the speed test.
+const SPEED_FILE: &str = "/tmp/rustylab-speed.bin";
+const FETCH_STREAMS: usize = 4;
+/// Download sizes in bytes and upload sizes in 64 KiB blocks. Fixed, because the permission file
+/// lists every command in full: a `*` in it would also let extra arguments through.
+const DOWN_STEPS: [u64; 5] = [250_000, 1_000_000, 2_500_000, 10_000_000, 25_000_000];
+const UP_STEPS: [u64; 6] = [4, 8, 16, 32, 64, 128];
+
+/// The largest step that is not above `want`, or the smallest one.
+fn step(steps: &[u64], want: u64) -> u64 {
+    steps.iter().rev().copied().find(|s| *s <= want).unwrap_or(steps[0])
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Lease {
@@ -47,6 +60,14 @@ pub struct Snapshot {
     pub paused: Vec<String>,
     /// `None` when Docker was not asked about this time (or is not installed).
     pub containers: Option<Vec<ContainerInfo>>,
+    /// The kernel's connection table; `None` when it was not asked for or could not be read.
+    pub conntrack: Option<String>,
+    /// Whether this poll asked for the table (tells "failed" from "not this time").
+    pub conntrack_asked: bool,
+    /// The LAN's public IPv6 /64s.
+    pub lan6: Vec<Ipv6Addr>,
+    /// Whether flow offloading is on; `None` when the firewall could not be read.
+    pub offload: Option<bool>,
 }
 
 /// Things the UI can ask the router to do.
@@ -57,11 +78,14 @@ pub enum Cmd {
     Exec { label: String, command: String, params: Vec<String> },
     Pause { mac: String, pause: bool },
     Docker { name: String, action: String },
+    /// Runs beside the polling and answers with `Msg::Speed`.
+    SpeedTest,
 }
 
 pub enum Msg {
     Snapshot(Result<Snapshot, String>),
     Done(String, Result<String, String>),
+    Speed(speedtest::Event),
 }
 
 /// What the UI keeps about a connected router.
@@ -92,6 +116,11 @@ impl Real {
         // keep the last container list when this poll did not ask for one
         if snap.containers.is_none() {
             snap.containers = self.snap.containers.take();
+        }
+        // asked for on the same polls, so the last table stands in between
+        // A read that failed must not leave the old table on screen as if it were current.
+        if snap.conntrack.is_none() && !snap.conntrack_asked {
+            snap.conntrack = self.snap.conntrack.take();
         }
         self.last = Some((snap.rx_bytes, snap.tx_bytes, at));
         self.snap = snap;
@@ -160,6 +189,36 @@ pub fn parse_wan_ip(v: &Value) -> Option<String> {
     v.pointer("/ipv4-address/0/address").and_then(|x| x.as_str()).map(|s| s.to_string())
 }
 
+/// Most /64s kept from the router.
+const MAX_LAN6: usize = 16;
+
+/// The /64 of each public (2000::/3) address, once. OpenWrt often shows a /60 on the LAN;
+/// the link itself is the /64 around the address.
+fn lan_prefixes<'a>(addresses: impl Iterator<Item = &'a str>) -> Vec<Ipv6Addr> {
+    let mut out = Vec::new();
+    for a in addresses.filter_map(|a| a.parse::<Ipv6Addr>().ok()) {
+        let s = a.segments();
+        let net = Ipv6Addr::new(s[0], s[1], s[2], s[3], 0, 0, 0, 0);
+        if s[0] & 0xe000 == 0x2000 && !out.contains(&net) && out.len() < MAX_LAN6 {
+            out.push(net);
+        }
+    }
+    out
+}
+
+/// Public prefixes from `ip -6 -o addr show dev br-lan`.
+pub fn parse_ip6_prefixes(text: &str) -> Vec<Ipv6Addr> {
+    lan_prefixes(text.lines().filter_map(|l| l.split(" inet6 ").nth(1)?.split(['/', ' ']).next()))
+}
+
+/// Public prefixes from ubus `network.interface.lan status`.
+pub fn parse_lan_status(v: &Value) -> Vec<Ipv6Addr> {
+    let list = |key: &str| v.get(key).and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+    let own = list("ipv6-address").iter().filter_map(|a| a["address"].as_str());
+    let assigned = list("ipv6-prefix-assignment").iter().filter_map(|a| a["local-address"]["address"].as_str().or_else(|| a["address"].as_str()));
+    lan_prefixes(own.chain(assigned))
+}
+
 /// Kernel thermal files hold milli-degrees.
 pub fn parse_temp(text: &str) -> Option<f32> {
     text.trim().parse::<f32>().ok().map(|m| if m > 1000.0 { m / 1000.0 } else { m })
@@ -180,12 +239,28 @@ pub fn parse_docker_ps(text: &str) -> Vec<ContainerInfo> {
         .collect()
 }
 
+/// Average in milliseconds from the last line of `ping`: `round-trip min/avg/max = 16.4/17.0/17.5 ms`.
+pub fn parse_ping(text: &str) -> Option<f32> {
+    text.lines().find_map(|l| l.split_once("min/avg/max")?.1.split('/').nth(1)?.trim().parse().ok())
+}
+
 pub fn mac_key(mac: &str) -> String {
     mac.chars().filter(|c| c.is_ascii_hexdigit()).collect::<String>().to_uppercase()
 }
 
 pub fn pause_section(mac: &str) -> String {
     format!("{PAUSE_PREFIX}{}", mac_key(mac))
+}
+
+/// Whether flow offloading is on, from the sections of ubus `uci get` of the firewall.
+pub fn offload_from_sections(v: &Value) -> Option<bool> {
+    let map = v.get("values")?.as_object()?;
+    Some(map.values().any(|s| s["flow_offloading"] == "1"))
+}
+
+/// The same from `uci show firewall`.
+pub fn parse_uci_offload(text: &str) -> bool {
+    text.lines().filter_map(|l| l.split_once('=')).any(|(k, v)| k.ends_with(".flow_offloading") && v.trim().trim_matches('\'') == "1")
 }
 
 /// Section names such as `rustylab_pause_024CAB00000A` back to `02:4C:AB:00:00:0A`.
@@ -238,6 +313,12 @@ impl Client {
         }
     }
 
+    /// Wait longer for an answer: programs that take a while.
+    pub fn patient(mut self) -> Self {
+        self.agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(60)).build();
+        self
+    }
+
     pub fn login(&mut self) -> Result<(), String> {
         self.sid = NULL_SESSION.into();
         let v = self.call("session", "login", json!({"username": self.user, "password": self.pass}))?;
@@ -273,9 +354,15 @@ impl Client {
             .map(|v| parse_counters(&v))
             .unwrap_or((0, 0));
         let wan_ip = self.call("network.interface.wan", "status", json!({})).ok().and_then(|v| parse_wan_ip(&v));
-        let paused = self.call("uci", "get", json!({"config": "firewall"})).map(|v| paused_from_sections(&v)).unwrap_or_default();
+        let lan6 = self.call("network.interface.lan", "status", json!({})).map(|v| parse_lan_status(&v)).unwrap_or_default();
+        let firewall = self.call("uci", "get", json!({"config": "firewall"})).ok();
+        let paused = firewall.as_ref().map(paused_from_sections).unwrap_or_default();
+        let offload = firewall.as_ref().and_then(offload_from_sections);
         let containers = if with_docker { self.docker_ps().ok() } else { None };
-        Ok(Snapshot { hostname, model, release, uptime_s, load1, mem_total, mem_free, leases, rx_bytes, tx_bytes, wan_ip, temp_c, paused, containers })
+        // `file.read` silently cuts /proc files at 4096 bytes; command output may be 256 KiB.
+        // Asked for as rarely as the containers, the reply can be large.
+        let conntrack = if with_docker { self.exec("/bin/cat", &["/proc/net/nf_conntrack"]).ok() } else { None };
+        Ok(Snapshot { hostname, model, release, uptime_s, load1, mem_total, mem_free, leases, rx_bytes, tx_bytes, wan_ip, temp_c, paused, containers, conntrack, conntrack_asked: with_docker, lan6, offload })
     }
 
     fn reload_firewall(&self) -> Result<(), String> {
@@ -296,6 +383,74 @@ impl Client {
         Ok(if pause { "internet blocked".into() } else { "internet restored".into() })
     }
 
+    /// Internet speed measured on the router itself: by the RustyLab agent when it is installed
+    /// there, else with the programs every OpenWrt has. Both need the permission file
+    /// `deploy/openwrt/rustylab-acl.json` on the router; its patterns match these exact commands.
+    pub fn speed_test(&self, on: &mut dyn FnMut(speedtest::Event)) -> Result<speedtest::Report, String> {
+        let by_agent = |part: Part| -> Result<f32, String> {
+            let out = self.exec("/usr/bin/rustylab-os", &["--speed-test", part.id()])?;
+            let v: Value = serde_json::from_str(&out).map_err(|_| "the agent on the router is too old")?;
+            v["value"].as_f64().map(|v| v as f32).ok_or_else(|| "bad reply".into())
+        };
+        let mut agent = false;
+        speedtest::run_parts(
+            |part, _| match part {
+                Part::Latency => by_agent(part).inspect(|_| agent = true).or_else(|_| {
+                    let out = self.exec("/bin/ping", &["-c", "5", "speed.cloudflare.com"])?;
+                    parse_ping(&out).ok_or_else(|| "no answer to ping".into())
+                }),
+                _ if agent => by_agent(part),
+                Part::Download => self.fetch_down(),
+                Part::Upload => {
+                    let r = self.fetch_up();
+                    let _ = self.exec("/bin/rm", &["-f", SPEED_FILE]);
+                    r
+                }
+            },
+            on,
+        )
+        .map_err(|e| if e.starts_with("access denied") { "the router does not allow it yet, see scripts/allow-speed-test.sh".into() } else { e })
+    }
+
+    /// Runs `uclient-fetch` several times at once and gives the seconds until all are done.
+    fn fetch(&self, streams: usize, args: &[&str]) -> Result<f64, String> {
+        let params = [&["-q", "-T", "10", "-O", "/dev/null"], args].concat();
+        let began = Instant::now();
+        std::thread::scope(|s| {
+            let all: Vec<_> = (0..streams).map(|_| s.spawn(|| self.exec("/bin/uclient-fetch", &params))).collect();
+            all.into_iter().try_for_each(|h| h.join().map_err(|_| "the test broke off".to_string())?.map(|_| ()))
+        })?;
+        Ok(began.elapsed().as_secs_f64())
+    }
+
+    /// A small try first, then as much as fits in a few seconds.
+    fn fetch_down(&self) -> Result<f32, String> {
+        let get = |streams, bytes: u64| self.fetch(streams, &[&format!("{}/__down?bytes={bytes}", speedtest::DEFAULT_URL)]);
+        // starting the program and connecting is not part of the speed
+        let idle = get(1, 0)?;
+        let first = 1_000_000;
+        let took = (get(1, first)? - idle).max(0.01);
+        let bytes = step(&DOWN_STEPS, (first as f64 / took) as u64);
+        let took = (get(FETCH_STREAMS, bytes)? - idle).max(0.01);
+        Ok(speedtest::mbps(bytes * FETCH_STREAMS as u64, took))
+    }
+
+    fn fetch_up(&self) -> Result<f32, String> {
+        let send = |streams, blocks: u64| {
+            self.exec("/bin/dd", &["if=/dev/zero", &format!("of={SPEED_FILE}"), "bs=65536", &format!("count={blocks}")])?;
+            self.fetch(streams, &[&format!("--post-file={SPEED_FILE}"), &format!("{}/__up", speedtest::DEFAULT_URL)])
+        };
+        // the file and every copy being sent sit in the router's memory
+        let free = self.call("system", "info", json!({})).map(|v| parse_info(&v).3).unwrap_or(0);
+        let most = free / 16 / 65536;
+        let idle = send(1, 0)?;
+        let first = 8;
+        let took = (send(1, first)? - idle).max(0.01);
+        let blocks = step(&UP_STEPS, ((first as f64 / took) as u64).min(most));
+        let took = (send(FETCH_STREAMS, blocks)? - idle).max(0.01);
+        Ok(speedtest::mbps(blocks * 65536 * FETCH_STREAMS as u64, took))
+    }
+
     pub fn run(&self, cmd: &Cmd) -> Result<String, String> {
         match cmd {
             Cmd::Reboot => self.call("system", "reboot", json!({})).map(|_| "rebooting".into()),
@@ -310,6 +465,7 @@ impl Client {
             }
             Cmd::Pause { mac, pause } => self.set_paused(mac, *pause),
             Cmd::Docker { name, action } => self.exec("/usr/bin/docker", &[action.as_str(), name.as_str()]).map(|_| "done".into()),
+            Cmd::SpeedTest => self.speed_test(&mut |_| {}).map(|_| "done".into()),
         }
     }
 }
@@ -321,6 +477,7 @@ pub fn cmd_label(cmd: &Cmd) -> String {
         Cmd::Exec { label, .. } => label.clone(),
         Cmd::Pause { mac, pause } => format!("{} {}", if *pause { "Pause" } else { "Resume" }, mac),
         Cmd::Docker { name, action } => format!("Container {name}: {action}"),
+        Cmd::SpeedTest => "Speed test".into(),
     }
 }
 
@@ -332,11 +489,12 @@ pub struct Worker {
 }
 
 impl Worker {
-    pub fn start(url: String, user: String, pass: String, wan_dev: String, repaint: impl Fn() + Send + 'static) -> Worker {
+    pub fn start(url: String, user: String, pass: String, wan_dev: String, repaint: impl Fn() + Send + Sync + 'static) -> Worker {
         let (tx, rx) = mpsc::channel();
         let (cmd_tx, cmd_rx) = mpsc::channel::<Cmd>();
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
+        let repaint = Arc::new(repaint);
         std::thread::spawn(move || {
             let mut c = Client::new(&url, &user, &pass, &wan_dev);
             let mut logged = false;
@@ -365,6 +523,17 @@ impl Worker {
                 let until = Instant::now() + Duration::from_secs(1);
                 while Instant::now() < until && !flag.load(Ordering::Relaxed) {
                     if let Ok(cmd) = cmd_rx.recv_timeout(Duration::from_millis(100)) {
+                        if cmd == Cmd::SpeedTest {
+                            // takes a while: own login, so polling goes on
+                            let mut c = Client::new(&url, &user, &pass, &wan_dev).patient();
+                            let (tx, repaint) = (tx.clone(), repaint.clone());
+                            std::thread::spawn(move || {
+                                let mut on = |e| { let _ = tx.send(Msg::Speed(e)); repaint(); };
+                                let r = c.login().and_then(|_| c.speed_test(&mut on));
+                                on(speedtest::Event::Done(r));
+                            });
+                            continue;
+                        }
                         let r = c.run(&cmd);
                         let _ = tx.send(Msg::Done(cmd_label(&cmd), r));
                         repaint();
@@ -397,12 +566,38 @@ impl Drop for Worker {
 pub const MOCK_USER: &str = "root";
 pub const MOCK_PASS: &str = "rustylab";
 
+/// Three connections of the pretend router's devices, in the kernel's format.
+const MOCK_CONNTRACK: &str = "ipv4     2 tcp      6 7440 ESTABLISHED src=192.168.1.10 dst=198.51.100.20 sport=51514 dport=443 packets=120 bytes=18400 src=198.51.100.20 dst=203.0.113.77 sport=443 dport=51514 packets=310 bytes=412000 [ASSURED] mark=0 use=2\n\
+ipv4     2 udp      17 25 src=192.168.1.21 dst=192.0.2.53 sport=40000 dport=53 packets=1 bytes=71 src=192.0.2.53 dst=203.0.113.77 sport=53 dport=40000 packets=1 bytes=87 mark=0 use=2\n\
+ipv4     2 tcp      6 431999 ESTABLISHED src=192.168.1.12 dst=203.0.113.200 sport=44210 dport=80 packets=40 bytes=3900 src=203.0.113.200 dst=203.0.113.77 sport=80 dport=44210 packets=55 bytes=61000 [ASSURED] mark=0 use=2\n";
+
 /// Everything the pretend router remembers, so tests can see what was asked of it.
 #[derive(Default)]
 pub struct MockState {
     pub rules: Vec<String>,
+    pub offload: bool,
     pub containers: Vec<(String, bool)>,
     pub log: Vec<String>,
+    /// The agent is installed on the router.
+    pub agent: bool,
+    /// The speed test permission file is missing.
+    pub deny_speed: bool,
+    /// Size of the upload file, while it exists.
+    pub speed_file: Option<u64>,
+    /// Added to every transfer of the speed test, for a router that is slow to start programs.
+    pub speed_delay: Duration,
+}
+
+/// How long a pretend transfer takes: 100 Mbps down and 40 Mbps up for each connection.
+fn mock_delay(req: &Value, st: &Mutex<MockState>) -> Duration {
+    let args = &req["params"][3];
+    if args["command"] != "/bin/uclient-fetch" { return Duration::ZERO; }
+    let url = args["params"].as_array().and_then(|a| a.last()).and_then(|u| u.as_str()).unwrap_or("");
+    let secs = match url.split_once("bytes=") {
+        Some((_, n)) => n.parse::<f64>().unwrap_or(0.0) / 12.5e6,
+        None => st.lock().unwrap().speed_file.unwrap_or(0) as f64 / 5.0e6,
+    };
+    Duration::from_secs_f64(secs.min(10.0)) + st.lock().unwrap().speed_delay
 }
 
 fn mock_reply(req: &Value, started: Instant, st: &Mutex<MockState>) -> Value {
@@ -436,7 +631,27 @@ fn mock_reply(req: &Value, started: Instant, st: &Mutex<MockState>) -> Value {
             let cmd = args["command"].as_str().unwrap_or("").to_string();
             let params: Vec<String> = args["params"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
             s.log.push(format!("exec {} {}", cmd, params.join(" ")));
-            if cmd.ends_with("docker") {
+            let speed = params.iter().any(|p| p.contains("speed"));
+            if speed && s.deny_speed {
+                json!([6])
+            } else if cmd == "/usr/bin/rustylab-os" {
+                match params.get(1).map(|x| x.as_str()) {
+                    _ if !s.agent => json!([4]),
+                    Some("latency") => json!([0, {"code": 0, "stdout": "{\"value\":9.5}"}]),
+                    Some("download") => json!([0, {"code": 0, "stdout": "{\"value\":512.0}"}]),
+                    _ => json!([0, {"code": 1, "stderr": "the test server answered 500"}]),
+                }
+            } else if cmd == "/bin/ping" {
+                json!([0, {"code": 0, "stdout": "5 packets transmitted\nround-trip min/avg/max = 11.000/12.500/14.000 ms\n"}])
+            } else if cmd == "/bin/dd" {
+                s.speed_file = params.last().and_then(|p| p.strip_prefix("count=")).and_then(|n| n.parse::<u64>().ok()).map(|n| n * 65536);
+                json!([0, {"code": 0}])
+            } else if cmd == "/bin/rm" {
+                s.speed_file = None;
+                json!([0, {"code": 0}])
+            } else if cmd == "/bin/cat" && params == ["/proc/net/nf_conntrack"] {
+                json!([0, {"code": 0, "stdout": MOCK_CONNTRACK}])
+            } else if cmd.ends_with("docker") {
                 match params.first().map(|x| x.as_str()) {
                     Some("ps") => {
                         let text: String = s.containers.iter().map(|(n, up)| format!("{n}|example/{n}|{}|0.0.0.0:8080->8080/tcp|{}\n", if *up { "running" } else { "exited" }, if *up { "Up 3 hours" } else { "Exited (0) 1 hour ago" })).collect();
@@ -465,6 +680,7 @@ fn mock_reply(req: &Value, started: Instant, st: &Mutex<MockState>) -> Value {
             let tx = 900_000_000u64 + (secs * 1_000_000.0 * wob) as u64;
             json!([0, {"up": true, "statistics": {"rx_bytes": rx, "tx_bytes": tx}}])
         }
+        ("network.interface.lan", "status") => json!([0, {"up": true, "ipv6-prefix-assignment": [{"address": "2001:db8:77:10::", "mask": 60, "local-address": {"address": "2001:db8:77:10::1", "mask": 60}}]}]),
         ("network.interface.wan", "status") => json!([0, {"up": true, "ipv4-address": [{"address": "203.0.113.77", "mask": 24}]}]),
         ("network.interface.wan", m @ ("up" | "down")) => {
             s.log.push(format!("wan {m}"));
@@ -472,6 +688,7 @@ fn mock_reply(req: &Value, started: Instant, st: &Mutex<MockState>) -> Value {
         }
         ("uci", "get") => {
             let mut values = serde_json::Map::new();
+            values.insert("cfg01".into(), json!({".type": "defaults", "flow_offloading": if s.offload { "1" } else { "0" }}));
             for r in &s.rules {
                 values.insert(r.clone(), json!({".type": "rule", "name": r, "target": "REJECT"}));
             }
@@ -523,7 +740,10 @@ fn handle(mut s: TcpStream, started: Instant, st: Arc<Mutex<MockState>>) {
         return;
     }
     let out = match serde_json::from_slice::<Value>(&body) {
-        Ok(req) => mock_reply(&req, started, &st).to_string(),
+        Ok(req) => {
+            std::thread::sleep(mock_delay(&req, &st));
+            mock_reply(&req, started, &st).to_string()
+        }
         Err(_) => json!({"error": {"message": "bad json"}}).to_string(),
     };
     let _ = write!(
@@ -604,6 +824,40 @@ mod tests {
     }
 
     #[test]
+    fn reads_the_lan_prefixes() {
+        let text = "4: br-lan    inet6 2001:db8:1:10::1/60 scope global dynamic \\       valid_lft 100sec\n4: br-lan    inet6 fd00:1::1/60 scope global \\ x\n4: br-lan    inet6 fe80::1/64 scope link\n4: br-lan    inet6 2001:db8:1:10::2/128 scope global\n5: x    inet6 nonsense/64\n";
+        assert_eq!(parse_ip6_prefixes(text), vec!["2001:db8:1:10::".parse::<Ipv6Addr>().unwrap()]);
+        let v = json!({"ipv6-address": [{"address": "2001:db8:5::7", "mask": 64}], "ipv6-prefix-assignment": [{"address": "2001:db8:6::", "mask": 64}, {"address": "fd00::", "mask": 64}]});
+        assert_eq!(parse_lan_status(&v), vec!["2001:db8:5::".parse::<Ipv6Addr>().unwrap(), "2001:db8:6::".parse().unwrap()]);
+        assert!(parse_lan_status(&json!(null)).is_empty());
+    }
+
+    #[test]
+    fn notices_flow_offloading() {
+        assert!(parse_uci_offload("firewall.@defaults[0].input='ACCEPT'\nfirewall.@defaults[0].flow_offloading='1'\n"));
+        assert!(parse_uci_offload("firewall.cfg01e63d.flow_offloading='1'"));
+        assert!(!parse_uci_offload("firewall.cfg01.flow_offloading='0'\nfirewall.cfg01.flow_offloading_hw='1'\n"));
+        assert_eq!(offload_from_sections(&json!({})), None);
+        let (addr, st) = serve_mock_state("127.0.0.1:0").unwrap();
+        let c = logged_in(addr);
+        assert_eq!(c.snapshot(false).unwrap().offload, Some(false));
+        st.lock().unwrap().offload = true;
+        assert_eq!(c.snapshot(false).unwrap().offload, Some(true));
+    }
+
+    #[test]
+    fn a_failed_table_read_does_not_keep_the_old_table() {
+        let with = |table: Option<&str>, asked| Snapshot { conntrack: table.map(String::from), conntrack_asked: asked, ..Default::default() };
+        let mut r = Real::new(with(Some("a"), true));
+        r.update(with(None, false), Instant::now());
+        assert_eq!(r.snap.conntrack.as_deref(), Some("a"));
+        r.update(with(None, true), Instant::now());
+        assert_eq!(r.snap.conntrack, None);
+        r.update(with(None, false), Instant::now());
+        assert_eq!(r.snap.conntrack, None);
+    }
+
+    #[test]
     fn rate_math_and_counter_reset() {
         // 1,000,000 bytes in one second is 8 Mbps
         let (u, d) = rate_mbps(0, 1_000_000, 1.0, 0, 2_000_000);
@@ -623,6 +877,9 @@ mod tests {
         assert!(s.rx_bytes > 0);
         assert_eq!(s.wan_ip.as_deref(), Some("203.0.113.77"));
         assert_eq!(s.temp_c, Some(46.0));
+        assert_eq!(s.lan6, vec!["2001:db8:77:10::".parse::<Ipv6Addr>().unwrap()]);
+        let flows = crate::traffic::conntrack::parse(s.conntrack.as_deref().expect("connection table"));
+        assert_eq!(flows.len(), 3);
         assert_eq!(s.containers.as_ref().map(|c| c.len()), Some(3));
         let mut bad = Client::new(&url, "root", "wrong", "eth0");
         assert!(bad.login().unwrap_err().contains("denied"));
@@ -659,6 +916,81 @@ mod tests {
         for want in ["wan down", "wan up", "exec /etc/init.d/dnsmasq restart", "reboot"] {
             assert!(log.contains(want), "missing {want} in {log}");
         }
+    }
+
+    #[test]
+    fn speed_test_with_the_programs_every_router_has() {
+        let (addr, st) = serve_mock_state("127.0.0.1:0").unwrap();
+        let mut seen = Vec::new();
+        let r = logged_in(addr).speed_test(&mut |e| seen.push(e)).unwrap();
+        assert_eq!(r.latency_ms, Some(12.5));
+        // four connections at 100 and 40 Mbps each; a busy computer only makes it slower
+        let (d, u) = (r.down_mbps.unwrap(), r.up_mbps.unwrap());
+        assert!(d > 150.0 && d < 450.0, "{d}");
+        assert!(u > 60.0 && u < 200.0, "{u}");
+        assert_eq!(seen.len(), 3);
+        assert_eq!(st.lock().unwrap().speed_file, None, "the upload file must be removed");
+    }
+
+    #[test]
+    fn speed_test_by_the_agent_keeps_a_missing_upload_missing() {
+        let (addr, st) = serve_mock_state("127.0.0.1:0").unwrap();
+        st.lock().unwrap().agent = true;
+        let r = logged_in(addr).speed_test(&mut |_| {}).unwrap();
+        assert_eq!((r.latency_ms, r.down_mbps, r.up_mbps), (Some(9.5), Some(512.0), None));
+        assert!(r.problem.unwrap().contains("500"));
+        assert!(!st.lock().unwrap().log.iter().any(|l| l.contains("uclient-fetch")));
+    }
+
+    #[test]
+    fn speed_test_without_permission_says_what_to_do() {
+        let (addr, st) = serve_mock_state("127.0.0.1:0").unwrap();
+        st.lock().unwrap().deny_speed = true;
+        assert!(logged_in(addr).speed_test(&mut |_| {}).unwrap_err().contains("allow-speed-test"));
+    }
+
+    /// The permission file must name exactly the commands the test starts.
+    #[test]
+    fn permission_file_covers_every_speed_test_command() {
+        let acl: Value = serde_json::from_str(include_str!("../deploy/openwrt/rustylab-acl.json")).unwrap();
+        let allowed: Vec<String> = acl["rustylab-speed-test"]["write"]["file"].as_object().unwrap().keys().cloned().collect();
+        let (addr, st) = serve_mock_state("127.0.0.1:0").unwrap();
+        logged_in(addr).speed_test(&mut |_| {}).unwrap();
+        st.lock().unwrap().agent = true;
+        logged_in(addr).speed_test(&mut |_| {}).unwrap();
+        for l in st.lock().unwrap().log.iter().filter_map(|l| l.strip_prefix("exec ")) {
+            assert!(allowed.iter().any(|a| l == a), "not allowed: {l}");
+        }
+        // sizes depend on the line, so check all of them; a wildcard would allow extra arguments
+        assert!(!allowed.iter().any(|a| a.contains('*')));
+        for n in DOWN_STEPS { assert!(allowed.iter().any(|a| a.ends_with(&format!("bytes={n}"))), "{n}"); }
+        for n in UP_STEPS { assert!(allowed.iter().any(|a| a.ends_with(&format!("count={n}"))), "{n}"); }
+        assert_eq!((step(&UP_STEPS, 0), step(&UP_STEPS, 31), step(&UP_STEPS, 999)), (4, 16, 128));
+    }
+
+    #[test]
+    fn the_worker_keeps_polling_during_a_speed_test() {
+        let (addr, st) = serve_mock_state("127.0.0.1:0").unwrap();
+        // at least four transfers one after another, so longer than the second between two polls
+        st.lock().unwrap().speed_delay = Duration::from_millis(700);
+        let w = Worker::start(format!("http://{addr}"), MOCK_USER.into(), MOCK_PASS.into(), "eth0".into(), || {});
+        w.send(Cmd::SpeedTest);
+        let (mut started, mut polls) = (false, 0);
+        loop {
+            match w.rx.recv_timeout(Duration::from_secs(20)).expect("an answer") {
+                Msg::Speed(speedtest::Event::Progress(..)) => started = true,
+                Msg::Speed(speedtest::Event::Done(r)) => break assert!(r.unwrap().up_mbps.is_some()),
+                Msg::Snapshot(r) => { r.unwrap(); if started { polls += 1; } }
+                Msg::Done(..) => {}
+            }
+        }
+        assert!(polls >= 1, "no poll while the test ran");
+    }
+
+    #[test]
+    fn reads_the_ping_summary() {
+        assert_eq!(parse_ping("64 bytes from 192.0.2.1\nround-trip min/avg/max = 16.426/17.036/17.466 ms\n"), Some(17.036));
+        assert_eq!(parse_ping("5 packets transmitted, 0 packets received, 100% packet loss\n"), None);
     }
 
     #[test]
