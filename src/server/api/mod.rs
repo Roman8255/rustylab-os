@@ -2,23 +2,110 @@
 //! its own. What the router cannot tell is said with `"available": false` and a `"reason"`,
 //! never with an invented value.
 //!
-//! These run when someone asks, not in the once-a-second sampling, so they must keep a short
-//! cache of their own and use `Runner::run_limited`.
+//! These run when someone asks, not in the once-a-second sampling, so they keep a short
+//! cache of their own and use `Runner::run_limited`. What a command printed is never passed on
+//! or logged: Wi-Fi status and error texts can contain passwords. Answers are built from named
+//! fields, reasons are fixed texts.
 
 mod network;
 mod system;
+#[cfg(test)]
+mod testing;
 
 use super::http::Reply;
-use super::Shared;
-use serde_json::Value;
-use std::sync::Arc;
+use super::{Host, Shared};
+use serde_json::{json, Value};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 pub(super) type Answer = Result<Reply, (u16, String)>;
 
+/// How long an answer of the router is good for.
+const FRESH: Duration = Duration::from_secs(5);
+
+/// What these requests remember between two calls.
+#[derive(Default)]
+pub(super) struct State {
+    network: network::State,
+    system: system::State,
+}
+
+impl State {
+    /// Something on the router was changed: the next answers must be read again.
+    pub(super) fn changed(&self) {
+        self.network.firewall.clear();
+        self.system.services.clear();
+    }
+}
+
 pub(super) fn get(sh: &Arc<Shared>, path: &str, query: &str) -> Option<Answer> {
-    network::get(sh, path, query).or_else(|| system::get(sh, path, query))
+    network::get(sh, path).or_else(|| system::get(sh, path, query))
 }
 
 pub(super) fn post(sh: &Arc<Shared>, path: &str, body: &Value) -> Option<Result<(), String>> {
-    network::post(sh, path, body).or_else(|| system::post(sh, path, body))
+    system::post(sh, path, body)
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// One answer, kept for `FRESH`. Failures are kept too. Its own lock is held while the router is
+/// asked, so several people asking at once start the command once.
+struct Cache<T> {
+    kept: Mutex<Option<(Instant, u32, T)>>,
+    /// Counts the changes. An answer read before the latest one is not used again.
+    round: AtomicU32,
+}
+
+impl<T> Default for Cache<T> {
+    fn default() -> Self {
+        Cache { kept: Mutex::new(None), round: AtomicU32::new(0) }
+    }
+}
+
+impl<T: Clone> Cache<T> {
+    fn get(&self, read: impl FnOnce() -> T) -> T {
+        let mut kept = lock(&self.kept);
+        let round = self.round.load(Ordering::SeqCst);
+        if let Some((at, r, v)) = kept.as_ref() {
+            if *r == round && at.elapsed() < FRESH {
+                return v.clone();
+            }
+        }
+        *kept = None; // not both the old and the new answer in memory
+        let v = read();
+        *kept = Some((Instant::now(), round, v.clone()));
+        v
+    }
+
+    /// Never waits, also while a slow command is being answered.
+    fn clear(&self) {
+        self.round.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+fn unavailable(reason: &str) -> Value {
+    json!({"available": false, "reason": reason})
+}
+
+/// Why a command gave nothing, without a word of what it printed.
+fn reason(error: &str, missing: &'static str) -> &'static str {
+    if error.contains("did not finish in time") {
+        "The router did not answer in time."
+    } else if error.contains("too long") {
+        "The router's answer is too long."
+    } else {
+        missing
+    }
+}
+
+/// `ubus call`. `missing` is the reason given when the router does not know the object.
+fn ubus(host: &Host, object: &str, method: &str, args: Option<&Value>, time: Duration, missing: &'static str) -> Result<Value, &'static str> {
+    let text = args.map(Value::to_string);
+    let mut list = vec!["call", object, method];
+    list.extend(text.as_deref());
+    let out = host.runner.run_limited("ubus", &list, time, 1 << 20).map_err(|e| reason(&e, missing))?;
+    serde_json::from_str::<Value>(&out).ok().filter(Value::is_object).ok_or("The router's answer could not be read.")
 }

@@ -1,0 +1,2 @@
+luci-app-firewall-26.358.38238~4f54d58 noarch {feeds/luci/applications/luci-app-firewall} (Apache-2.0) [upgradable from: luci-app-firewall-26.351.65177~4574ce5]
+busybox-1.37.0-r6 x86_64 {feeds/base/utils/busybox} (GPL-2.0) [upgradable from: busybox-1.37.0-r5]
