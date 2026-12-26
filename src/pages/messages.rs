@@ -1,0 +1,167 @@
+//! Finished English sentences from the parts without a window (`openwrt`, `connect`), translated
+//! where they are drawn. They arrive with their values filled in, so they are matched against
+//! the templates below; the templates are the translation keys. An unknown text stays as it is.
+use crate::i18n::{tr, trf};
+
+const TEMPLATES: &[&str] = &[
+    // openwrt.rs
+    "cannot reach router: {}",
+    "router refused: {}",
+    "access denied (wrong password or missing permission)",
+    "not available on this router",
+    "ubus error code {}",
+    "bad reply",
+    "login failed",
+    "{} exited with code {}",
+    // connect/
+    "cannot reach the router: {}",
+    "cannot reach the router",
+    "cannot read the answer: {}",
+    "cannot find {}: {}",
+    "cannot find {}",
+    "the router address is not valid",
+    "the router address is missing",
+    "router address is missing",
+    "bad router address: {}",
+    "no supported router was recognised at this address",
+    "the reply from the router could not be read",
+    "the router's answer could not be read",
+    "the router's reply broke off: {}",
+    "the router did not answer the request",
+    "the router wants a login (set a user and password)",
+    // UPnP
+    "give the router's address alone, or the full http:// address of its description",
+    "the router did not hand out its UPnP description",
+    "this device offers no UPnP internet gateway service",
+    "the router answered none of the UPnP requests",
+    "UPnP discovery failed: {}",
+    "no UPnP answer from the router (is UPnP switched on?); you can also give the description URL",
+    // TP-Link
+    "HTTPS is not supported for TP-Link yet; give the address without https://",
+    "the router password is missing",
+    "the password is too long for this router's key",
+    "the router's web page only answers over HTTPS, which is not supported yet",
+    "this TP-Link firmware uses a login this connector does not support",
+    "this TP-Link firmware uses a login this connector does not support (2048-bit key)",
+    "the router refused the login: check the password",
+    "the router refused the login: check the password ({} attempts left)",
+    "the router did not accept the login; this TP-Link firmware uses a login this connector does not support, or someone else is signed in",
+    // Huawei LTE
+    "HTTPS routers are not supported",
+    "the router does not support this request (not a HiLink device?)",
+    "the router answered error {}",
+    "the router answered HTTP {} (HTTPS only, or not a HiLink device?)",
+    "the router answered HTTP {} (not a HiLink device?)",
+    "the answer is not HiLink XML (not a HiLink device?)",
+    "this router uses a login method that is not supported yet",
+    "someone else is logged in to the router; try again later",
+    "the router refused the login: {}",
+    "wrong user or password",
+    "too many attempts, wait before trying again",
+    "error {}",
+    "the router reported nothing",
+    // Huawei fibre
+    "the router refused the sign-in (check user and password, and close its web page if it is open)",
+    "this is not the sign-in page of a Huawei fibre unit",
+    "the router has locked sign-in for a while after wrong passwords",
+    "the router did not give a sign-in token",
+    "signed in, but the pages of this firmware were not understood (see the log)",
+    "the router ends the session right away (is its web page open elsewhere?)",
+    // SNMP
+    "no SNMP reply: is SNMP v2c enabled on the router, and is the community string right?",
+    "the router has no SNMP service on that port",
+    "SNMP network error: {}",
+    "the router answers SNMP but shows no system information to this community",
+    "malformed SNMP reply",
+];
+
+/// The parts of `text` that stand in the holes of `template`.
+fn holes<'a>(template: &str, text: &'a str) -> Option<Vec<&'a str>> {
+    let mut parts = template.split("{}");
+    let mut rest = text.strip_prefix(parts.next()?)?;
+    let parts: Vec<&str> = parts.collect();
+    let mut found = Vec::new();
+    for (i, part) in parts.iter().enumerate() {
+        let end = if i + 1 == parts.len() { rest.strip_suffix(part)?.len() } else { rest.find(part)? };
+        found.push(&rest[..end]);
+        rest = &rest[end + part.len()..];
+    }
+    rest.is_empty().then_some(found)
+}
+
+/// Translates an error of a router.
+pub fn error(text: &str) -> String {
+    // the most exact template wins: "cannot find {}: {}" before "cannot find {}"
+    let best = TEMPLATES.iter().filter_map(|t| Some((t, holes(t, text)?))).max_by_key(|(t, _)| t.replace("{}", "").len());
+    let Some((template, values)) = best else { return text.into() };
+    let values: Vec<String> = values.into_iter().map(error).collect();
+    trf(template, &values.iter().map(String::as_str).collect::<Vec<_>>())
+}
+
+/// Translates what `openwrt::cmd_label` calls a command. Names and addresses in it stay.
+pub fn command(label: &str) -> String {
+    for (start, text) in [("Pause ", "Pause internet"), ("Resume ", "Resume internet")] {
+        if let Some(mac) = label.strip_prefix(start) {
+            return format!("{} ({mac})", tr(text));
+        }
+    }
+    if let Some((name, action)) = label.strip_prefix("Container ").and_then(|l| l.rsplit_once(": ")) {
+        let action = match action {
+            "start" => tr("Start"),
+            "stop" => tr("Stop"),
+            "restart" => tr("Restart"),
+            other => other.into(),
+        };
+        return format!("{action} ({name})");
+    }
+    tr(label)
+}
+
+/// What to say when the router has carried out a command, or has not.
+pub fn done(label: &str, result: &Result<String, String>) -> String {
+    match result {
+        Ok(_) if label == super::console::SNAPSHOT => trf("Settings saved on the router in {}. Lost when it restarts.", &[super::console::SNAPSHOT_FILE]),
+        Ok(_) => trf("{}: done on the router", &[&command(label)]),
+        Err(e) => trf("{} failed: {}", &[&command(label), &error(e)]),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::openwrt::{cmd_label, Cmd};
+
+    #[test]
+    fn every_template_is_translated() {
+        for i in 1..crate::i18n::LANGS.len() {
+            crate::i18n::set(i);
+            for t in TEMPLATES {
+                assert_ne!(tr(t), *t, "{}", crate::i18n::LANGS[i].code);
+            }
+        }
+    }
+
+    #[test]
+    fn errors_are_translated_with_their_values() {
+        assert_eq!(error("cannot find gw: no address"), "cannot find gw: no address");
+        crate::i18n::set(1);
+        let shown = error("the router refused the login: wrong user or password");
+        assert!(shown.contains(&tr("wrong user or password")) && !shown.contains("refused"), "{shown}");
+        assert!(error("cannot reach router: timeout 7").ends_with("timeout 7"));
+        assert!(error("cannot find gw: no address").contains("gw: no address"));
+        assert_eq!(error("something new"), "something new");
+        assert_eq!(error(""), "");
+    }
+
+    #[test]
+    fn commands_are_translated_but_not_the_names_in_them() {
+        crate::i18n::set(1);
+        let of = |c: Cmd| command(&cmd_label(&c));
+        assert_eq!(of(Cmd::Reboot), tr("Restart gateway"));
+        assert_eq!(of(Cmd::ReconnectWan), tr("Reconnect WAN"));
+        assert_eq!(of(Cmd::Pause { mac: "02:00:00:00:00:01".into(), pause: true }), "Pozastaviť internet (02:00:00:00:00:01)");
+        assert_eq!(of(Cmd::Docker { name: "Console".into(), action: "stop".into() }), "Zastaviť (Console)");
+        assert!(done(super::super::console::SNAPSHOT, &Ok(String::new())).contains("/tmp/"));
+        assert!(done("Restart gateway", &Err("bad reply".into())).contains(&tr("bad reply")));
+    }
+}
