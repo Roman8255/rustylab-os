@@ -36,10 +36,10 @@ nf_conntrack ──> conntrack::parse ──> Flow ──> Connections
 |---|---|
 | `GET /api/traffic/status` | `{"running","iface","preset":{"kind","value"},"home6":[..],"error","count","next_seq","dropped"}` |
 | `POST /api/traffic` `{"action":"start"\|"stop"\|"clear"}`, with `start` optionally `"preset":"all"\|"device"\|"dns"\|"port"` and `"value"` | `{"ok"}` |
-| `GET /api/traffic/packets?since=&filter=&limit=` | `{"next","packets":[{"seq","t_us","len","src","dst","proto","info"}]}` |
+| `GET /api/traffic/packets?since=&filter=&limit=` | `{"next","packets":[{"seq","t_us","len","src","dst","src_name","dst_name","proto","info"}]}` |
 | `GET /api/traffic/packet?seq=` | `{"seq","layers":[{"name","range","fields":[{"name","value","range"}]}],"hex"}` |
 | `GET /api/traffic/pcap?since=&limit=` | pcap file; header `X-Next-Seq` |
-| `GET /api/traffic/flows` | `{"source":"capture"\|"conntrack","flows":[..],"devices":[..],"protocols":[..]}` |
+| `GET /api/traffic/flows` | `{"source":"capture"\|"conntrack","flows":[..],"devices":[..],"protocols":[..]}`; flows and devices carry `hostname` from the DHCP leases |
 
 ## Safety and limits
 
@@ -57,6 +57,7 @@ nf_conntrack ──> conntrack::parse ──> Flow ──> Connections
 
 ## Known limits
 
+* Device names in the agent's answers come from DHCP leases (IPv4), so IPv6 addresses stay unnamed.
 * Public IPv6 addresses count as home when the router reports their /64 on the LAN (agent:
   `ip -6 addr`, ubus: `network.interface.lan status`) or a neighbor-discovery message from
   that network was captured. A pcap file has only the latter.

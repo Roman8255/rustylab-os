@@ -448,6 +448,13 @@ impl Shared {
         self.traffic.store.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Device names from the DHCP leases, by address. Call without the store's lock.
+    fn lease_names(&self) -> HashMap<String, String> {
+        let s = self.status.lock().unwrap_or_else(|e| e.into_inner());
+        // a lease without a name carries the address in its place
+        s.leases.iter().filter(|l| l.hostname != l.ip).map(|l| (l.ip.clone(), l.hostname.clone())).collect()
+    }
+
     fn traffic_packets(&self, q: &HashMap<String, String>) -> Result<Reply, (u16, String)> {
         let since: u64 = number(q, "since")?.unwrap_or(0);
         let limit = number::<usize>(q, "limit")?.unwrap_or(DEFAULT_LIST).clamp(1, MAX_LIST);
@@ -456,6 +463,7 @@ impl Shared {
             return Err((400, "filter is too long".into()));
         }
         let filter = Filter::parse(text).map_err(|e| (400, e))?;
+        let names = self.lease_names();
         let store = self.store();
         let mut list = Vec::new();
         let mut next = store.next_seq();
@@ -467,7 +475,9 @@ impl Shared {
             }
             scanned = p.seq + 1;
             if filter.matches(p) {
-                list.push(json!({"seq": p.seq, "t_us": p.raw.ts_us, "len": p.raw.orig_len, "src": p.d.src(), "dst": p.d.dst(),
+                let (src, dst) = (p.d.src(), p.d.dst());
+                list.push(json!({"seq": p.seq, "t_us": p.raw.ts_us, "len": p.raw.orig_len, "src_name": names.get(&src),
+                    "dst_name": names.get(&dst), "src": src, "dst": dst,
                     "proto": p.d.proto.label(), "info": p.d.info}));
             }
         }
@@ -509,6 +519,7 @@ impl Shared {
 
     /// From the captured packets, or from the kernel's table when nothing was captured.
     fn traffic_flows(&self) -> Reply {
+        let names = self.lease_names();
         let store = self.store();
         let mut list = store.flows();
         let mut protocols = store.protocols();
@@ -524,12 +535,21 @@ impl Shared {
         let devices: Vec<Value> = flows::by_device(&list)
             .iter()
             .map(|d| {
-                let names: Vec<Value> = d.names.iter().take(20).map(|(n, b)| json!({"name": n, "bytes": b})).collect();
-                json!({"ip": d.ip.to_string(), "up": d.up, "down": d.down, "flows": d.flows, "names": names})
+                let talked: Vec<Value> = d.names.iter().take(20).map(|(n, b)| json!({"name": n, "bytes": b})).collect();
+                let ip = d.ip.to_string();
+                json!({"hostname": names.get(&ip), "ip": ip, "up": d.up, "down": d.down, "flows": d.flows, "names": talked})
             })
             .collect();
         let protocols: Vec<Value> = protocols.iter().map(|(p, n, b)| json!({"proto": p.label(), "packets": n, "bytes": b})).collect();
-        let list: Vec<Value> = list.iter().take(MAX_FLOWS).map(flow_json).collect();
+        let list: Vec<Value> = list
+            .iter()
+            .take(MAX_FLOWS)
+            .map(|f| {
+                let mut v = flow_json(f);
+                v["hostname"] = json!(names.get(&f.local.to_string()));
+                v
+            })
+            .collect();
         Reply::json(json!({"source": source, "flows": list, "devices": devices, "protocols": protocols}))
     }
 
@@ -786,7 +806,6 @@ function chart(h){
 }
 function el(tag,text,cls){const e=document.createElement(tag);if(text!=null)e.textContent=text;if(cls)e.className=cls;return e}
 function td(t,cls){return el("td",t==null?"—":t,cls)}
-let leases=[];
 async function load(){
   let j;try{j=await(await fetch("/api/status")).json()}catch(e){return}
   $("host").textContent=j.hostname||"RustyLab";$("model").textContent=j.model||"-";
@@ -795,7 +814,6 @@ async function load(){
   $("mem").textContent=j.mem_total?Math.round((1-j.mem_free/j.mem_total)*100)+"% of "+(j.mem_total/1e9).toFixed(1)+" GB":"-";
   $("temp").textContent=j.temp_c==null?"-":j.temp_c.toFixed(0)+" °C";
   $("rup").textContent="↑ "+rate(j.rate.up);$("rdown").textContent="↓ "+rate(j.rate.down);chart(j.history);
-  leases=j.leases;
   const tb=$("clients");tb.replaceChildren();
   for(const l of j.leases){const tr=document.createElement("tr");tr.append(td(l.hostname),td(l.ip),td(l.mac));
     const t=document.createElement("td"),b=document.createElement("button");b.textContent=l.paused?"Resume internet":"Pause internet";
@@ -820,7 +838,8 @@ const MAX_ROWS=1000;
 let tab="packets",since=0,epoch=0,busy=false,picked=null;
 const bytes=v=>v==null?"—":v>=1e9?(v/1e9).toFixed(2)+" GB":v>=1e6?(v/1e6).toFixed(1)+" MB":v>=1e3?(v/1e3).toFixed(1)+" KB":v+" B";
 const updown=(u,d)=>{const s=el("span");s.append(el("span","↑ "+bytes(u),"up")," ",el("span","↓ "+bytes(d),"down"));return s};
-const device=ip=>{const l=leases.find(l=>l.ip===ip);return l?l.hostname:ip};
+// name and address when a lease has a name, otherwise just the address
+const named=(n,ip)=>n?n+" ("+ip+")":ip;
 const visible=()=>!$("traffic").hidden&&!document.hidden;
 function resetList(){epoch++;since=0;picked=null;$("plist").replaceChildren();$("detail").hidden=true}
 async function getJson(path){const r=await fetch(path);let j={};try{j=await r.json()}catch(e){}
@@ -838,7 +857,7 @@ async function act(action){
 }
 function clock(us){const d=new Date(us/1000),p=(n,w)=>String(n).padStart(w||2,"0");
   return p(d.getHours())+":"+p(d.getMinutes())+":"+p(d.getSeconds())+"."+p(d.getMilliseconds(),3)}
-function row(p){const tr=el("tr");tr.append(td(p.seq),td(clock(p.t_us)),td(p.src),td(p.dst),td(p.proto),td(p.len),td(p.info));
+function row(p){const tr=el("tr");tr.append(td(p.seq),td(clock(p.t_us)),td(named(p.src_name,p.src)),td(named(p.dst_name,p.dst)),td(p.proto),td(p.len),td(p.info));
   if(p.seq===picked)tr.className="sel";
   tr.onclick=()=>{for(const o of $("plist").querySelectorAll("tr.sel"))o.className="";tr.className="sel";show(p.seq)};return tr}
 async function packets(){
@@ -882,7 +901,7 @@ function connections(j){
   const box=$("groups");box.replaceChildren();
   if(!j.flows.length){box.append(el("p","No connections to show.","muted"));return}
   for(const d of j.devices){
-    const g=el("div",null,"group"),h=el("h3",device(d.ip)+" · "+d.ip+" · "+d.flows+" connections ");h.append(updown(d.up,d.down));
+    const g=el("div",null,"group"),h=el("h3",(d.hostname?d.hostname+" · ":"")+d.ip+" · "+d.flows+" connections ");h.append(updown(d.up,d.down));
     const rows=j.flows.filter(f=>f.local===d.ip).map(f=>[f.name||f.remote,f.remote_port||null,f.proto==="Other"?f.transport:f.proto,f.state||null,
       el("span","↑ "+bytes(f.up),"up"),el("span","↓ "+bytes(f.down),"down"),f.packets]);
     g.append(h,table(["Host","Port","Protocol","State","Upload","Download","Packets"],rows));box.append(g)}
@@ -892,7 +911,7 @@ function statistics(j){
   const total=j.protocols.reduce((a,p)=>a+p.bytes,0);
   fill("sprotos",["Protocol","Packets","Bytes","Share"],j.protocols.map(p=>{const pc=total?p.bytes/total*100:0,w=el("div"),bar=el("div",null,"share");
     bar.style.width=Math.max(1,pc)+"px";w.append(el("span",pc.toFixed(1)+" %"),bar);return[p.proto,p.packets,bytes(p.bytes),w]}),"Protocol shares need a capture.");
-  fill("sdevices",["Device","Connections","Traffic"],j.devices.slice(0,10).map(d=>[device(d.ip),d.flows,updown(d.up,d.down)]),"No devices seen.");
+  fill("sdevices",["Device","Connections","Traffic"],j.devices.slice(0,10).map(d=>[d.hostname||d.ip,d.flows,updown(d.up,d.down)]),"No devices seen.");
   const names=new Map();for(const d of j.devices)for(const n of d.names)names.set(n.name,(names.get(n.name)||0)+n.bytes);
   fill("snames",["Name","Bytes"],[...names].sort((a,b)=>b[1]-a[1]).slice(0,15).map(([n,b])=>[n,bytes(b)]),"No names seen yet.");
 }
@@ -1193,6 +1212,18 @@ mod tests {
         )
         .unwrap();
         assert_eq!(get_json(addr, "/api/traffic/flows")["flows"][0]["local"], "2001:db8:1:10::20");
+    }
+
+    #[test]
+    fn devices_are_named_from_the_dhcp_leases() {
+        let (addr, sh, _) = up_traffic("names", 0);
+        sh.status.lock().unwrap().leases = openwrt::parse_leases("1 02:4c:ab:00:00:0a 10.0.0.10 studio-mac *\n1 02:4c:ab:00:00:0b 192.0.2.53 * *\n");
+        sh.store().push(traffic::RawPacket { ts_us: 1, orig_len: 46, data: udp_frame(1000) });
+        let p = &get_json(addr, "/api/traffic/packets")["packets"][0];
+        assert_eq!((&p["src_name"], &p["dst_name"]), (&json!("studio-mac"), &Value::Null));
+        let v = get_json(addr, "/api/traffic/flows");
+        assert_eq!(v["devices"][0]["hostname"], "studio-mac");
+        assert_eq!(v["flows"][0]["hostname"], "studio-mac");
     }
 
     #[test]
