@@ -4,4 +4,5 @@
 /target-agent
 /.run
 /dist
+__pycache__/
 .DS_Store
