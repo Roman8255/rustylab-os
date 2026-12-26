@@ -117,7 +117,8 @@ pub fn show(ui: &mut Ui, sim: &mut Sim, st: &mut State) {
             // the three results have their places from the start, so nothing jumps when they arrive
             let results = match &st.speed {
                 SpeedPhase::Done { report, .. } => Some((report.down_mbps, report.up_mbps, report.latency_ms)),
-                SpeedPhase::Running { part, .. } => Some((st.speed_trace[0].last().copied().filter(|_| *part == Part::Upload), None, None)),
+                // the measured values only: a live one could differ from the result
+                SpeedPhase::Running { .. } => Some((None, None, None)),
                 _ => None,
             };
             if let Some((down, up, latency)) = results {
