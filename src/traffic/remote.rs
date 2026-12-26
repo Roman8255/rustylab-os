@@ -12,6 +12,8 @@ pub enum RemoteCmd { Start(Preset), Stop, Clear }
 
 #[derive(Debug)]
 pub enum RemoteMsg {
+    /// Packets the agent dropped before we could fetch them.
+    Missed(u64),
     /// New packets since the last message, oldest first.
     Packets(Vec<RawPacket>),
     /// Capture state on the router; `error` is why it stopped, if it failed. `preset` is
@@ -154,6 +156,7 @@ impl Link {
 
         let r = self.get(&format!("/api/traffic/pcap?since={}&limit={BATCH}", self.since))?;
         let next: u64 = r.header("X-Next-Seq").and_then(|h| h.parse().ok()).ok_or("bad answer from the agent")?;
+        let missed: u64 = r.header("X-Missed").and_then(|h| h.parse().ok()).unwrap_or(0);
         let mut data = Vec::new();
         r.into_reader().take(MAX_PCAP + 1).read_to_end(&mut data).map_err(|e| format!("cannot reach the agent: {e}"))?;
         if data.len() as u64 > MAX_PCAP {
@@ -162,6 +165,9 @@ impl Link {
         let packets = pcap::from_bytes(&data, BATCH)?;
         let more = next > self.since && next < newest;
         self.since = next;
+        if missed > 0 {
+            send(RemoteMsg::Missed(missed));
+        }
         if !packets.is_empty() {
             send(RemoteMsg::Packets(packets));
         }
@@ -258,6 +264,7 @@ mod tests {
                 RemoteMsg::Packets(p) => got.extend(p),
                 RemoteMsg::Error(e) | RemoteMsg::Refused(e) => panic!("{e}"),
                 RemoteMsg::Status { .. } => {}
+                RemoteMsg::Missed(n) => panic!("missed {n}"),
             }
             got.len() >= 3
         }));

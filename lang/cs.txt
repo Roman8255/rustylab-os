@@ -214,6 +214,8 @@ read-only => pouze pro čtení
 read / write => čtení a zápis
 Uploads never overwrite existing files => Nahrávání nikdy nepřepíše existující soubory
 # traffic: capture
+Packets waiting until you resume: {} => Pakety čekající na pokračování: {}
+Packets missing because the buffer was full: {} => Pakety chybějící kvůli plné vyrovnávací paměti: {}
 Everything => Vše
 One device => Jedno zařízení
 DNS only => Jen DNS

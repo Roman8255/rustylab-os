@@ -214,6 +214,8 @@ read-only => schreibgeschützt
 read / write => lesen / schreiben
 Uploads never overwrite existing files => Uploads überschreiben nie vorhandene Dateien
 # traffic: capture
+Packets waiting until you resume: {} => Pakete, die auf das Fortsetzen warten: {}
+Packets missing because the buffer was full: {} => Wegen vollem Puffer fehlende Pakete: {}
 Everything => Alles
 One device => Ein Gerät
 DNS only => Nur DNS

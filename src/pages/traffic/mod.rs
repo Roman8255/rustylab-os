@@ -12,14 +12,14 @@ use crate::traffic::capture::Preset;
 use crate::traffic::filter::Filter;
 use crate::traffic::flows::{self, DeviceActivity, Store};
 use crate::traffic::remote::{Remote, RemoteCmd, RemoteMsg};
-use crate::traffic::{conntrack, dissect, pcap, sample, Flow, Layer, Packet};
+use crate::traffic::{conntrack, dissect, pcap, sample, Flow, Layer, Packet, RawPacket};
 use crate::widgets::*;
 use crate::State;
 use connections::connections;
 use egui::{vec2, Align, Color32, Layout, RichText, TextEdit, Ui};
 use packets::packets;
 use stats::statistics;
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv6Addr};
 
@@ -30,6 +30,9 @@ const FILE_PACKETS: usize = 5000;
 /// Larger files are refused: the whole file is read into memory.
 const FILE_BYTES: u64 = 64 << 20;
 const ROW_H: f32 = 22.0;
+/// Limits of what waits while the app is paused: as much as the store itself keeps.
+const HELD_PACKETS: usize = 5000;
+const HELD_BYTES: usize = 8 << 20;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 enum Source {
@@ -76,6 +79,11 @@ pub struct TrafficState {
     url: Option<String>,
     password: String,
     link: Link,
+    /// The agent's packets that arrived while paused, oldest first.
+    held: VecDeque<RawPacket>,
+    held_bytes: usize,
+    /// Agent packets that are gone: dropped there or here before they could be shown.
+    lost: u64,
     /// Index into `PRESETS`.
     preset_kind: usize,
     preset_value: String,
@@ -154,6 +162,9 @@ impl TrafficState {
         self.store.clear();
         self.sample_until = None;
         self.start_us = None;
+        self.held.clear();
+        self.held_bytes = 0;
+        self.lost = 0;
         self.shown.clear();
         self.scanned = 0;
         self.selected = None;
@@ -173,9 +184,20 @@ impl TrafficState {
         }
     }
 
-    fn push(&mut self, raw: crate::traffic::RawPacket) {
+    fn push(&mut self, raw: RawPacket) {
         self.start_us.get_or_insert(raw.ts_us);
         self.store.push(raw);
+    }
+
+    /// Keeps a packet for later; the oldest ones make room and are counted as lost.
+    fn hold(&mut self, raw: RawPacket) {
+        self.held_bytes += raw.data.len();
+        self.held.push_back(raw);
+        while self.held.len() > HELD_PACKETS || self.held_bytes > HELD_BYTES {
+            let Some(old) = self.held.pop_front() else { break };
+            self.held_bytes -= old.data.len();
+            self.lost += 1;
+        }
     }
 
     /// Takes in new packets from the current source. Cheap; safe to call every frame.
@@ -202,6 +224,12 @@ impl TrafficState {
                 self.sample_until = Some(now);
             }
         }
+        if live {
+            self.held_bytes = 0;
+            for raw in std::mem::take(&mut self.held) {
+                self.push(raw);
+            }
+        }
         let mut got = Vec::new();
         if let Some(r) = &self.link.remote {
             while let Ok(m) = r.rx.try_recv() {
@@ -211,12 +239,15 @@ impl TrafficState {
         for m in got {
             match m {
                 RemoteMsg::Packets(list) => {
-                    if live {
-                        for raw in list {
+                    for raw in list {
+                        if live {
                             self.push(raw);
+                        } else {
+                            self.hold(raw);
                         }
                     }
                 }
+                RemoteMsg::Missed(n) => self.lost = self.lost.saturating_add(n),
                 RemoteMsg::Status { running, error, preset, home6 } => {
                     self.store.set_home_prefixes(&home6);
                     self.link.preset = preset.unwrap_or_default();
@@ -257,7 +288,7 @@ impl TrafficState {
         self.load(result);
     }
 
-    fn load(&mut self, result: Result<Vec<crate::traffic::RawPacket>, String>) {
+    fn load(&mut self, result: Result<Vec<RawPacket>, String>) {
         match result {
             Ok(list) => {
                 self.reset();
@@ -524,6 +555,12 @@ fn agent_bar(ui: &mut Ui, t: &mut TrafficState, router_url: &str) {
     if let Some(e) = &t.link.refused {
         ui.label(txt(tr(e), 12.5, p.bad));
     }
+    if !t.held.is_empty() {
+        ui.label(txt(trf("Packets waiting until you resume: {}", &[&t.held.len().to_string()]), 12.5, p.ink2));
+    }
+    if t.lost > 0 {
+        ui.label(txt(trf("Packets missing because the buffer was full: {}", &[&t.lost.to_string()]), 12.5, p.warn));
+    }
     muted(ui, "Captures contain other people's traffic. Tell the people who use your network.");
 }
 
@@ -572,7 +609,6 @@ fn origin(ui: &mut Ui, source: Source, kernel: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::traffic::RawPacket;
     use crate::Module;
     use egui::Rect;
 
@@ -676,6 +712,29 @@ mod tests {
         t.preset_kind = 0;
         t.start_capture();
         assert_eq!(t.link.refused, None);
+    }
+
+    #[test]
+    fn packets_wait_while_paused_and_overflow_is_counted() {
+        let sim = Sim::new();
+        let mut t = TrafficState::default();
+        t.set_source(Source::Agent);
+        t.chosen = true;
+        for i in 0..HELD_PACKETS as u64 + 3 {
+            t.hold(RawPacket { ts_us: i, orig_len: 60, data: vec![0; 60] });
+        }
+        t.poll(&sim, false);
+        assert_eq!((t.held.len(), t.lost, t.store.packets().len()), (HELD_PACKETS, 3, 0));
+        t.poll(&sim, true);
+        assert_eq!((t.held.len(), t.held_bytes, t.store.packets().len()), (0, 0, HELD_PACKETS));
+        assert_eq!(t.store.packets().front().map(|p| p.raw.ts_us), Some(3));
+        // the byte limit works too
+        for _ in 0..40 {
+            t.hold(RawPacket { ts_us: 0, orig_len: 0, data: vec![0; HELD_BYTES / 16] });
+        }
+        assert_eq!((t.held.len(), t.lost), (16, 27));
+        t.reset();
+        assert_eq!((t.held.len(), t.lost), (0, 0));
     }
 
     #[test]

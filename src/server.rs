@@ -512,8 +512,11 @@ impl Shared {
             None => store.next_seq(),
         };
         let body = pcap::to_bytes(wanted().take(limit).map(|p| &p.raw));
+        // packets the reader was due that the limits pushed out; a `clear` is not a gap
+        let oldest = store.packets().front().map_or(store.next_seq(), |p| p.seq);
+        let missed = if since == 0 { 0 } else { oldest.saturating_sub(since).min(store.dropped()) };
         drop(store);
-        let extra = format!("X-Next-Seq: {next}\r\nContent-Disposition: attachment; filename=\"rustylab.pcap\"\r\n");
+        let extra = format!("X-Next-Seq: {next}\r\nX-Missed: {missed}\r\nContent-Disposition: attachment; filename=\"rustylab.pcap\"\r\n");
         Ok(Reply { ctype: "application/vnd.tcpdump.pcap", body, extra })
     }
 
@@ -1224,6 +1227,20 @@ mod tests {
         let v = get_json(addr, "/api/traffic/flows");
         assert_eq!(v["devices"][0]["hostname"], "studio-mac");
         assert_eq!(v["flows"][0]["hostname"], "studio-mac");
+    }
+
+    #[test]
+    fn a_reader_that_fell_behind_is_told_how_much_it_missed() {
+        let (addr, sh, _) = up_traffic("missed", 0);
+        let push = |n| (0..n).for_each(|_| { sh.store().push(traffic::RawPacket { ts_us: 1, orig_len: 46, data: udp_frame(1) }); });
+        let missed = |since: u64| get(addr, &format!("/api/traffic/pcap?since={since}")).unwrap().header("X-Missed").unwrap().to_string();
+        *sh.store() = flows::Store::new(3, 1 << 20);
+        push(2);
+        assert_eq!((missed(0), missed(3)), ("0".into(), "0".into()));
+        push(5); // 1..=7, of which 5, 6 and 7 are kept
+        assert_eq!((missed(0), missed(3), missed(6)), ("0".into(), "2".into(), "0".into()));
+        sh.traffic.clear();
+        assert_eq!(missed(3), "0");
     }
 
     #[test]

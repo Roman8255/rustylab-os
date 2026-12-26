@@ -38,7 +38,7 @@ nf_conntrack ──> conntrack::parse ──> Flow ──> Connections
 | `POST /api/traffic` `{"action":"start"\|"stop"\|"clear"}`, with `start` optionally `"preset":"all"\|"device"\|"dns"\|"port"` and `"value"` | `{"ok"}` |
 | `GET /api/traffic/packets?since=&filter=&limit=` | `{"next","packets":[{"seq","t_us","len","src","dst","src_name","dst_name","proto","info"}]}` |
 | `GET /api/traffic/packet?seq=` | `{"seq","layers":[{"name","range","fields":[{"name","value","range"}]}],"hex"}` |
-| `GET /api/traffic/pcap?since=&limit=` | pcap file; header `X-Next-Seq` |
+| `GET /api/traffic/pcap?since=&limit=` | pcap file; headers `X-Next-Seq` and `X-Missed` (dropped before this reader got them) |
 | `GET /api/traffic/flows` | `{"source":"capture"\|"conntrack","flows":[..],"devices":[..],"protocols":[..]}`; flows and devices carry `hostname` from the DHCP leases |
 
 ## Safety and limits
@@ -47,6 +47,8 @@ nf_conntrack ──> conntrack::parse ──> Flow ──> Connections
   10 minutes. Kept: at most 5000 packets / 8 MB of frame data. With the store full
   the agent used about 8 MB of memory, about 16 MB after the whole list, the pcap and many packet
   details had been asked for (measured on macOS with sample traffic, not on a router).
+* While the window app is paused the agent's packets wait in a buffer of the same size; what
+  does not fit, there or on the agent, is counted and shown.
 * A kept packet holds its bytes and a summary. The layer tree of the detail view is read from the
   bytes again when somebody asks for it.
 * The interface comes from `--lan` (default `br-lan`), never from the network. No
