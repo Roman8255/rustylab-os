@@ -31,7 +31,7 @@ pub fn path(os: &str, env: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf>
 }
 
 /// The address without a sign-in: `http://root:secret@192.0.2.1` holds a password.
-fn without_password(address: &str) -> String {
+pub(crate) fn without_password(address: &str) -> String {
     let (scheme, rest) = address.split_once("://").map_or(("", address), |(s, r)| (s, r));
     let rest = rest.rsplit_once('@').map_or(rest, |(_, host)| host);
     // still being typed, `root:secret` looks like a host and a port
@@ -67,6 +67,8 @@ fn values(st: &State) -> Map<String, Value> {
     put("gateway_name", json!(st.gw_name));
     put("menu_open", json!(st.rail_open));
     put("sample_data", json!(st.sample));
+    put("remember_password", json!(st.remember));
+    put("connect_at_start", json!(st.reconnect));
     for (name, on) in NOTIFY.iter().zip(st.notify) { put(&format!("notify_{name}"), json!(on)); }
     m
 }
@@ -87,6 +89,8 @@ fn apply(m: &Map<String, Value>, st: &mut State) {
     let switch = |key: &str, to: &mut bool| if let Some(v) = m.get(key).and_then(Value::as_bool) { *to = v; };
     switch("menu_open", &mut st.rail_open);
     switch("sample_data", &mut st.sample);
+    switch("remember_password", &mut st.remember);
+    switch("connect_at_start", &mut st.reconnect);
     for (name, to) in NOTIFY.iter().zip(&mut st.notify) { switch(&format!("notify_{name}"), to); }
 }
 
