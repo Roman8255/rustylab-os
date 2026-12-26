@@ -109,11 +109,12 @@ const pages=new Map();
 const idIn=a=>a.hash.replace(/^#\/?/,"");
 let current="";
 // short: the name on a phone. tabs: names for the top bar, with pick(number) called when one is chosen.
-function page(id,title,{show,every,short,tabs,pick}){
+// always: also refreshed while live refresh is held.
+function page(id,title,{show,every,always,short,tabs,pick}){
   const a=el("a"),at=i=>(ORDER.indexOf(i)+100)%100; // unknown ones last
   a.href="#/"+id;a.title=title;a.setAttribute("aria-label",title);a.dataset.id=id;
   a.append(drawing("i-"+($("i-"+id)?id:"other")),el("span",title,"long"),el("span",short||title,"short"));
-  pages.set(id,{a,title,show,every,tabs:tabs||[title],pick,tab:0});
+  pages.set(id,{a,title,show,every,always,tabs:tabs||[title],pick,tab:0});
   $("nav").insertBefore(a,[...$("nav").children].find(n=>at(idIn(n))>at(id))||null);
 }
 // The tabs of the open page. A page with only one shows its name there.
@@ -173,7 +174,7 @@ function start(){
   $("theme").onclick=()=>theme.next();theme.label();THEMES.addEventListener("change",refresh);
   addEventListener("hashchange",route);document.addEventListener("visibilitychange",refresh);route();
   if(!useStatus.run)getJson("/api/status").then(showName,()=>{}); // other pages do not ask for the router's name
-  setInterval(()=>{const p=pages.get(current);if(!p||document.hidden||!live.on)return;
+  setInterval(()=>{const p=pages.get(current);if(!p||document.hidden||!live.on&&!p.always)return;
     if(conn.state!=="lost"&&!conn.trouble)tick(p,p.every);
     else if(Date.now()-conn.tried>=5000)tick(p,p.show||p.every)},1000);
 }
