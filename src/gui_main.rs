@@ -472,9 +472,9 @@ impl App {
         let item_w = r.width() - 16.0;
         let wide = r.width() > 120.0;
         let mut y = r.top() + 10.0;
-        let mut row = |ui: &mut egui::Ui, id: &str, icon: Icon, label: &str, on: bool, off: Option<&str>, y: f32| -> bool {
+        let row = |ui: &mut egui::Ui, id: &str, icon: Icon, label: &str, on: bool, off: Option<&str>, y: f32| -> bool {
             let rect = Rect::from_min_size(pos2(r.left() + 8.0, y), vec2(item_w, 38.0));
-            let resp = ui.interact(rect, ui.id().with(id), if off.is_some() { Sense::hover() } else { Sense::click() });
+            let resp = ui.interact(rect, ui.scope_id().with(id), if off.is_some() { Sense::hover() } else { Sense::click() });
             if off.is_none() && (on || resp.hovered()) {
                 ui.painter().rect_filled(rect, 11.0, if on { p.selected } else { p.hover });
             }
@@ -521,7 +521,7 @@ impl App {
         let now = ctx.input(|i| i.time);
         if let Some((msg, at)) = self.st.toast.clone() {
             if now - at > 3.0 { self.st.toast = None; } else {
-                egui::Area::new("toast".into()).anchor(Align2::CENTER_BOTTOM, vec2(0.0, -28.0)).order(egui::Order::Tooltip).show(ctx, |ui| {
+                egui::Area::new(egui::Id::unique("toast")).anchor(Align2::CENTER_BOTTOM, vec2(0.0, -28.0)).order(egui::Order::Tooltip).show(ctx, |ui| {
                     egui::Frame::new().fill(Color32::from_rgb(0x14, 0x16, 0x1a)).corner_radius(egui::CornerRadius::same(12)).inner_margin(egui::Margin::symmetric(16, 10)).show(ui, |ui| {
                         ui.label(rt(msg, 13.0, Color32::WHITE));
                     });
@@ -550,12 +550,12 @@ impl App {
 }
 
 fn pal_for_ctx(ctx: &egui::Context) -> &'static theme::Pal {
-    theme::pal_for(ctx.style().visuals.dark_mode)
+    theme::pal_for(ctx.global_style().visuals.dark_mode)
 }
 
 impl eframe::App for App {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.frame += 1;
+    /// Everything that is not drawing. Also runs while the window is hidden.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let dt = self.last.elapsed().as_secs_f64().min(0.5);
         self.last = std::time::Instant::now();
         if self.st.live {
@@ -566,18 +566,28 @@ impl eframe::App for App {
         self.other_link(ctx);
         self.router_link(ctx);
         self.speed_test(ctx);
+        // drains the agent link and feeds sample traffic even while another page is open
+        let sample = self.st.sample;
+        let sim = if sample { &self.sample_sim } else { &self.sim };
+        self.st.traffic.poll(sim, self.st.live, sample);
+        if self.st.live || self.shot.is_some() { ctx.request_repaint_after(std::time::Duration::from_millis(33)); }
+        if matches!(self.st.speed, SpeedPhase::Running { .. }) { ctx.request_repaint_after(std::time::Duration::from_millis(100)); }
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = &ui.ctx().clone();
+        self.frame += 1;
         pages::router::leave_empty_page(&self.sim, &mut self.st);
         // with sample data on, everything drawn below sees only the made-up home
         let sample = self.st.sample;
         if sample {
             std::mem::swap(&mut self.sim, &mut self.sample_sim);
         }
-        // drains the agent link and feeds sample traffic even while another page is open
-        self.st.traffic.poll(&self.sim, self.st.live, sample);
-        egui::TopBottomPanel::top("top").exact_height(56.0).frame(egui::Frame::new().fill(pal_for_ctx(ctx).canvas)).show(ctx, |ui| self.top_bar(ui));
-        let rail_w = ctx.animate_value_with_time(egui::Id::new("rail_w"), if self.st.rail_open { 232.0 } else { 58.0 }, 0.14);
-        egui::SidePanel::left("rail").exact_width(rail_w).resizable(false).frame(egui::Frame::new().fill(pal_for_ctx(ctx).canvas)).show(ctx, |ui| Self::rail(ui, &self.sim, &mut self.st));
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(pal_for_ctx(ctx).canvas)).show(ctx, |ui| {
+        let plain = egui::Frame::new().fill(pal_for_ctx(ctx).canvas);
+        egui::Panel::top("top").exact_size(56.0).frame(plain).show(ui, |ui| self.top_bar(ui));
+        let rail_w = ctx.animate_value_with_time(egui::Id::unique("rail_w"), if self.st.rail_open { 232.0 } else { 58.0 }, 0.14);
+        egui::Panel::left("rail").exact_size(rail_w).resizable(false).frame(plain).show(ui, |ui| Self::rail(ui, &self.sim, &mut self.st));
+        egui::CentralPanel::default().frame(plain).show(ui, |ui| {
             pages::show(ui, &mut self.sim, &mut self.st);
         });
         search::handle_shortcut(ctx, &mut self.st);
@@ -589,31 +599,36 @@ impl eframe::App for App {
             self.st.cmds.clear();
         }
 
-        if self.st.live || self.shot.is_some() { ctx.request_repaint_after(std::time::Duration::from_millis(33)); }
-        if matches!(self.st.speed, SpeedPhase::Running { .. }) { ctx.request_repaint_after(std::time::Duration::from_millis(100)); }
-
         if let Some(path) = self.shot.clone() {
             // with a router, wait for its first answer so the picture does not show "Connecting…"
             let router_answered = self.worker.is_none() || self.st.ow_ok.is_some();
             if self.frame >= 120 && router_answered && !self.shot_requested {
                 self.shot_requested = true;
-                ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
-            }
-            let img = ctx.input(|i| i.events.iter().find_map(|e| if let egui::Event::Screenshot { image, .. } = e { Some(image.clone()) } else { None }));
-            if let Some(img) = img {
-                save_png(&path, &img);
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                let ctx2 = ctx.clone();
+                ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(move |img| {
+                    save_png(&path, &img);
+                    ctx2.send_viewport_cmd(egui::ViewportCommand::Close);
+                    ctx2.request_repaint();
+                })));
             }
             ctx.request_repaint();
         }
     }
 }
 
+/// Draws one frame without a window. The textures are thrown away: nothing shows them.
+#[cfg(test)]
+pub fn draw_frame(ctx: &egui::Context, input: egui::RawInput, add: impl FnMut(&mut egui::Ui)) -> egui::FullOutput {
+    let mut out = ctx.run_ui(input, add);
+    out.textures_delta.clear();
+    out
+}
+
 fn save_png(path: &std::path::Path, img: &Arc<egui::ColorImage>) {
     if let Some(dir) = path.parent() { let _ = std::fs::create_dir_all(dir); }
-    let [w, h] = img.size;
+    let [w, h] = img.resolution();
     let mut raw = Vec::with_capacity(w * h * 4);
-    for c in &img.pixels { raw.extend_from_slice(&[c.r(), c.g(), c.b(), c.a()]); }
+    for c in img.pixels() { raw.extend_from_slice(&[c.r(), c.g(), c.b(), c.a()]); }
     if let Some(buf) = image::RgbaImage::from_raw(w as u32, h as u32, raw) {
         if let Err(e) = buf.save(path) { eprintln!("could not save screenshot: {e}"); }
     }
@@ -699,8 +714,8 @@ mod tests {
                 for tab in 0..m.tabs().len() {
                     st.go(m, tab);
                     sim.time += 1.0;
-                    let _ = ctx.run(egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))), ..Default::default() }, |ctx| {
-                        egui::CentralPanel::default().show(ctx, |ui| pages::show(ui, &mut sim, &mut st));
+                    let _ = crate::draw_frame(&ctx, egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))), ..Default::default() }, |ui| {
+                        egui::CentralPanel::default().show(ui, |ui| pages::show(ui, &mut sim, &mut st));
                     });
                 }
             }
@@ -726,8 +741,8 @@ mod tests {
                     live.update(r, std::time::Instant::now());
                 }
                 let mut st = State { rt: Some((Some(kind), live)), ..State::default() };
-                let _ = ctx.run(egui::RawInput::default(), |ctx| {
-                    egui::CentralPanel::default().show(ctx, |ui| pages::show(ui, &mut sim, &mut st));
+                let _ = crate::draw_frame(&ctx, egui::RawInput::default(), |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| pages::show(ui, &mut sim, &mut st));
                 });
             }
         }
@@ -749,7 +764,7 @@ mod tests {
         // the second frame has the final layout
         for _ in 0..2 {
             out.clear();
-            let full = ctx.run(input.clone(), |ctx| { egui::CentralPanel::default().show(ctx, |ui| pages::show(ui, sim, st)); });
+            let full = crate::draw_frame(&ctx, input.clone(), |ui| { egui::CentralPanel::default().show(ui, |ui| pages::show(ui, sim, st)); });
             full.shapes.iter().for_each(|c| walk(&c.shape, &mut out));
         }
         out
@@ -854,7 +869,7 @@ mod tests {
         theme::apply(&ctx, false);
         let mut frame = |events| {
             let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 800.0))), events, ..Default::default() };
-            ctx.run(input, |ctx| { egui::SidePanel::left("rail").exact_width(232.0).show(ctx, |ui| App::rail(ui, sim, st)); })
+            crate::draw_frame(&ctx, input, |ui| { egui::Panel::left("rail").exact_size(232.0).show(ui, |ui| App::rail(ui, sim, st)); })
         };
         frame(vec![]);
         let pos = frame(vec![]).shapes.iter().find_map(|c| find(&c.shape, name)).expect("menu entry");
@@ -892,7 +907,7 @@ mod tests {
             SpeedPhase::Failed("cannot reach".into()),
         ] {
             st.speed = s;
-            let _ = ctx.run(egui::RawInput::default(), |ctx| { egui::CentralPanel::default().show(ctx, |ui| pages::show(ui, &mut sim, &mut st)); });
+            let _ = crate::draw_frame(&ctx, egui::RawInput::default(), |ui| { egui::CentralPanel::default().show(ui, |ui| pages::show(ui, &mut sim, &mut st)); });
         }
     }
 
@@ -922,7 +937,7 @@ mod tests {
         st.go(Module::Clients, 0);
         for i in 0..sim.devices.len() {
             st.cl_sel = Some(i);
-            let _ = ctx.run(egui::RawInput::default(), |ctx| { egui::CentralPanel::default().show(ctx, |ui| pages::show(ui, &mut sim, &mut st)); });
+            let _ = crate::draw_frame(&ctx, egui::RawInput::default(), |ui| { egui::CentralPanel::default().show(ui, |ui| pages::show(ui, &mut sim, &mut st)); });
         }
     }
 }

@@ -447,18 +447,14 @@ pub fn show(ui: &mut Ui, sim: &mut Sim, st: &mut State, tab: usize) {
     let dropped = ui.ctx().input(|i| i.raw.dropped_files.first().cloned());
     if let Some(file) = dropped {
         st.traffic.set_source(Source::File);
-        if let Some(path) = &file.path {
-            st.traffic.open_path = path.display().to_string();
-            let path = st.traffic.open_path.clone();
-            st.traffic.open_file(&path);
-        } else if let Some(bytes) = &file.bytes {
-            st.traffic.load(pcap::from_bytes(bytes, FILE_PACKETS).map_err(|e| tr(&e)));
-        }
+        let path = file.path().display().to_string();
+        st.traffic.open_path = path.clone();
+        st.traffic.open_file(&path);
     }
     st.traffic.poll(sim, st.live, st.sample);
     if st.traffic.offloading(sim) {
         let p = pal(ui);
-        egui::TopBottomPanel::top("traffic offload").frame(egui::Frame::new().inner_margin(egui::Margin { left: 28, right: 34, top: 10, bottom: 0 })).show_separator_line(false).show_inside(ui, |ui| {
+        egui::Panel::top("traffic offload").frame(egui::Frame::new().inner_margin(egui::Margin { left: 28, right: 34, top: 10, bottom: 0 })).show_separator_line(false).show(ui, |ui| {
             ui.label(txt(tr("Flow offloading is on: the router passes much traffic around the capture, so packets and byte counts are missing."), 12.5, p.warn));
         });
     }
@@ -505,7 +501,7 @@ fn source_bar(ui: &mut Ui, st: &mut State) {
         Source::Agent => agent_bar(ui, t, &router_url),
         Source::File => {
             ui.horizontal_wrapped(|ui| {
-                let field = ui.add(TextEdit::singleline(&mut t.open_path).hint_text(tr("Path of a .pcap file, or drop it here")).desired_width(360.0).min_size(vec2(0.0, 32.0)).vertical_align(egui::Align::Center));
+                let field = ui.add(TextEdit::singleline(&mut t.open_path).hint_text(tr("Path of a .pcap file, or drop it here")).desired_width(360.0).min_size(vec2(0.0, 32.0)));
                 let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 if button(ui, "Open", true).clicked() || enter {
                     let path = t.open_path.clone();
@@ -520,10 +516,10 @@ fn agent_bar(ui: &mut Ui, t: &mut TrafficState, router_url: &str) {
     let p = pal(ui);
     ui.horizontal_wrapped(|ui| {
         let mut url = t.url.clone().unwrap_or_else(|| router_url.to_string());
-        if ui.add(TextEdit::singleline(&mut url).hint_text(tr("Agent address")).desired_width(210.0).min_size(vec2(0.0, 32.0)).vertical_align(egui::Align::Center)).changed() {
+        if ui.add(TextEdit::singleline(&mut url).hint_text(tr("Agent address")).desired_width(210.0).min_size(vec2(0.0, 32.0))).changed() {
             t.url = Some(url.clone());
         }
-        ui.add(TextEdit::singleline(&mut t.password).password(true).hint_text(tr("Agent password")).desired_width(130.0).min_size(vec2(0.0, 32.0)).vertical_align(egui::Align::Center));
+        ui.add(TextEdit::singleline(&mut t.password).password(true).hint_text(tr("Agent password")).desired_width(130.0).min_size(vec2(0.0, 32.0)));
         if button(ui, "Connect", t.link.remote.is_none()).clicked() {
             t.reset();
             let ctx = ui.ctx().clone();
@@ -586,7 +582,7 @@ fn preset_bar(ui: &mut Ui, t: &mut TrafficState) {
                 Some("port") => "Port number",
                 _ => return,
             };
-            ui.add(TextEdit::singleline(&mut t.preset_value).hint_text(tr(hint)).char_limit(45).desired_width(190.0).min_size(vec2(0.0, 32.0)).vertical_align(egui::Align::Center));
+            ui.add(TextEdit::singleline(&mut t.preset_value).hint_text(tr(hint)).char_limit(45).desired_width(190.0).min_size(vec2(0.0, 32.0)));
         });
     });
 }
@@ -635,8 +631,8 @@ mod tests {
 
     fn draw(ctx: &egui::Context, sim: &mut Sim, st: &mut State, size: egui::Vec2) {
         let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, size)), ..Default::default() };
-        let _ = ctx.run(input, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| crate::pages::show(ui, sim, st));
+        let _ = crate::draw_frame(&ctx, input, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| crate::pages::show(ui, sim, st));
         });
     }
 

@@ -56,8 +56,8 @@ pub(super) fn packets(ui: &mut Ui, st: &mut State) {
         ui.horizontal_wrapped(|ui| {
             // fields as tall as the button beside them
             ui.spacing_mut().interact_size.y = 32.0;
-            ui.add(TextEdit::singleline(&mut t.filter_text).hint_text(tr("Display filter, e.g. dns or port 443")).desired_width((ui.available_width() - 420.0).clamp(220.0, 460.0)).min_size(vec2(0.0, 32.0)).vertical_align(egui::Align::Center));
-            ui.add(TextEdit::singleline(&mut t.save_path).hint_text(tr("Save to file, e.g. ~/capture.pcap")).desired_width(220.0).min_size(vec2(0.0, 32.0)).vertical_align(egui::Align::Center));
+            ui.add(TextEdit::singleline(&mut t.filter_text).hint_text(tr("Display filter, e.g. dns or port 443")).desired_width((ui.available_width() - 420.0).clamp(220.0, 460.0)).min_size(vec2(0.0, 32.0)));
+            ui.add(TextEdit::singleline(&mut t.save_path).hint_text(tr("Save to file, e.g. ~/capture.pcap")).desired_width(220.0).min_size(vec2(0.0, 32.0)));
             if button(ui, "Save as .pcap", false).clicked() {
                 t.save_file();
             }
@@ -164,8 +164,8 @@ fn table(ui: &mut Ui, t: &mut TrafficState, gone: usize, height: f32, p: &'stati
             }
         }
     });
-    t.scroll_y = out.state.offset.y;
-    t.at_end = out.state.offset.y + out.inner_rect.height() >= out.content_size.y - ROW_H;
+    t.scroll_y = out.state.clamped_offset().y;
+    t.at_end = out.state.clamped_offset().y + out.inner_rect.height() >= out.content_size.y - ROW_H;
     if let Some((was_on, seq)) = clicked {
         t.selected = if was_on { None } else { t.packet(seq).map(Selected::new) };
         t.mark = None;
@@ -186,7 +186,7 @@ fn details(ui: &mut Ui, t: &mut TrafficState) {
         });
     });
     let size = vec2(ui.available_width(), ui.available_height().max(90.0));
-    let glyph = ui.fonts(|f| f.glyph_width(&FontId::monospace(11.5), '0'));
+    let glyph = ui.fonts_mut(|f| f.glyph_width(&FontId::monospace(11.5), '0'));
     // offset, gap, hex, gap, ASCII
     let hex_width = |per: usize| glyph * (4 + 2 + per * 3 + 1 + per) as f32 + 14.0;
     let side = size.x >= hex_width(16) + 280.0;
