@@ -12,6 +12,13 @@ pub struct Lang {
     text: &'static str,
 }
 
+#[cfg(test)]
+impl Lang {
+    pub fn text(&self) -> &'static str {
+        self.text
+    }
+}
+
 pub const LANGS: [Lang; 4] = [
     Lang { code: "en", name: "English", text: "" },
     Lang { code: "sk", name: "Slovenčina", text: include_str!("../lang/sk.txt") },
@@ -19,7 +26,11 @@ pub const LANGS: [Lang; 4] = [
     Lang { code: "de", name: "Deutsch", text: include_str!("../lang/de.txt") },
 ];
 
+#[cfg(not(test))]
 static CURRENT: AtomicUsize = AtomicUsize::new(0);
+// tests run side by side in threads: a test that changes the language must not disturb the others
+#[cfg(test)]
+thread_local!(static CURRENT: AtomicUsize = const { AtomicUsize::new(0) });
 static TABLES: OnceLock<Vec<HashMap<&'static str, &'static str>>> = OnceLock::new();
 
 /// Parse one language file. Lines starting with `#` and blank lines are ignored.
@@ -36,11 +47,18 @@ fn tables() -> &'static Vec<HashMap<&'static str, &'static str>> {
 }
 
 pub fn set(index: usize) {
-    CURRENT.store(index.min(LANGS.len() - 1), Ordering::Relaxed);
+    let index = index.min(LANGS.len() - 1);
+    #[cfg(not(test))]
+    CURRENT.store(index, Ordering::Relaxed);
+    #[cfg(test)]
+    CURRENT.with(|c| c.store(index, Ordering::Relaxed));
 }
 
 pub fn current() -> usize {
-    CURRENT.load(Ordering::Relaxed)
+    #[cfg(not(test))]
+    return CURRENT.load(Ordering::Relaxed);
+    #[cfg(test)]
+    CURRENT.with(|c| c.load(Ordering::Relaxed))
 }
 
 /// Pick a language from the system locale (`LANG=sk_SK.UTF-8` and the like).
@@ -134,7 +152,6 @@ mod tests {
 
     #[test]
     fn templates_and_fallback_work() {
-        // the language switch is global, so keep every check in one test
         set(1);
         assert_eq!(tr("Overview"), "Prehľad");
         assert_eq!(tr("Something never translated"), "Something never translated");

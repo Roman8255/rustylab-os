@@ -2,14 +2,17 @@ mod i18n;
 mod icons;
 mod pages;
 mod search;
+mod settings;
 mod sim;
 mod theme;
+mod watch;
 mod widgets;
 
 use egui::{pos2, vec2, Align2, Color32, FontId, Rect, Sense, Stroke, UiBuilder};
 use icons::Icon;
 use sim::Sim;
 use std::sync::Arc;
+use std::time::Instant;
 use theme::pal;
 use widgets::*;
 
@@ -71,6 +74,9 @@ pub enum SpeedPhase {
     Failed(String),
 }
 
+/// `State::auto_status` while the kind of the router is being found out; other texts are failures.
+pub const LOOKING: &str = "Looking for your router…";
+
 /// Where the speed test runs (`State::speed_where`).
 pub const SPEED_WHERE: [&str; 3] = ["Automatic", "Router", "This computer"];
 
@@ -78,6 +84,7 @@ pub struct State {
     pub module: Module,
     pub tab: [usize; 13],
     pub dark: bool,
+    /// 0 follows the system, 1 light, 2 dark. `dark` is what that gives right now.
     pub theme_pref: usize,
     pub live: bool,
     pub search_open: bool,
@@ -99,17 +106,23 @@ pub struct State {
     /// Why the router could not run the test and this computer did.
     pub speed_note: Option<String>,
     pub toast: Option<(String, f64)>,
-    pub confirm: Option<(String, usize)>,
+    /// The console action that waits for a yes.
+    pub confirm: Option<usize>,
     pub tl_pos: f32,
     pub zone: [[bool; 4]; 4],
-    pub notify: [bool; 4],
+    /// See `watch::DEVICE` and the others.
+    pub notify: [bool; 3],
+    /// The user's own name for the gateway; may be empty, see `title`.
     pub gw_name: String,
+    /// What the connected router calls itself; empty when there is none.
+    pub hostname: String,
     pub tokens: Vec<(String, String)>,
     pub docker_filter: String,
     pub conn_query: String,
     pub ow_url: String,
     pub ow_user: String,
     pub ow_pass: String,
+    /// Empty: the router's own WAN device.
     pub ow_dev: String,
     pub ow_status: String,
     pub ow_connect: Option<bool>,
@@ -118,6 +131,7 @@ pub struct State {
     /// Settings for a router that is not OpenWrt, and what it reported while connected.
     pub rt_kind: usize,
     pub rt_host: String,
+    /// Empty when the user typed none: every kind of router has its own usual name.
     pub rt_user: String,
     pub rt_pass: String,
     pub rt_connect: Option<bool>,
@@ -139,15 +153,12 @@ impl Default for State {
             cl_sel: None, proxy_chart: 0, dk_sel: 0, dr_path: vec![], speed: SpeedPhase::Idle, speed_where: 0,
             speed_start: false, speed_note: None, toast: None, confirm: None, tl_pos: 1.0,
             zone: [[true, true, true, true], [false, true, true, true], [false, false, true, true], [false, false, false, true]],
-            notify: [true, true, false, true], gw_name: "RustyLab".into(),
+            notify: [true, true, false], gw_name: String::new(), hostname: String::new(),
             tokens: vec![("Dashboard widget".into(), "read-only · 30 days".into()), ("Automation script".into(), "read + control · 7 days".into())],
             docker_filter: String::new(), conn_query: String::new(),
-            ow_url: std::env::var("RUSTYLAB_OPENWRT_URL").unwrap_or_else(|_| "http://192.168.1.1".into()),
-            ow_user: std::env::var("RUSTYLAB_OPENWRT_USER").unwrap_or_else(|_| "root".into()),
-            ow_pass: std::env::var("RUSTYLAB_OPENWRT_PASS").unwrap_or_default(),
-            ow_dev: std::env::var("RUSTYLAB_OPENWRT_WAN").unwrap_or_else(|_| "eth0".into()),
+            ow_url: "http://192.168.1.1".into(), ow_user: "root".into(), ow_pass: String::new(), ow_dev: String::new(),
             ow_status: "Not connected.".into(), ow_connect: None, ow_ok: None, cmds: Vec::new(), rail_open: false, traffic: Default::default(),
-            rt_kind: 0, rt_host: std::env::var("RUSTYLAB_ROUTER_HOST").unwrap_or_else(|_| "192.168.1.1".into()), rt_user: std::env::var("RUSTYLAB_ROUTER_USER").unwrap_or_else(|_| "admin".into()), rt_pass: std::env::var("RUSTYLAB_ROUTER_PASS").unwrap_or_default(), rt_connect: None, rt: None, auto_connect: None, auto_status: String::new(), sample: std::env::args().any(|a| a == "--sample"),
+            rt_kind: 0, rt_host: "192.168.1.1".into(), rt_user: String::new(), rt_pass: String::new(), rt_connect: None, rt: None, auto_connect: None, auto_status: String::new(), sample: false,
         }
     }
 }
@@ -156,6 +167,41 @@ impl State {
     pub fn go(&mut self, m: Module, tab: usize) {
         self.module = m;
         self.tab[m.idx()] = tab;
+    }
+    /// Name shown for the gateway: the user's, else the router's own.
+    pub fn title(&self) -> &str {
+        Some(self.gw_name.trim()).filter(|n| !n.is_empty()).unwrap_or(self.own_name())
+    }
+    /// The name without the user's say.
+    pub fn own_name(&self) -> &str {
+        Some(self.hostname.trim()).filter(|n| !n.is_empty()).unwrap_or("RustyLab")
+    }
+    /// `RUSTYLAB_*` variables and the start options about the router and the sample home.
+    /// They win over the saved settings.
+    pub fn apply_env(&mut self, args: &[String], env: impl Fn(&str) -> Option<String>) {
+        for (name, to) in [
+            ("RUSTYLAB_OPENWRT_URL", &mut self.ow_url), ("RUSTYLAB_OPENWRT_USER", &mut self.ow_user), ("RUSTYLAB_OPENWRT_PASS", &mut self.ow_pass), ("RUSTYLAB_OPENWRT_WAN", &mut self.ow_dev),
+            ("RUSTYLAB_ROUTER_HOST", &mut self.rt_host), ("RUSTYLAB_ROUTER_USER", &mut self.rt_user), ("RUSTYLAB_ROUTER_PASS", &mut self.rt_pass),
+        ] {
+            if let Some(v) = env(name) { *to = v; }
+        }
+        if let Some(l) = env("RUSTYLAB_LANG") { self.lang = i18n::from_locale(&l); }
+        if env("RUSTYLAB_OPENWRT_URL").is_some() {
+            self.rt_kind = 1;
+            self.ow_connect = Some(true);
+        }
+        // --router kind@address connects at start (password in RUSTYLAB_ROUTER_PASS)
+        if let Some((kind, host)) = args.iter().position(|a| a == "--router").and_then(|i| args.get(i + 1)).and_then(|v| v.split_once('@')) {
+            if let Some(i) = connect::Kind::ALL.iter().position(|k| k.id() == kind) {
+                self.rt_kind = i + 2;
+                self.rt_host = host.into();
+                self.rt_connect = Some(true);
+            }
+        }
+        // whoever names a router at the start wants to see it
+        if self.ow_connect.is_some() || self.rt_connect.is_some() { self.sample = false; }
+        if args.iter().any(|a| a == "--sample") { self.sample = true; }
+        if args.iter().any(|a| a == "--expand-menu") { self.rail_open = true; }
     }
     /// Start options that choose what is on screen: `--page <name>`, `--tab <number from 1>`, `--dark`.
     pub fn apply_args(&mut self, args: &[String]) -> Result<(), String> {
@@ -180,7 +226,7 @@ impl State {
         let SpeedPhase::Running { router, .. } = self.speed else { return false };
         match e {
             speedtest::Event::Progress(part, live) => self.speed = SpeedPhase::Running { router, part, live },
-            speedtest::Event::Done(Ok(report)) => self.speed = SpeedPhase::Done { place: router.then(|| self.gw_name.clone()), report },
+            speedtest::Event::Done(Ok(report)) => self.speed = SpeedPhase::Done { place: router.then(|| self.title().into()), report },
             speedtest::Event::Done(Err(e)) if router && self.speed_where == 0 => {
                 self.speed_note = Some(e);
                 return true;
@@ -194,13 +240,43 @@ impl State {
     }
 }
 
+/// One answer of the connected router.
+enum Reading {
+    OpenWrt(Box<openwrt::Snapshot>),
+    Other(connect::Status),
+}
+
+/// What the router sent while the screen is paused, with the time it came.
+#[derive(Default)]
+struct Held {
+    reading: Option<(Reading, Instant)>,
+    /// A failure after `reading`.
+    error: Option<(String, Instant)>,
+}
+
+impl Held {
+    /// Keeps the newest reading. Containers, connections, ports and Wi-Fi are not asked for every time, so
+    /// they are taken over from the one it replaces, by the rules of `openwrt::Real::update`.
+    fn keep(&mut self, mut new: Reading, at: Instant) {
+        if let (Reading::OpenWrt(new), Some((Reading::OpenWrt(old), _))) = (&mut new, &mut self.reading) {
+            if new.containers.is_none() { new.containers = old.containers.take(); }
+            if new.hw.is_none() { new.hw = old.hw.take(); }
+            if new.conntrack.is_none() && !new.conntrack_asked {
+                new.conntrack = old.conntrack.take();
+                new.conntrack_asked = old.conntrack_asked;
+            }
+        }
+        *self = Held { reading: Some((new, at)), error: None };
+    }
+}
+
 struct App {
     /// What the connected router feeds.
     sim: Sim,
     /// The made-up home, kept apart so that nothing real ever shows in it.
     sample_sim: Sim,
     st: State,
-    last: std::time::Instant,
+    last: Instant,
     frame: u32,
     shot: Option<std::path::PathBuf>,
     shot_requested: bool,
@@ -209,34 +285,113 @@ struct App {
     speed_rx: Option<std::sync::mpsc::Receiver<speedtest::Event>>,
     other: Option<connect::worker::Worker>,
     detecting: Option<std::sync::mpsc::Receiver<Result<connect::detect::Found, String>>>,
+    held: Held,
+    watch: watch::Watch,
+    /// `None`: nothing is remembered (screenshots, tests).
+    store: Option<settings::Store>,
 }
 
 impl App {
     fn new(cc: &eframe::CreationContext<'_>, shot: Option<std::path::PathBuf>) -> Self {
-        let mut st = State::default();
-        if let Err(e) = st.apply_args(&std::env::args().collect::<Vec<_>>()) {
+        let args: Vec<String> = std::env::args().collect();
+        let env = |name: &str| std::env::var(name).ok();
+        // the later one wins: system language, saved settings, variables, start options
+        let mut st = State { lang: i18n::from_locale(&env("LANG").unwrap_or_default()), ..State::default() };
+        let path = if shot.is_none() { settings::path(std::env::consts::OS, |n| std::env::var_os(n)) } else { None };
+        let mut store = path.map(|p| settings::Store::load(p, &mut st));
+        st.apply_env(&args, env);
+        if let Err(e) = st.apply_args(&args) {
             eprintln!("{e}");
             std::process::exit(2);
         }
-        theme::apply(&cc.egui_ctx, st.dark);
-        st.lang = i18n::from_locale(&std::env::var("RUSTYLAB_LANG").or_else(|_| std::env::var("LANG")).unwrap_or_default());
+        if let Some(s) = &mut store { s.begin(&st); }
+        theme::apply_choice(&cc.egui_ctx, st.theme_pref);
         i18n::set(st.lang);
-        if std::env::args().any(|a| a == "--expand-menu") { st.rail_open = true; }
-        if let Some(i) = std::env::args().position(|a| a == "--open-search") {
+        if let Some(i) = args.iter().position(|a| a == "--open-search") {
             st.search_open = true;
-            st.search = std::env::args().nth(i + 1).filter(|q| !q.starts_with("--")).unwrap_or_default();
+            st.search = args.get(i + 1).filter(|q| !q.starts_with("--")).cloned().unwrap_or_default();
         }
-        if std::env::var("RUSTYLAB_OPENWRT_URL").is_ok() { st.ow_connect = Some(true); }
-        // --router kind@address connects at start (password in RUSTYLAB_ROUTER_PASS)
-        let args: Vec<String> = std::env::args().collect();
-        if let Some((kind, host)) = args.iter().position(|a| a == "--router").and_then(|i| args.get(i + 1)).and_then(|v| v.split_once('@')) {
-            if let Some(i) = connect::Kind::ALL.iter().position(|k| k.id() == kind) {
-                st.rt_kind = i + 2;
-                st.rt_host = host.into();
-                st.rt_connect = Some(true);
+        App { shot, store, ..App::with_state(st) }
+    }
+
+    fn with_state(st: State) -> Self {
+        App {
+            sample_sim: Sim::new(), sim: Sim::empty(), st, last: Instant::now(), frame: 0, shot: None, shot_requested: false, worker: None,
+            speed_rx: None, other: None, detecting: None, held: Held::default(), watch: Default::default(), store: None,
+        }
+    }
+
+    /// Nothing of the router that was connected may show beside the next one.
+    fn forget_router(&mut self) {
+        self.sim.real = None;
+        self.sim.devices.clear();
+        self.sim.containers.clear();
+        self.st.hostname.clear();
+        self.st.cl_sel = None;
+        self.held = Held::default();
+        self.watch = Default::default();
+        self.st.traffic.router_changed();
+    }
+
+    /// Takes in an answer of the router. While paused the screen keeps what it shows and the
+    /// newest reading waits; only the very first one is shown, it is what the user waits for.
+    fn receive(&mut self, answer: Result<Reading, String>, at: Instant, now: f64) {
+        if let Ok(r) = &answer { self.tell_news(r, at, now); }
+        let Some((_, live)) = &mut self.st.rt else { return };
+        if self.st.live || live.status.is_none() {
+            return self.show(answer, at);
+        }
+        match answer {
+            Ok(r) => {
+                live.error = None;
+                self.held.keep(r, at);
+            }
+            // seen at once, the chart gets its gap later
+            Err(e) => {
+                live.error = Some(e.clone());
+                self.held.error = Some((e, at));
             }
         }
-        App { sample_sim: Sim::new(), detecting: None, other: None, sim: Sim::new(), st, last: std::time::Instant::now(), frame: 0, shot, shot_requested: false, worker: None, speed_rx: None }
+    }
+
+    fn show(&mut self, answer: Result<Reading, String>, at: Instant) {
+        if let (Err(_), Some(real)) = (&answer, &mut self.sim.real) { real.missed(); }
+        let status = answer.map(|r| match r {
+            Reading::Other(s) => s,
+            Reading::OpenWrt(snap) => {
+                if let Some(leases) = &snap.leases { self.sim.adopt_leases(leases); }
+                if let Some(paused) = &snap.paused { for d in &mut self.sim.devices { d.paused = paused.iter().any(|m| m.eq_ignore_ascii_case(&d.mac)); } }
+                if let Some(c) = &snap.containers { self.sim.adopt_containers(c); }
+                let real = match &mut self.sim.real {
+                    Some(real) => { real.update(*snap, at); real }
+                    None => self.sim.real.insert(openwrt::Real::new(*snap)),
+                };
+                pages::router::from_openwrt(&real.snap)
+            }
+        });
+        if let Some((_, live)) = &mut self.st.rt { live.update(status, at); }
+    }
+
+    /// Live again: show what waited.
+    fn show_held(&mut self) {
+        if !self.st.live { return; }
+        let held = std::mem::take(&mut self.held);
+        if let Some((r, at)) = held.reading { self.show(Ok(r), at); }
+        if let Some((e, at)) = held.error { self.show(Err(e), at); }
+    }
+
+    fn tell_news(&mut self, r: &Reading, at: Instant, now: f64) {
+        let of_openwrt;
+        let (status, containers) = match r {
+            Reading::Other(s) => (s, None),
+            Reading::OpenWrt(snap) => {
+                of_openwrt = pages::router::from_openwrt(snap);
+                (&of_openwrt, snap.containers.as_deref())
+            }
+        };
+        let news = self.watch.compare(status.clients.as_deref(), status.wan_ip.as_deref(), containers, at);
+        // real names do not belong over the made-up home
+        if let (Some(text), false) = (watch::message(&news, &self.st.notify), self.st.sample) { self.st.notify_toast(now, text); }
     }
 
     fn speed_test_here(&mut self, ctx: &egui::Context) {
@@ -269,7 +424,6 @@ impl App {
     }
 
     fn auto_link(&mut self, ctx: &egui::Context) {
-        use connect::detect::Found;
         match self.st.auto_connect.take() {
             Some(true) => {
                 let (tx, rx) = std::sync::mpsc::channel();
@@ -279,7 +433,7 @@ impl App {
                     c.request_repaint();
                 });
                 self.detecting = Some(rx);
-                self.st.auto_status = "Looking for your router…".into();
+                self.st.auto_status = LOOKING.into();
             }
             Some(false) => {
                 self.detecting = None;
@@ -289,11 +443,17 @@ impl App {
         }
         let Some(found) = self.detecting.as_ref().and_then(|rx| rx.try_recv().ok()) else { return };
         self.detecting = None;
+        self.connect_found(found);
+    }
+
+    fn connect_found(&mut self, found: Result<connect::detect::Found, String>) {
+        use connect::detect::Found;
         match found {
             Ok(Found::OpenWrt) => {
                 self.st.rt_kind = 1;
                 self.st.ow_url = format!("http://{}", connect::host_of(&self.st.rt_host).unwrap_or_default());
-                self.st.ow_user = self.st.rt_user.clone();
+                // nothing typed: OpenWrt's own user stays
+                if !self.st.rt_user.trim().is_empty() { self.st.ow_user = self.st.rt_user.trim().into(); }
                 self.st.ow_pass = self.st.rt_pass.clone();
                 self.st.ow_connect = Some(true);
                 self.st.auto_status.clear();
@@ -308,7 +468,7 @@ impl App {
                 self.st.rt_connect = Some(true);
                 self.st.auto_status.clear();
             }
-            Err(e) => self.st.auto_status = i18n::trf("Router problem: {}", &[&e]),
+            Err(e) => self.st.auto_status = i18n::trf("Router problem: {}", &[&pages::messages::error(&e)]),
         }
     }
 
@@ -316,7 +476,9 @@ impl App {
         match self.st.rt_connect.take() {
             Some(true) => {
                 let kind = connect::Kind::ALL[self.st.rt_kind.saturating_sub(2).min(connect::Kind::ALL.len() - 1)];
-                let config = connect::Config { host: self.st.rt_host.trim().into(), user: self.st.rt_user.clone(), password: self.st.rt_pass.clone() };
+                let user = if self.st.rt_user.trim().is_empty() { "admin".into() } else { self.st.rt_user.clone() };
+                let config = connect::Config { host: self.st.rt_host.trim().into(), user, password: self.st.rt_pass.clone() };
+                self.forget_router();
                 // one router at a time
                 if self.worker.is_some() {
                     self.st.ow_connect = Some(false);
@@ -330,15 +492,14 @@ impl App {
                 self.other = None;
                 if matches!(self.st.rt, Some((Some(_), _))) {
                     self.st.rt = None;
+                    self.forget_router();
                 }
             }
             None => {}
         }
-        if let (Some(w), Some((_, live))) = (&self.other, &mut self.st.rt) {
-            while let Ok(result) = w.rx.try_recv() {
-                live.update(result, std::time::Instant::now());
-            }
-        }
+        let got: Vec<_> = self.other.iter().flat_map(|w| w.rx.try_iter()).collect();
+        let now = ctx.input(|i| i.time);
+        for r in got { self.receive(r.map(Reading::Other), Instant::now(), now); }
     }
 
     fn router_link(&mut self, ctx: &egui::Context) {
@@ -347,7 +508,7 @@ impl App {
         }
         if self.st.ow_connect == Some(true) {
             self.other = None;
-            self.st.rt = None;
+            self.forget_router();
         }
         match self.st.ow_connect.take() {
             Some(true) => {
@@ -358,13 +519,11 @@ impl App {
             }
             Some(false) => {
                 self.worker = None;
-                self.sim.real = None;
+                // another kind of router may have taken over in this very frame
                 if matches!(self.st.rt, Some((None, _))) {
                     self.st.rt = None;
+                    self.forget_router();
                 }
-                let fresh = Sim::new();
-                self.sim.devices = fresh.devices;
-                self.sim.containers = fresh.containers;
                 self.st.ow_status = "Not connected.".into();
                 self.st.ow_ok = None;
             }
@@ -378,31 +537,23 @@ impl App {
                 openwrt::Msg::Snapshot(Ok(snap)) => {
                     self.st.ow_status = i18n::trf("Connected to {} ({})", &[&snap.hostname, &snap.model]);
                     self.st.ow_ok = Some(true);
-                    self.st.gw_name = snap.hostname.clone();
-                    self.sim.adopt_leases(&snap.leases);
-                    for d in &mut self.sim.devices { d.paused = snap.paused.iter().any(|m| m.eq_ignore_ascii_case(&d.mac)); }
-                    match &mut self.sim.real {
-                        Some(real) => real.update(snap, std::time::Instant::now()),
-                        None => self.sim.real = Some(openwrt::Real::new(snap)),
-                    }
-                    if let Some(c) = self.sim.real.as_ref().and_then(|r| r.snap.containers.clone()) { self.sim.adopt_containers(&c); }
-                    if let (Some(real), Some((None, live))) = (&self.sim.real, &mut self.st.rt) {
-                        live.update(Ok(pages::router::from_openwrt(&real.snap)), std::time::Instant::now());
-                    }
+                    self.st.hostname = snap.hostname.clone();
+                    self.receive(Ok(Reading::OpenWrt(Box::new(snap))), Instant::now(), now_t);
                 }
                 openwrt::Msg::Snapshot(Err(e)) => {
-                    if let Some((None, live)) = &mut self.st.rt {
-                        live.update(Err(e.clone()), std::time::Instant::now());
-                    }
-                    self.st.ow_status = i18n::trf("Router problem: {}", &[&e]); self.st.ow_ok = Some(false);
+                    self.st.ow_status = i18n::trf("Router problem: {}", &[&pages::messages::error(&e)]);
+                    self.st.ow_ok = Some(false);
+                    self.receive(Err(e), Instant::now(), now_t);
                 }
                 openwrt::Msg::Speed(e) => if self.st.on_speed(e) { self.speed_test_here(ctx); },
-                openwrt::Msg::Done(label, Ok(_)) => self.st.notify_toast(now_t, i18n::trf("{}: done on the router", &[&i18n::tr(&label)])),
-                openwrt::Msg::Done(label, Err(e)) => self.st.notify_toast(now_t, i18n::trf("{} failed: {}", &[&i18n::tr(&label), &e])),
+                openwrt::Msg::Done(label, r) => self.st.notify_toast(now_t, pages::messages::done(&label, &r)),
             }
         }
         for cmd in std::mem::take(&mut self.st.cmds) {
-            if let (Some(w), true) = (&self.worker, self.sim.real.is_some()) { w.send(cmd); }
+            if let (Some(w), true) = (&self.worker, self.sim.real.is_some()) {
+                if let openwrt::Cmd::Docker { name, .. } = &cmd { self.watch.asked(name, Instant::now()); }
+                w.send(cmd);
+            }
         }
         // one chart sample per second of live time
         if self.st.live {
@@ -416,6 +567,29 @@ impl App {
         }
     }
 
+    fn tick(&mut self, ctx: &egui::Context) {
+        // under "System" the theme can change at any time
+        self.st.dark = ctx.theme() == egui::Theme::Dark;
+        let dt = self.last.elapsed().as_secs_f64().min(0.5);
+        self.last = Instant::now();
+        if self.st.live {
+            self.sim.time += dt;
+            self.sample_sim.time += dt;
+        }
+        self.show_held();
+        self.auto_link(ctx);
+        self.other_link(ctx);
+        self.router_link(ctx);
+        self.speed_test(ctx);
+        // drains the agent link and feeds sample traffic even while another page is open
+        let sample = self.st.sample;
+        let sim = if sample { &self.sample_sim } else { &self.sim };
+        self.st.traffic.poll(sim, self.st.live, sample);
+        if self.st.live || self.shot.is_some() { ctx.request_repaint_after(std::time::Duration::from_millis(33)); }
+        if matches!(self.st.speed, SpeedPhase::Running { .. }) { ctx.request_repaint_after(std::time::Duration::from_millis(100)); }
+        if let Some(wait) = self.store.as_mut().and_then(|s| s.track(&self.st, Instant::now())) { ctx.request_repaint_after(wait); }
+    }
+
     fn top_bar(&mut self, ui: &mut egui::Ui) {
         let p = pal(ui);
         let full = ui.max_rect();
@@ -425,7 +599,7 @@ impl App {
         // logo
         icons::logo(ui.painter(), Rect::from_center_size(pos2(bar.left() + 32.0, bar.center().y), vec2(30.0, 30.0)));
         // tabs
-        let tabs = self.st.module.tabs();
+        let tabs = pages::router::tabs(&self.st, self.st.module);
         let mi = self.st.module.idx();
         let area = Rect::from_min_size(pos2(bar.left() + 76.0, bar.top() + 8.0), vec2(420.0, 40.0));
         ui.scope_builder(UiBuilder::new().max_rect(area), |ui| {
@@ -437,7 +611,7 @@ impl App {
             });
         });
         // centre title
-        ui.painter().text(pos2(bar.center().x, bar.center().y), Align2::CENTER_CENTER, if self.st.sample { i18n::tr("Sample data") } else if matches!(self.st.rt, Some((Some(_), _))) { "Router".to_string() } else { self.st.gw_name.clone() }, FontId::proportional(14.0), if self.st.sample { p.ink3 } else { p.ink2 });
+        ui.painter().text(pos2(bar.center().x, bar.center().y), Align2::CENTER_CENTER, pages::router::centre_title(&self.st), FontId::proportional(14.0), if self.st.sample { p.ink3 } else { p.ink2 });
         // right actions
         let right = Rect::from_min_max(pos2(bar.right() - 330.0, bar.top() + 8.0), pos2(bar.right() - 14.0, bar.bottom() - 8.0));
         ui.scope_builder(UiBuilder::new().max_rect(right), |ui| {
@@ -489,6 +663,7 @@ impl App {
                 return false;
             }
             let resp = if wide { resp } else { resp.on_hover_text(i18n::tr(label)) };
+            focus_ring(ui, rect.shrink(1.0), 11.0, &resp);
             resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
         };
         if row(ui, "rail_toggle", Icon::Menu, if open { "Collapse menu" } else { "Expand menu" }, false, None, y) {
@@ -517,35 +692,19 @@ impl App {
     }
 
     fn overlays(&mut self, ctx: &egui::Context) {
-        let p = pal_for_ctx(ctx);
         let now = ctx.input(|i| i.time);
         if let Some((msg, at)) = self.st.toast.clone() {
-            if now - at > 3.0 { self.st.toast = None; } else {
+            // a long text needs more time to read
+            if now - at > 3.0 + msg.chars().count() as f64 / 25.0 { self.st.toast = None; } else {
                 egui::Area::new(egui::Id::unique("toast")).anchor(Align2::CENTER_BOTTOM, vec2(0.0, -28.0)).order(egui::Order::Tooltip).show(ctx, |ui| {
                     egui::Frame::new().fill(Color32::from_rgb(0x14, 0x16, 0x1a)).corner_radius(egui::CornerRadius::same(12)).inner_margin(egui::Margin::symmetric(16, 10)).show(ui, |ui| {
-                        ui.label(rt(msg, 13.0, Color32::WHITE));
+                        ui.label(raw(msg, 13.0, Color32::WHITE));
                     });
                 });
                 ctx.request_repaint_after(std::time::Duration::from_millis(250));
             }
         }
-        if let Some((msg, action)) = self.st.confirm.clone() {
-            let mut close = false;
-            egui::Window::new("Confirm").title_bar(false).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).fixed_size(vec2(360.0, 0.0)).show(ctx, |ui| {
-                ui.label(rt("Please confirm", 15.0, p.ink).strong());
-                ui.add_space(4.0);
-                ui.label(rt(&msg, 13.0, p.ink2));
-                ui.add_space(12.0);
-                ui.horizontal(|ui| {
-                    if button(ui, "Confirm", true).clicked() {
-                        pages::console::run_action(&mut self.sim, &mut self.st, action, now);
-                        close = true;
-                    }
-                    if button(ui, "Cancel", false).clicked() { close = true; }
-                });
-            });
-            if close { self.st.confirm = None; }
-        }
+        pages::console::confirm_dialog(ctx, &mut self.sim, &mut self.st);
     }
 }
 
@@ -556,22 +715,14 @@ fn pal_for_ctx(ctx: &egui::Context) -> &'static theme::Pal {
 impl eframe::App for App {
     /// Everything that is not drawing. Also runs while the window is hidden.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        let dt = self.last.elapsed().as_secs_f64().min(0.5);
-        self.last = std::time::Instant::now();
-        if self.st.live {
-            self.sim.time += dt;
-            self.sample_sim.time += dt;
+        self.tick(ctx);
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if let Some(s) = &mut self.store {
+            s.track(&self.st, Instant::now());
+            s.flush();
         }
-        self.auto_link(ctx);
-        self.other_link(ctx);
-        self.router_link(ctx);
-        self.speed_test(ctx);
-        // drains the agent link and feeds sample traffic even while another page is open
-        let sample = self.st.sample;
-        let sim = if sample { &self.sample_sim } else { &self.sim };
-        self.st.traffic.poll(sim, self.st.live, sample);
-        if self.st.live || self.shot.is_some() { ctx.request_repaint_after(std::time::Duration::from_millis(33)); }
-        if matches!(self.st.speed, SpeedPhase::Running { .. }) { ctx.request_repaint_after(std::time::Duration::from_millis(100)); }
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -800,8 +951,8 @@ mod tests {
     #[test]
     fn openwrt_shows_its_own_data_without_the_samples() {
         let snap = openwrt::Snapshot {
-            model: "Sample box".into(), mem_total: 100, mem_free: 50,
-            leases: vec![openwrt::Lease { hostname: "real-laptop".into(), ip: "192.0.2.5".into(), mac: "02:00:00:00:00:01".into() }],
+            model: "Sample box".into(), mem_total: 100, mem_free: 50, paused: Some(vec![]),
+            leases: Some(vec![openwrt::Lease { hostname: "real-laptop".into(), ip: "192.0.2.5".into(), mac: "02:00:00:00:00:01".into() }]),
             containers: Some(vec![openwrt::ContainerInfo { name: "real-web".into(), image: "i".into(), running: true, port: String::new(), status: "Up".into() }]),
             ..Default::default()
         };
@@ -816,6 +967,68 @@ mod tests {
             assert!(shown.contains(want), "missing {want}: {shown}");
         }
         assert!(sim.devices.iter().filter(|d| d.name != "real-laptop").all(|d| !shown.contains(d.name)), "{shown}");
+        // an unread firewall says nothing about a pause, so neither button may claim to know
+        sim.real.as_mut().unwrap().snap.paused = None;
+        let shown = texts(&mut sim, &mut st);
+        assert!(shown.contains("real-laptop") && !shown.contains("Pause internet") && !shown.contains("Resume internet"), "{shown}");
+    }
+
+    #[test]
+    fn hardware_page_shows_the_ports_and_radios_of_the_router() {
+        let (addr, router_side) = openwrt::serve_mock_state("127.0.0.1:0").unwrap();
+        let mut c = openwrt::Client::new(&addr.to_string(), openwrt::MOCK_USER, openwrt::MOCK_PASS, "");
+        c.login().unwrap();
+        let mut sim = Sim::new();
+        let mut show = |tab| {
+            let snap = openwrt::Snapshot { hw: Some(c.hardware()), ..c.snapshot(false).unwrap() };
+            let mut st = router(None, Some(pages::router::from_openwrt(&snap)));
+            sim.real = Some(openwrt::Real::new(snap));
+            st.go(Module::Hardware, tab);
+            pages::router::leave_empty_page(&sim, &mut st);
+            assert_eq!(st.module, Module::Hardware);
+            texts(&mut sim, &mut st)
+        };
+        let (ports, radios) = (show(0), show(1));
+        for want in ["ETH0 (WAN)", "ETH4", "Nothing connected", "2.5 Gbps", "100 Mbps, half duplex", "Mock x86 Gateway"] {
+            assert!(ports.contains(want), "missing {want}: {ports}");
+        }
+        assert!(!ports.contains("veth") && !ports.contains("Studio"), "{ports}");
+        for want in ["2.4 GHz", "5 GHz", "Example-Guest", "0 clients", "studio-mac", "-66 dBm", "Channel 36"] {
+            assert!(radios.contains(want), "missing {want}: {radios}");
+        }
+        assert!(!format!("{ports}{radios}").contains(openwrt::MOCK_WIFI_KEY));
+        // the first station is received at 26 and sent to at 52 Mbps
+        let order = |text: &str| text.find("26.0 Mbps") < text.find("52.0 Mbps");
+        assert!(order(&radios), "{radios}");
+        router_side.lock().unwrap().no_iwinfo = true;
+        let shown = show(1);
+        assert!(shown.contains("rpcd-mod-iwinfo") && !shown.contains("0 clients"), "{shown}");
+        router_side.lock().unwrap().deny_hardware = true;
+        for tab in [0, 1] {
+            assert!(show(tab).contains("permission file"));
+        }
+        // the other end of a Wi-Fi uplink is no client, and its directions are the other way round
+        *router_side.lock().unwrap() = Default::default();
+        let mut hw = c.hardware();
+        hw.radios.as_mut().unwrap().truncate(1);
+        hw.radios.as_mut().unwrap()[0].networks[0].mode = "sta".into();
+        let mut st = router(None, None);
+        sim.real = Some(openwrt::Real::new(openwrt::Snapshot { hw: Some(hw), ..Default::default() }));
+        st.go(Module::Hardware, 1);
+        let shown = texts(&mut sim, &mut st);
+        assert!(shown.contains("client of that network") && !shown.contains("1 clients") && !order(&shown), "{shown}");
+    }
+
+    #[test]
+    fn unread_leases_are_not_an_empty_list() {
+        let mut sim = Sim::new();
+        let snap = openwrt::Snapshot::default();
+        let mut st = router(None, Some(pages::router::from_openwrt(&snap)));
+        sim.real = Some(openwrt::Real::new(snap));
+        st.go(Module::Clients, 0);
+        pages::router::leave_empty_page(&sim, &mut st);
+        assert_eq!(st.module, Module::Clients, "one failed read must not close the page");
+        assert!(texts(&mut sim, &mut st).contains("This router does not report its clients."));
     }
 
     fn router(kind: Option<connect::Kind>, status: Option<connect::Status>) -> State {
@@ -939,5 +1152,138 @@ mod tests {
             st.cl_sel = Some(i);
             let _ = crate::draw_frame(&ctx, egui::RawInput::default(), |ui| { egui::CentralPanel::default().show(ui, |ui| pages::show(ui, &mut sim, &mut st)); });
         }
+    }
+
+    // ---- the connected router: switching, pausing, news. Nothing here reaches a network:
+    // port 1 of this computer refuses the connection.
+
+    fn snapshot(name: &str, rx_bytes: u64) -> openwrt::Snapshot {
+        openwrt::Snapshot {
+            hostname: name.into(), rx_bytes: Some(rx_bytes), tx_bytes: Some(rx_bytes), wan_ip: Some("192.0.2.1".into()),
+            leases: Some(vec![openwrt::Lease { hostname: format!("{name}-laptop"), ip: "192.0.2.5".into(), mac: "02:00:00:00:00:01".into() }]),
+            containers: Some(vec![openwrt::ContainerInfo { name: format!("{name}-web"), image: "i".into(), running: true, port: String::new(), status: "Up".into() }]),
+            ..Default::default()
+        }
+    }
+
+    fn reading(s: openwrt::Snapshot) -> Result<Reading, String> { Ok(Reading::OpenWrt(Box::new(s))) }
+
+    /// The app connected to an OpenWrt router that has answered once.
+    fn connected(name: &str) -> App {
+        let mut app = App::with_state(State { hostname: name.into(), rt: Some((None, Default::default())), ow_url: "http://127.0.0.1:1".into(), rt_host: "127.0.0.1:1".into(), ..State::default() });
+        app.receive(reading(snapshot(name, 1000)), Instant::now(), 0.0);
+        assert!(app.sim.real.is_some() && app.sim.devices.len() == 1 && app.sim.containers.len() == 1);
+        app
+    }
+
+    #[test]
+    fn nothing_of_the_old_router_survives_a_switch() {
+        let ctx = egui::Context::default();
+        let switch: [(&str, fn(&mut State)); 3] = [
+            ("OpenWrt", |st| st.ow_connect = Some(true)),
+            ("other", |st| { st.rt_kind = 2 + 1; st.rt_connect = Some(true); }),
+            ("disconnect", |st| { st.ow_connect = Some(false); st.rt_connect = Some(false); }),
+        ];
+        for (what, act) in switch {
+            let mut app = connected("old");
+            act(&mut app.st);
+            app.tick(&ctx);
+            assert!(app.sim.real.is_none() && app.sim.devices.is_empty() && app.sim.containers.is_empty(), "{what}");
+            assert_eq!(app.st.title(), "RustyLab", "{what}");
+            assert!(app.held.reading.is_none());
+            // the new connection itself was not wiped
+            let kind = app.st.rt.as_ref().map(|(k, _)| *k);
+            assert_eq!(kind, match what { "OpenWrt" => Some(None), "other" => Some(Some(connect::Kind::TpLink)), _ => None }, "{what}");
+            assert!(app.st.rt.iter().all(|(_, l)| l.status.is_none()), "{what}");
+        }
+    }
+
+    #[test]
+    fn a_router_without_clients_shows_no_made_up_ones() {
+        let mut app = App::with_state(State { rt: Some((None, Default::default())), ..State::default() });
+        assert!(app.sim.devices.is_empty() && app.sim.containers.is_empty());
+        app.receive(reading(openwrt::Snapshot::default()), Instant::now(), 0.0);
+        assert!(app.sim.devices.is_empty() && app.sim.containers.is_empty());
+        assert!(!app.sample_sim.devices.is_empty());
+    }
+
+    #[test]
+    fn auto_keeps_the_openwrt_user_unless_one_was_typed() {
+        use connect::detect::Found;
+        for (typed, used) in [("", "root"), (" ", "root"), ("ops", "ops")] {
+            let mut app = App::with_state(State { rt_user: typed.into(), rt_pass: "p".into(), ..State::default() });
+            app.connect_found(Ok(Found::OpenWrt));
+            assert_eq!((app.st.ow_user.as_str(), app.st.ow_pass.as_str(), app.st.ow_connect), (used, "p", Some(true)));
+        }
+    }
+
+    #[test]
+    fn pause_holds_the_readings_and_resume_shows_the_newest() {
+        let mut app = connected("gw");
+        let t = Instant::now();
+        let after = |s| t + std::time::Duration::from_secs(s);
+        app.st.live = false;
+        let mut with_table = snapshot("gw", 2000);
+        with_table.conntrack = Some("table".into());
+        with_table.conntrack_asked = true;
+        with_table.hw = Some(openwrt::Hardware { ports: Ok(vec![]), radios: Ok(vec![]), wan_port: Some("eth1".into()), at: t });
+        with_table.containers.as_mut().unwrap()[0].running = false;
+        app.receive(reading(with_table), after(1), 0.0);
+        app.receive(reading(openwrt::Snapshot { containers: None, ..snapshot("gw", 3000) }), after(2), 0.0);
+        app.show_held();
+        let shown = |app: &App| app.sim.real.as_ref().unwrap().snap.rx_bytes.unwrap();
+        let polls = |app: &App| app.st.rt.as_ref().unwrap().1.hist.len();
+        assert_eq!((shown(&app), polls(&app), app.sim.containers[0].running), (1000, 1, true));
+        // a failure is told at once
+        app.receive(Err("gone".into()), after(3), 0.0);
+        assert_eq!(app.st.rt.as_ref().unwrap().1.error.as_deref(), Some("gone"));
+        assert_eq!((shown(&app), polls(&app)), (1000, 1));
+
+        app.st.live = true;
+        app.show_held();
+        assert_eq!((shown(&app), polls(&app), app.sim.containers[0].running), (3000, 3, false));
+        assert_eq!(app.sim.real.as_ref().unwrap().snap.conntrack.as_deref(), Some("table"), "asked for less often, still the newest");
+        assert_eq!(app.sim.real.as_ref().unwrap().snap.hw.as_ref().unwrap().wan_port.as_deref(), Some("eth1"));
+        assert_eq!(app.st.rt.as_ref().unwrap().1.error.as_deref(), Some("gone"));
+        app.show_held();
+        assert_eq!(polls(&app), 3, "shown once");
+    }
+
+    #[test]
+    fn a_router_connected_while_paused_still_appears() {
+        let mut app = App::with_state(State { live: false, rt: Some((None, Default::default())), ..State::default() });
+        app.receive(reading(snapshot("gw", 1)), Instant::now(), 0.0);
+        assert!(app.sim.real.is_some());
+        let mut app = App::with_state(State { live: false, rt: Some((Some(connect::Kind::Upnp), Default::default())), ..State::default() });
+        app.receive(Ok(Reading::Other(connect::Status { load1: Some(1.0), ..Default::default() })), Instant::now(), 0.0);
+        app.receive(Ok(Reading::Other(connect::Status { load1: Some(2.0), ..Default::default() })), Instant::now(), 0.0);
+        let load = |app: &App| app.st.rt.as_ref().unwrap().1.status.as_ref().unwrap().load1;
+        assert_eq!(load(&app), Some(1.0));
+        app.st.live = true;
+        app.show_held();
+        assert_eq!(load(&app), Some(2.0));
+    }
+
+    #[test]
+    fn news_of_the_router_become_a_message_but_not_over_the_sample_home() {
+        let joined = || { let mut s = snapshot("gw", 2); s.leases.as_mut().unwrap().push(openwrt::Lease { hostname: "guest".into(), ip: "192.0.2.6".into(), mac: "02:00:00:00:00:02".into() }); s };
+        for (sample, on, told) in [(false, true, true), (true, true, false), (false, false, false)] {
+            let mut app = connected("gw");
+            assert!(app.st.toast.is_none(), "the first reading is no news");
+            app.st.sample = sample;
+            app.st.notify[watch::DEVICE] = on;
+            app.receive(reading(joined()), Instant::now(), 5.0);
+            assert_eq!(app.st.toast.as_ref().is_some_and(|(m, _)| m.contains("guest")), told);
+        }
+    }
+
+    #[test]
+    fn the_users_name_for_the_gateway_wins() {
+        let mut st = State::default();
+        assert_eq!(st.title(), "RustyLab");
+        st.hostname = "gw".into();
+        assert_eq!(st.title(), "gw");
+        st.gw_name = "Home".into();
+        assert_eq!((st.title(), st.own_name()), ("Home", "gw"));
     }
 }

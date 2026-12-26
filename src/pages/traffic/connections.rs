@@ -1,11 +1,11 @@
 //! The "Connections" tab: which device talks to which host.
 use super::stats::export_connections;
-use super::{body, device_of, empty_flows, fmt_opt, label_cell, origin, txt, up_down, Source};
+use super::{body, cell, device_of, empty_flows, fmt_opt, label_cell, origin, txt, up_down, Source};
 use crate::i18n::{tr, trf};
 use crate::icons;
 use crate::sim::Sim;
 use crate::theme::pal;
-use crate::traffic::{Flow, Proto};
+use crate::traffic::{Flow, Proto, Transport};
 use crate::widgets::*;
 use crate::State;
 use egui::{vec2, Align, Layout, Sense, Ui};
@@ -33,6 +33,7 @@ pub(super) fn connections(ui: &mut Ui, sim: &Sim, st: &mut State) {
         };
         let mut toggle = None;
         let mut details = None;
+        let mut stream = None;
         for d in &cache.devices {
             let dev = device_of(sim, t.source, d.ip);
             card(ui, |ui| {
@@ -60,7 +61,7 @@ pub(super) fn connections(ui: &mut Ui, sim: &Sim, st: &mut State) {
                 let w = ui.available_width() - 4.0 * ui.spacing().item_spacing.x;
                 let num = 96.0;
                 let service = 110.0;
-                let state = 110.0;
+                let state = 130.0;
                 let host = (w - service - state - 2.0 * num).max(160.0);
                 for f in mine.iter().take(if all { usize::MAX } else { FLOWS_SHOWN }) {
                     ui.horizontal(|ui| {
@@ -68,7 +69,16 @@ pub(super) fn connections(ui: &mut Ui, sim: &Sim, st: &mut State) {
                         let port = if f.remote_port == 0 { String::new() } else { format!(" {}", f.remote_port) };
                         let proto = if f.proto == Proto::Other { f.transport.label() } else { f.proto.label() };
                         label_cell(ui, service, txt(format!("{proto}{port}"), 12.0, p.ink2));
-                        label_cell(ui, state, txt(f.state.clone(), 12.0, p.ink3));
+                        // the kernel's table has a state but no packets, captured packets have no state
+                        if !kernel && f.transport == Transport::Tcp {
+                            cell(ui, state, |ui| {
+                                if link(ui, "Follow stream").clicked() {
+                                    stream = Some(((f.local, f.local_port), (f.remote, f.remote_port)));
+                                }
+                            });
+                        } else {
+                            label_cell(ui, state, txt(f.state.clone(), 12.0, p.ink3));
+                        }
                         up_down(ui, f.up, f.down, num);
                     });
                 }
@@ -80,6 +90,9 @@ pub(super) fn connections(ui: &mut Ui, sim: &Sim, st: &mut State) {
                 }
             });
             ui.add_space(10.0);
+        }
+        if let Some((a, b)) = stream {
+            t.follow_stream(a, b, None, 1);
         }
         if details.is_some() {
             t.insight_ui.selected = details;
