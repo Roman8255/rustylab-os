@@ -1,5 +1,6 @@
 //! Bounded packet memory plus the statistics built from it.
 use super::dissect::dissect;
+use super::insight::Insight;
 use super::streams::Heads;
 use super::{is_local, Decoded, Flow, Packet, Proto, RawPacket, Transport};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -88,7 +89,7 @@ fn ends(d: &Decoded, at_home: impl Fn(IpAddr) -> bool) -> Option<(Key, End, End)
 }
 
 /// How much a protocol says about a flow; a bare ACK must not hide an earlier TLS handshake.
-fn rank(p: Proto) -> u8 {
+pub(super) fn rank(p: Proto) -> u8 {
     match p {
         Proto::Other => 0,
         Proto::Tcp | Proto::Udp | Proto::Icmp | Proto::Icmpv6 => 1,
@@ -111,6 +112,8 @@ pub struct Store {
     heads: Heads,
     /// Public IPv6 /64s seen to be on the home link.
     home: HashSet<Prefix>,
+    /// Aggregates over every packet taken in, kept or dropped.
+    insight: Insight,
     /// The LAN's public prefixes as the router reports them; `clear` keeps them.
     lan6: Vec<Ipv6Addr>,
 }
@@ -132,6 +135,7 @@ impl Store {
             flow_names: Names::new(),
             heads: Heads::default(),
             home: HashSet::new(),
+            insight: Insight::default(),
             lan6: Vec::new(),
         }
     }
@@ -161,6 +165,8 @@ impl Store {
                 self.flow_names.learn(key, name);
             }
         }
+        let (home, lan6) = (&self.home, &self.lan6);
+        self.insight.observe(raw.ts_us, raw.orig_len, &d, |ip| is_home(ip, lan6) || prefix(ip).is_some_and(|p| home.contains(&p)));
         if let (Some(seg), Some((key, from, to))) = (d.tcp, ends(&d, |ip| self.at_home(ip))) {
             let payload = raw.data.get(seg.data.0..seg.data.1).unwrap_or_default();
             if let Some(name) = self.heads.push(from, to, &seg, payload) {
@@ -193,7 +199,9 @@ impl Store {
         self.flow_names.clear();
         self.heads.clear();
         self.home.clear();
+        self.insight.clear();
     }
+    pub fn insight(&self) -> &Insight { &self.insight }
     pub fn packets(&self) -> &VecDeque<Packet> { &self.packets }
     pub fn get(&self, seq: u64) -> Option<&Packet> {
         // Kept sequence numbers are consecutive.
@@ -439,6 +447,8 @@ mod tests {
         s.insert(raw(100), frame("2001:db8:1:3::10", 50000, "2001:db8:ffff::1", 443, Proto::Tls));
         let f = s.flows();
         assert_eq!((f.len(), f[0].local), (1, ip("2001:db8:1:2::10")));
+        let known: Vec<IpAddr> = s.insight().devices().iter().map(|d| d.0).collect();
+        assert_eq!(known, [ip("2001:db8:1:2::10")], "the statistics use the same home");
         s.set_home_prefixes(&[]);
         assert!(s.flows().is_empty());
     }
