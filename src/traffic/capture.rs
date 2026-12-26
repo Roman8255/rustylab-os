@@ -702,12 +702,15 @@ mod tests {
     #[cfg(unix)]
     mod process {
         use super::*;
-        use std::os::unix::fs::PermissionsExt;
 
         fn script(tag: &str, body: &str) -> PathBuf {
             let p = std::env::temp_dir().join(format!("rustylab-tcpdump-{}-{tag}", std::process::id()));
-            std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
-            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            // Written by another process: if this one held the file open for writing, a test starting a
+            // program at that moment would hand the handle to its child, and Linux refuses to run the
+            // script until it is closed ("Text file busy").
+            let mut w = Command::new("sh").args(["-c", r#"cat > "$1" && chmod 755 "$1""#, "sh"]).arg(&p).stdin(Stdio::piped()).spawn().unwrap();
+            std::io::Write::write_all(&mut w.stdin.take().unwrap(), format!("#!/bin/sh\n{body}\n").as_bytes()).unwrap();
+            assert!(w.wait().unwrap().success());
             p
         }
 
