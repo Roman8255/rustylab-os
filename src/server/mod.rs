@@ -52,6 +52,7 @@ pub struct Shared {
     pub password: String,
     pub status: Mutex<Status>,
     pub traffic: capture::Capture,
+    api: api::State,
     guard: Mutex<Guard>,
 }
 
@@ -60,7 +61,7 @@ impl Shared {
     fn new(host: Host, password: String, port: u16) -> Shared {
         let traffic = capture::Capture::new(host.capture.clone(), &host.lan, port, capture::MAX_RUN);
         let speed = Mutex::new(Speed { url: speedtest::base_url(), plan: speedtest::Plan::default(), running: None, last: None });
-        Shared { speed, host, password, status: Mutex::default(), traffic, guard: Mutex::default() }
+        Shared { speed, host, password, status: Mutex::default(), traffic, guard: Mutex::default(), api: Default::default() }
     }
 }
 
@@ -117,6 +118,8 @@ fn handle(stream: TcpStream, from: IpAddr, sh: Arc<Shared>) {
                 Ok(Some(note)) => (200, json!({"ok": true, "note": note})),
                 Err(e) => (400, json!({"ok": false, "error": e})),
             };
+            // also after a failure: part of it may have been done
+            sh.api.changed();
             // Capture changes nothing on the router, so no costly re-read for it. A pause that
             // failed may still have been saved.
             if p != "/api/traffic" && (code == 200 || p == "/api/pause") {
