@@ -1,6 +1,7 @@
 //! Traffic inspector page: tabs "Packets", "Connections", "Statistics".
 //! This file holds the state, the data sources and what the tabs share.
 mod connections;
+mod follow;
 mod packets;
 mod stats;
 
@@ -105,6 +106,10 @@ pub struct TrafficState {
     scroll_y: f32,
     at_end: bool,
     jump: bool,
+    /// Scroll the list to the selected packet.
+    reveal: bool,
+    /// The connection shown as a stream, in place of one of the tabs.
+    follow: Option<follow::Follow>,
     /// Devices whose flow list is shown in full.
     expanded: HashSet<IpAddr>,
     flow_cache: Option<FlowCache>,
@@ -157,6 +162,20 @@ fn expand_home(path: &str) -> std::path::PathBuf {
     }
 }
 
+/// The packets of a capture file, or the reason why there are none, already translated.
+fn read_file(path: &std::path::Path) -> Result<Vec<RawPacket>, String> {
+    let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
+    if !meta.is_file() {
+        return Err(tr("Not a regular file."));
+    }
+    let mut data = Vec::new();
+    std::fs::File::open(path).map_err(|e| e.to_string())?.take(FILE_BYTES + 1).read_to_end(&mut data).map_err(|e| e.to_string())?;
+    if data.len() as u64 > FILE_BYTES {
+        return Err(tr("The file is larger than 64 MB."));
+    }
+    pcap::from_bytes(&data, FILE_PACKETS).map_err(|e| tr(&e))
+}
+
 impl TrafficState {
     /// Forget all packets and everything derived from them.
     fn reset(&mut self) {
@@ -170,6 +189,7 @@ impl TrafficState {
         self.scanned = 0;
         self.selected = None;
         self.mark = None;
+        self.follow = None;
         self.flow_cache = None;
         self.expanded.clear();
         self.jump = true;
@@ -283,20 +303,17 @@ impl TrafficState {
             self.note = Some(Note { text: tr("Type the path of a .pcap file first."), bad: true });
             return;
         }
-        let read = || -> Result<Vec<u8>, String> {
-            let p = expand_home(path);
-            let meta = std::fs::metadata(&p).map_err(|e| e.to_string())?;
-            if !meta.is_file() {
-                return Err(tr("Not a regular file."));
-            }
-            let mut data = Vec::new();
-            std::fs::File::open(&p).map_err(|e| e.to_string())?.take(FILE_BYTES + 1).read_to_end(&mut data).map_err(|e| e.to_string())?;
-            if data.len() as u64 > FILE_BYTES {
-                return Err(tr("The file is larger than 64 MB."));
-            }
-            Ok(data)
-        };
-        let result = read().and_then(|d| pcap::from_bytes(&d, FILE_PACKETS).map_err(|e| tr(&e)));
+        let result = read_file(&expand_home(path));
+        self.load(result);
+    }
+
+    /// A file dropped on the window. What is shown stays when it cannot be read.
+    fn drop_file(&mut self, path: &std::path::Path) {
+        let result = read_file(path);
+        if result.is_ok() {
+            self.set_source(Source::File);
+            self.open_path = path.display().to_string();
+        }
         self.load(result);
     }
 
@@ -453,13 +470,13 @@ fn device_of(sim: &Sim, source: Source, ip: IpAddr) -> Option<&crate::sim::Devic
     sim.devices.iter().find(|d| d.ip == ip)
 }
 
-pub fn show(ui: &mut Ui, sim: &mut Sim, st: &mut State, tab: usize) {
+pub fn show(ui: &mut Ui, sim: &mut Sim, st: &mut State, mut tab: usize) {
     let dropped = ui.ctx().input(|i| i.raw.dropped_files.first().cloned());
     if let Some(file) = dropped {
-        st.traffic.set_source(Source::File);
-        let path = file.path().display().to_string();
-        st.traffic.open_path = path.clone();
-        st.traffic.open_file(&path);
+        st.traffic.drop_file(file.path());
+        // the outcome is told there
+        tab = 0;
+        st.tab[st.module.idx()] = tab;
     }
     st.traffic.poll(sim, st.live, st.sample);
     if st.traffic.offloading(sim) {
@@ -467,6 +484,9 @@ pub fn show(ui: &mut Ui, sim: &mut Sim, st: &mut State, tab: usize) {
         egui::Panel::top("traffic offload").frame(egui::Frame::new().inner_margin(egui::Margin { left: 28, right: 34, top: 10, bottom: 0 })).show_separator_line(false).show(ui, |ui| {
             ui.label(txt(tr("Flow offloading is on: the router passes much traffic around the capture, so packets and byte counts are missing."), 12.5, p.warn));
         });
+    }
+    if follow::show(ui, st, tab) {
+        return;
     }
     match tab {
         1 => connections(ui, sim, st),

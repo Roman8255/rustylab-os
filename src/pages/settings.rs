@@ -227,6 +227,7 @@ pub fn show(ui: &mut Ui, _sim: &mut Sim, st: &mut State) {
             kv(ui, "Data", val(ui, data));
         });
     });
+    st.settings_focus = None; // also when that card is not on the page
 }
 
 #[cfg(test)]
