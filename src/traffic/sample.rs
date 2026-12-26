@@ -35,6 +35,16 @@ enum Habit {
     Clock,
     Lease,
     Neighbour,
+    Discovery,
+    Windows,
+    Advertise,
+    Shell,
+    Sensor,
+    Caller,
+    Updater,
+    Outdated,
+    Trouble,
+    Records,
 }
 
 /// (what, last octet of the device, period in ms, phase in ms)
@@ -62,6 +72,17 @@ const HABITS: &[(Habit, u8, u64, u64)] = &[
     (Habit::Lease, 27, 29_000, 3_300),
     (Habit::Lease, 30, 43_000, 6_100),
     (Habit::Neighbour, ROUTER, 4_000, 3_500),
+    // new habits go at the end: the position of a habit seeds its randomness
+    (Habit::Discovery, 11, 23_000, 1_900),
+    (Habit::Windows, 12, 37_000, 4_200),
+    (Habit::Advertise, ROUTER, 19_000, 2_600),
+    (Habit::Shell, 10, 41_000, 3_700),
+    (Habit::Sensor, 45, 21_000, 5_300),
+    (Habit::Caller, 25, 29_000, 6_400),
+    (Habit::Updater, 22, 33_000, 2_100),
+    (Habit::Outdated, 42, 53_000, 8_800),
+    (Habit::Trouble, 21, 27_000, 7_300),
+    (Habit::Records, 20, 17_000, 4_700),
 ];
 
 /// Devices whose address the router checks, in turn.
@@ -90,6 +111,9 @@ fn address(name: &str) -> [u8; 4] {
         "puzzle.example.net" => [203, 0, 113, 118],
         "cameras.example.net" => [203, 0, 113, 126],
         "hub.example.org" => [198, 51, 100, 133],
+        "updates.example.net" => [203, 0, 113, 140],
+        "legacy.example.org" => [198, 51, 100, 150],
+        "stun.example.net" => [203, 0, 113, 150],
         _ => [198, 51, 100, 200],
     }
 }
@@ -132,12 +156,12 @@ fn ipv4(src: [u8; 4], dst: [u8; 4], proto: u8, id: u16, mut body: Vec<u8>) -> Ve
     let at = match proto { 6 => 16, 17 => 6, _ => 2 };
     let len = (body.len() as u16).to_be_bytes();
     let pseudo = [src[0], src[1], src[2], src[3], dst[0], dst[1], dst[2], dst[3], 0, proto, len[0], len[1]];
-    let sum = if proto == 1 { checksum(&[&body]) } else { checksum(&[&pseudo, &body]) };
+    let sum = if proto == 1 || proto == 2 { checksum(&[&body]) } else { checksum(&[&pseudo, &body]) };
     body[at..at + 2].copy_from_slice(&sum.to_be_bytes());
     let mut p = vec![0x45, 0];
     p.extend_from_slice(&(20 + body.len() as u16).to_be_bytes());
     p.extend_from_slice(&id.to_be_bytes());
-    p.extend_from_slice(&[0x40, 0, if proto == 17 && dst[0] == 224 { 255 } else { 64 }, proto, 0, 0]);
+    p.extend_from_slice(&[0x40, 0, if proto == 2 { 1 } else if proto == 17 && dst[0] == 224 { 255 } else { 64 }, proto, 0, 0]);
     p.extend_from_slice(&src);
     p.extend_from_slice(&dst);
     let sum = checksum(&[&p]);
@@ -489,6 +513,212 @@ impl Script {
         }
     }
 
+    /// A frame to a group or everybody, from the device itself.
+    fn group(&mut self, mac_to: [u8; 6], to: [u8; 4], proto: u8, body: Vec<u8>) {
+        let id = self.next() as u16;
+        let frame = ethernet(mac_to, mac(self.host), 0x0800, &ipv4(home(self.host), to, proto, id, body));
+        self.push(frame);
+    }
+
+    /// The TV looks for media devices and joins their multicast group.
+    fn discovery(&mut self, k: u64) {
+        let group = [239, 255, 255, 250];
+        let to = [0x01, 0x00, 0x5e, 0x7f, 0xff, 0xfa];
+        // IGMP version 2: join, and every fourth time leave
+        let kind = if k % 4 == 3 { 0x17 } else { 0x16 };
+        let mut m = vec![kind, 0, 0, 0];
+        m.extend_from_slice(&group);
+        self.group(to, group, 2, m);
+        self.wait(20);
+        let search = "M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: 2\r\nST: urn:schemas-upnp-org:device:MediaRenderer:1\r\n\r\n";
+        let port = self.port();
+        self.group(to, group, 17, udp(port, 1900, search.as_bytes()));
+        self.wait(200);
+        let notify = "NOTIFY * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nNT: upnp:rootdevice\r\nNTS: ssdp:alive\r\nSERVER: home-device/1.0 UPnP/1.1\r\nLOCATION: http://10.0.0.11:8008/description.xml\r\n\r\n";
+        self.group(to, group, 17, udp(1900, 1900, notify.as_bytes()));
+    }
+
+    /// Name shouting of the NAS: LLMNR and NetBIOS.
+    fn windows(&mut self) {
+        let id = self.next() as u16;
+        let port = self.port();
+        self.group([0x01, 0x00, 0x5e, 0x00, 0x00, 0xfc], [224, 0, 0, 252], 17, udp(port, 5355, &dns(id, "wpad", 1, None)));
+        self.wait(30);
+        let mut name = [b' '; 16];
+        name[..7].copy_from_slice(b"STORAGE");
+        name[15] = 0x20;
+        let mut m = Vec::new();
+        for v in [id, 0x0110, 1, 0, 0, 0] {
+            m.extend_from_slice(&u16::to_be_bytes(v));
+        }
+        m.push(32);
+        for b in name {
+            m.extend_from_slice(&[b'A' + (b >> 4), b'A' + (b & 0x0f)]);
+        }
+        m.extend_from_slice(&[0, 0, 0x20, 0, 1]);
+        self.group([0xff; 6], [10, 0, 0, 255], 17, udp(137, 137, &m));
+    }
+
+    /// The router advertises itself and an IPv6 prefix.
+    fn advertise(&mut self) {
+        let mut src = [0u8; 16];
+        src[..2].copy_from_slice(&[0xfe, 0x80]);
+        src[8..].copy_from_slice(&[0, 0x4c, 0xab, 0xff, 0xfe, 0, 0, ROUTER]);
+        let mut dst = [0u8; 16];
+        (dst[0], dst[1], dst[15]) = (0xff, 0x02, 1);
+        // hop limit 64, "other configuration", lifetime 1800 s
+        let mut m = vec![134, 0, 0, 0, 64, 0x40, 0x07, 0x08, 0, 0, 0, 0, 0, 0, 0, 0];
+        m.extend_from_slice(&[1, 1]);
+        m.extend_from_slice(&mac(ROUTER));
+        m.extend_from_slice(&[5, 1, 0, 0, 0, 0, 0x05, 0xdc]);
+        m.extend_from_slice(&[3, 4, 64, 0xc0, 0, 1, 0x51, 0x80, 0, 0, 0x38, 0x40, 0, 0, 0, 0]);
+        m.extend_from_slice(&[0x20, 0x01, 0x0d, 0xb8, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        let length = (m.len() as u32).to_be_bytes();
+        let sum = checksum(&[&src, &dst, &length, &[0, 0, 0, 58], &m]);
+        m[2..4].copy_from_slice(&sum.to_be_bytes());
+        let mut p = vec![0x60, 0, 0, 0];
+        p.extend_from_slice(&(m.len() as u16).to_be_bytes());
+        p.extend_from_slice(&[58, 255]);
+        p.extend_from_slice(&src);
+        p.extend_from_slice(&dst);
+        p.extend(m);
+        self.push(ethernet([0x33, 0x33, 0, 0, 0, 1], mac(ROUTER), 0x86dd, &p));
+    }
+
+    /// An SSH login from the workstation to the NAS (only the banners are readable).
+    fn shell(&mut self) {
+        let mut c = self.connect(home(12), 22);
+        self.send(&mut c, true, b"SSH-2.0-OpenSSH_9.6\r\n");
+        self.send(&mut c, false, b"SSH-2.0-OpenSSH_9.2p1\r\n");
+        for up in [true, false, true, false] {
+            let data = self.noise(200);
+            self.send(&mut c, up, &data);
+        }
+        self.close(&mut c);
+    }
+
+    /// The fridge reports over MQTT to the hub on the NAS.
+    fn sensor(&mut self) {
+        let mut c = self.connect(home(12), 1883);
+        let text = |s: &str| [&(s.len() as u16).to_be_bytes(), s.as_bytes()].concat();
+        let packet = |first: u8, body: Vec<u8>| [vec![first, body.len() as u8], body].concat();
+        let hello = [text("MQTT"), vec![4, 0xc2, 0, 60], text("fridge"), text("sensor"), text("sample-secret")].concat();
+        self.send(&mut c, true, &packet(0x10, hello));
+        self.send(&mut c, false, &packet(0x20, vec![0, 0]));
+        let reading = [text("home/kitchen/temperature"), b"4.5".to_vec()].concat();
+        self.send(&mut c, true, &packet(0x30, reading));
+        self.send(&mut c, true, &packet(0xe0, Vec::new()));
+        self.close(&mut c);
+    }
+
+    /// A call app asks for its public address.
+    fn caller(&mut self) {
+        let ip = self.lookup("stun.example.net");
+        let port = self.port();
+        let id = self.noise(12);
+        let cookie = [0x21, 0x12, 0xa4, 0x42];
+        let request = [&[0, 1, 0, 0][..], &cookie, &id].concat();
+        self.udp(true, ip, port, 3478, &request);
+        self.wait(18);
+        // XOR-MAPPED-ADDRESS of 203.0.113.77, the address the router shows outside
+        let xport = (port ^ 0x2112).to_be_bytes();
+        let mut mapped = vec![0, 0x20, 0, 8, 0, 1, xport[0], xport[1]];
+        mapped.extend([203, 0, 113, 77].iter().zip(cookie).map(|(a, k)| a ^ k));
+        let answer = [&[1, 1, 0, 12][..], &cookie, &id, &mapped].concat();
+        self.udp(false, ip, port, 3478, &answer);
+    }
+
+    /// An updater that still speaks TLS 1.2, so the certificate can be read.
+    fn updater(&mut self) {
+        let name = "updates.example.net";
+        let ip = self.lookup(name);
+        let mut c = self.connect(ip, 443);
+        let random = self.noise(32);
+        self.send(&mut c, true, &hello_record(name, &random, &[], false));
+        self.wait(20);
+        let random = self.noise(32);
+        let mut answer = vec![3, 3];
+        answer.extend(random);
+        // no session, ECDHE-RSA with AES-128-GCM, ALPN http/1.1
+        answer.extend_from_slice(&[0, 0xc0, 0x2f, 0, 0, 15, 0, 16, 0, 11, 0, 9, 8]);
+        answer.extend_from_slice(b"http/1.1");
+        let cert = certificate(name, "Example Test CA");
+        let mut flight = handshake(2, &answer);
+        flight.extend(handshake(11, &cert));
+        flight.extend(handshake(14, &[]));
+        self.send(&mut c, false, &flight);
+        self.send(&mut c, true, &[20, 3, 3, 0, 1, 1]);
+        self.bulk(&mut c, false, 3, (300, 900));
+        self.close(&mut c);
+    }
+
+    /// An old device the server refuses: a fatal TLS alert.
+    fn outdated(&mut self) {
+        let name = "legacy.example.org";
+        let ip = self.lookup(name);
+        let mut c = self.connect(ip, 443);
+        let random = self.noise(32);
+        self.send(&mut c, true, &hello_record(name, &random, &[], false));
+        self.wait(20);
+        self.send(&mut c, false, &record(21, &[2, 40]));
+        self.close(&mut c);
+    }
+
+    /// Things that go wrong now and then, in turn.
+    fn trouble(&mut self, k: u64) {
+        match k % 3 {
+            // a name that does not exist
+            0 => {
+                let (port, id) = (self.port(), self.next() as u16);
+                let name = "printer.example.com";
+                self.udp(true, home(ROUTER), port, 53, &dns(id, name, 1, None));
+                self.wait(12);
+                let mut m = dns(id, name, 1, None);
+                m[2..4].copy_from_slice(&[0x81, 0x83]);
+                m[9] = 1; // one authority record: the SOA of the zone
+                let soa = [dns_name("ns.example.com"), dns_name("admin.example.com"), [0, 0, 0, 7].repeat(5)].concat();
+                m.extend(rr("example.com", 6, &soa));
+                self.udp(false, home(ROUTER), port, 53, &m);
+            }
+            // nobody listens on that port
+            1 => {
+                let ip = self.lookup("api.example.com");
+                let mut c = Tcp { remote: ip, local_port: self.port(), remote_port: 8443, up: self.next() as u32, down: 0 };
+                self.segment(&mut c, true, 0x02, &[]);
+                self.wait(15);
+                self.segment(&mut c, false, 0x14, &[]);
+            }
+            _ => {
+                let ip = self.lookup("news.example.com");
+                let mut c = self.connect(ip, 80);
+                self.send(&mut c, true, b"GET /missing HTTP/1.1\r\nHost: news.example.com\r\n\r\n");
+                self.wait(25);
+                self.send(&mut c, false, b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n");
+                self.close(&mut c);
+            }
+        }
+    }
+
+    /// The less common record types, one per cycle.
+    fn records(&mut self, k: u64) {
+        let (name, kind, data): (&str, u16, Vec<u8>) = match k % 6 {
+            0 => ("example.com", 65, [vec![0, 1, 0, 0, 1, 0, 6, 2, b'h', b'2', 2, b'h', b'3', 0, 4, 0, 4], vec![192, 0, 2, 33]].concat()),
+            1 => ("example.com", 16, b"\x0ev=spf1 mx -all".to_vec()),
+            2 => ("example.com", 15, [vec![0, 10], dns_name("mail.example.com")].concat()),
+            3 => ("example.com", 2, dns_name("ns.example.com")),
+            4 => ("_sip._udp.example.com", 33, [vec![0, 10, 0, 5, 0x13, 0xc4], dns_name("sip.example.com")].concat()),
+            _ => ("10.2.0.192.in-addr.arpa", 12, dns_name("host.example.com")),
+        };
+        let (port, id) = (self.port(), self.next() as u16);
+        self.udp(true, home(ROUTER), port, 53, &dns(id, name, kind, None));
+        self.wait(12);
+        let mut m = dns(id, name, kind, None);
+        m[2..4].copy_from_slice(&[0x81, 0x80]);
+        m[7] = 1; // one answer
+        m.extend(rr(name, kind, &data));
+        self.udp(false, home(ROUTER), port, 53, &m);
+    }
+
     fn run(&mut self, habit: Habit, k: u64) {
         match habit {
             Habit::Video => self.https("video.example.net", 1, 16),
@@ -513,6 +743,16 @@ impl Script {
             Habit::Clock => self.ntp(),
             Habit::Lease => self.dhcp(),
             Habit::Neighbour => self.arp(NEIGHBOURS[(k % NEIGHBOURS.len() as u64) as usize]),
+            Habit::Discovery => self.discovery(k),
+            Habit::Windows => self.windows(),
+            Habit::Advertise => self.advertise(),
+            Habit::Shell => self.shell(),
+            Habit::Sensor => self.sensor(),
+            Habit::Caller => self.caller(),
+            Habit::Updater => self.updater(),
+            Habit::Outdated => self.outdated(),
+            Habit::Trouble => self.trouble(k),
+            Habit::Records => self.records(k),
         }
     }
 }
@@ -531,25 +771,77 @@ fn handshake(kind: u8, body: &[u8]) -> Vec<u8> {
     record(22, &h)
 }
 
+/// One resource record with a TTL of five minutes.
+fn rr(name: &str, kind: u16, data: &[u8]) -> Vec<u8> {
+    let mut r = dns_name(name);
+    r.extend_from_slice(&kind.to_be_bytes());
+    r.extend_from_slice(&[0, 1, 0, 0, 1, 44]);
+    r.extend_from_slice(&(data.len() as u16).to_be_bytes());
+    r.extend_from_slice(data);
+    r
+}
+
 fn client_hello(name: &str, random: &[u8], session: &[u8]) -> Vec<u8> {
+    hello_record(name, random, session, true)
+}
+
+/// A ClientHello; `modern` offers TLS 1.3, otherwise 1.2 is the best it can do.
+fn hello_record(name: &str, random: &[u8], session: &[u8], modern: bool) -> Vec<u8> {
     let n = name.len() as u16;
     let mut ext = Vec::new();
-    for v in [0, n + 5, n + 3] {
-        ext.extend_from_slice(&u16::to_be_bytes(v));
+    let mut add = |kind: u16, data: &[u8]| {
+        ext.extend_from_slice(&kind.to_be_bytes());
+        ext.extend_from_slice(&(data.len() as u16).to_be_bytes());
+        ext.extend_from_slice(data);
+    };
+    add(0, &[&(n + 3).to_be_bytes()[..], &[0], &n.to_be_bytes(), name.as_bytes()].concat());
+    // groups: x25519, secp256r1
+    add(10, &[0, 4, 0, 29, 0, 23]);
+    add(13, &[0, 6, 4, 3, 8, 4, 4, 1]);
+    add(16, b"\x00\x0c\x02h2\x08http/1.1");
+    if modern {
+        add(43, &[4, 3, 4, 3, 3]);
     }
-    ext.push(0);
-    ext.extend_from_slice(&n.to_be_bytes());
-    ext.extend_from_slice(name.as_bytes());
-    // supported_versions: TLS 1.3
-    ext.extend_from_slice(&[0, 43, 0, 3, 2, 3, 4]);
+    let ciphers: &[u16] = if modern { &[0x1301, 0x1302, 0x1303, 0xc02b, 0xc02f] } else { &[0xc02b, 0xc02f, 0x009c, 0x002f] };
     let mut b = vec![3, 3];
     b.extend_from_slice(random);
     b.push(session.len() as u8);
     b.extend_from_slice(session);
-    b.extend_from_slice(&[0, 6, 0x13, 0x01, 0x13, 0x02, 0x13, 0x03, 1, 0]);
+    b.extend_from_slice(&(2 * ciphers.len() as u16).to_be_bytes());
+    for c in ciphers {
+        b.extend_from_slice(&c.to_be_bytes());
+    }
+    b.extend_from_slice(&[1, 0]);
     b.extend_from_slice(&(ext.len() as u16).to_be_bytes());
     b.extend(ext);
     handshake(1, &b)
+}
+
+/// A DER item.
+fn der(tag: u8, content: &[u8]) -> Vec<u8> {
+    let n = content.len();
+    let mut out = vec![tag];
+    match n {
+        0..=127 => out.push(n as u8),
+        128..=255 => out.extend_from_slice(&[0x81, n as u8]),
+        _ => out.extend_from_slice(&[0x82, (n >> 8) as u8, n as u8]),
+    }
+    out.extend_from_slice(content);
+    out
+}
+
+/// The body of a Certificate message with one invented, unsigned certificate.
+fn certificate(name: &str, issuer: &str) -> Vec<u8> {
+    let common = |s: &str| der(0x30, &der(0x31, &der(0x30, &[der(0x06, &[0x55, 4, 3]), der(0x0c, s.as_bytes())].concat())));
+    let algorithm = der(0x30, &der(0x06, &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 1, 1, 0x0b]));
+    let validity = der(0x30, &[der(0x17, b"260101000000Z"), der(0x17, b"270101000000Z")].concat());
+    let key = der(0x30, &[algorithm.clone(), der(0x03, &[0; 65])].concat());
+    let names = der(0x30, &[der(0x82, name.as_bytes()), der(0x82, format!("www.{name}").as_bytes())].concat());
+    let san = der(0x30, &[der(0x06, &[0x55, 0x1d, 0x11]), der(0x04, &names)].concat());
+    let body = [der(0xa0, &der(0x02, &[2])), der(0x02, &[1]), algorithm.clone(), common(issuer), validity, common(name), key, der(0xa3, &der(0x30, &san))].concat();
+    let cert = der(0x30, &[der(0x30, &body), algorithm, der(0x03, &[0; 65])].concat());
+    let length = |n: usize| [0, (n >> 8) as u8, n as u8];
+    [&length(cert.len() + 3)[..], &length(cert.len()), &cert].concat()
 }
 
 fn server_hello(random: &[u8], session: &[u8]) -> Vec<u8> {
@@ -631,7 +923,7 @@ mod tests {
     fn rate_is_lively_but_small() {
         for start in [T, T + 3_600_000_000, T + 86_400_000_000] {
             let rate = packets(start, start + 60_000_000).len() / 60;
-            assert!((20..=40).contains(&rate), "{rate} packets per second");
+            assert!((20..=45).contains(&rate), "{rate} packets per second");
         }
     }
 

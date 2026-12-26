@@ -15,12 +15,20 @@
 mod dhcp;
 mod dns;
 mod http;
+mod igmp;
 mod ip;
+mod ja4;
 mod link;
+mod mqtt;
+mod nbns;
+mod ndp;
 mod ntp;
 mod quic;
+mod ssdp;
+mod stun;
 mod tls;
 mod transport;
+mod x509;
 
 use super::{Decoded, Field, Layer};
 use std::fmt::Display;
@@ -28,6 +36,24 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 
 const MAX_NAME: usize = 253;
 const MAX_TEXT: usize = 120;
+/// Longest text of a list field (cipher suites, extensions, names).
+const MAX_LIST: usize = 1000;
+
+/// Items joined with `, `; what does not fit in [`MAX_LIST`] is left out and marked.
+fn join(items: impl IntoIterator<Item = String>) -> String {
+    let mut out = String::new();
+    for item in items {
+        if out.len() + item.len() + 2 > MAX_LIST {
+            out.push_str(", ...");
+            break;
+        }
+        if !out.is_empty() {
+            out.push_str(", ");
+        }
+        out.push_str(&item);
+    }
+    out
+}
 
 /// What the frame is, without the layer tree.
 pub fn dissect(frame: &[u8]) -> Decoded {
@@ -37,6 +63,18 @@ pub fn dissect(frame: &[u8]) -> Decoded {
 /// The layers of the frame with their fields, for the detail view.
 pub fn layers(frame: &[u8]) -> Vec<Layer> {
     parse(frame, Some(Vec::new())).layers.unwrap_or_default()
+}
+
+/// The server name in the start of a TCP stream: a ClientHello that is one TLS record,
+/// or the head of an HTTP request. Half a name is never returned.
+pub(crate) fn server_name(stream: &[u8]) -> Option<String> {
+    let mut p = Parser { f: stream, ip_end: None, d: Decoded::default(), layers: None };
+    if stream.first() == Some(&22) {
+        let _ = p.tls(0);
+    } else {
+        p.http(0, true);
+    }
+    p.d.server_name
 }
 
 fn parse(frame: &[u8], layers: Option<Vec<Layer>>) -> Parser<'_> {
