@@ -77,11 +77,7 @@ fn missing() -> String {
 
 /// The name in the middle of the top bar.
 pub fn centre_title(st: &State) -> String {
-    match &st.rt {
-        _ if st.sample => crate::i18n::tr("Sample data"),
-        Some((Some(_), _)) => crate::i18n::tr("Router"),
-        _ => st.gw_name.clone(),
-    }
+    if st.sample { crate::i18n::tr("Sample data") } else { st.title().into() }
 }
 
 /// Tabs of a page that have something to show: Bluetooth devices exist only in the sample home.

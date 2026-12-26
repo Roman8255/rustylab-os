@@ -120,6 +120,10 @@ cargo run --release -- --screenshot shot.png   # draw ~120 frames, save a PNG, e
 cargo run --release -- --page topology --tab 2 --dark   # open a certain page, tab and theme
 ```
 
+The app remembers its settings (theme, language, router address and user, notifications, …) but never a password:
+`~/Library/Application Support/RustyLab OS/settings.json` on macOS, `~/.config/rustylab-os/settings.json` on Linux,
+`%APPDATA%\RustyLab OS\settings.json` on Windows. Start options win over the file and are not saved.
+
 The router needs `uhttpd-mod-ubus`, `rpcd` and `rpcd-mod-file` (`opkg install uhttpd-mod-ubus rpcd rpcd-mod-file`).
 The link uses plain HTTP, so use it on your LAN only.
 
