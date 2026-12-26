@@ -156,6 +156,14 @@ docker compose up mock-openwrt                      # pretend OpenWrt on :8080  
 docker compose --profile shot run --rm app-shot     # app in a virtual screen, picture in out/shot.png
 ```
 
+To run the router agent inside a real OpenWrt system (`make docker-openwrt`):
+
+```sh
+scripts/docker.sh openwrt                           # agent on http://localhost:4180 (password: demo), ubus on :8081 (root / rustylab)
+```
+
+OpenWrt boots with its own services, but on Docker's kernel: there is no Wi-Fi and there are no DHCP clients.
+
 A real OpenWrt system image is also wired up (`--profile real`, see `docker-compose.yml`).
 It downloads packages, so it needs internet access.
 
@@ -175,7 +183,7 @@ Everything above has a short script in `scripts/` (and a `make` name — run `ma
 | `scripts/status.sh` | What is running (pid files and logs live in `.run/`) |
 | `scripts/screenshot.sh [file] [options]` | Save a picture of the window |
 | `scripts/screenshots.sh [folder]` | Draw all README pictures (default `shots/readme/`) |
-| `scripts/docker.sh test\|shot\|agent\|mock\|real\|down` | Docker shortcuts |
+| `scripts/docker.sh test\|shot\|agent\|openwrt\|mock\|real\|down` | Docker shortcuts |
 | `scripts/package-router.sh [target]` | Build the static router binary in Docker → `dist/rustylab-os` |
 | `scripts/deploy-router.sh root@host 'password'` | Copy the agent to an OpenWrt router and start it |
 | `scripts/allow-speed-test.sh root@host` | Let the window app run the speed test on an OpenWrt router |

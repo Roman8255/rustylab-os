@@ -1,4 +1,14 @@
 {
+	"rustylab-status": {
+		"description": "RustyLab OS: read the uplink address, LAN prefixes and traffic counters",
+		"read": {
+			"ubus": {
+				"network.device": [ "status" ],
+				"network.interface.lan": [ "status" ],
+				"network.interface.wan": [ "status" ]
+			}
+		}
+	},
 	"rustylab-speed-test": {
 		"description": "RustyLab OS: internet speed test on the router",
 		"write": {
