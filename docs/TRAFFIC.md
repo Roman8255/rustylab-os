@@ -57,6 +57,27 @@ nf_conntrack ──> conntrack::parse ──> Flow ──> Connections
 * Captures contain other people's traffic. Tell the people who use your network.
 * The agent speaks plain HTTP: use it on a network you trust.
 
+## Statistics and findings
+
+`traffic/insight.rs` is fed by the store packet by packet, so its numbers survive old packets
+being dropped. History: the last 600 seconds, one bar per second; a second in which nothing at
+all was captured stays empty (not measured), a quiet one shows a stub. At most 128 devices,
+256 destinations and 128 looked-up names per device, 200 findings. Findings are observations,
+not proof of a problem.
+
+| Finding | Severity | When |
+|---|---|---|
+| Two network cards used one address | check | ARP from two MACs for one address within 60 s |
+| Many connection attempts | check | TCP SYN to 20 ports of one host, or one port (not 80/443) on 30 hosts, within 60 s |
+| Traffic without encryption | worth a look (HTTP), check (FTP, Telnet, SMTP, POP3, IMAP) | data sent or received, not only an attempt |
+| Large upload | worth a look | 50 MB sent outside home within 10 minutes and at least 4x what came back |
+| Many name lookups failed | worth a look | 10 failed answers within 60 s that are at least half of the answers |
+| Name server outside your network | worth a look | a DNS query to an address outside home |
+| New device, new destinations | information | first seen after the first 60 s of the capture |
+
+CSV export (connections, devices, findings) never overwrites a file; cells that a spreadsheet
+would read as a formula get a leading `'`. Unmeasured numbers are left empty.
+
 ## Tests
 
 `scripts/test.sh` uses stand-ins for `tcpdump`. `scripts/e2e-capture.sh` (`make test-capture`)

@@ -18,6 +18,7 @@ pub mod filter;
 pub mod follow;
 pub mod filter_fields;
 pub mod flows;
+pub mod insight;
 pub mod pcap;
 pub mod remote;
 pub mod sample;
