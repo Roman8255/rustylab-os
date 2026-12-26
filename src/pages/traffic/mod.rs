@@ -58,8 +58,6 @@ struct Link {
 pub struct TrafficState {
     store: Store,
     source: Source,
-    /// The user picked the source; otherwise it follows the router connection.
-    chosen: bool,
     /// Sample traffic has been generated up to here.
     sample_until: Option<u64>,
     /// Time of the first packet since the store was cleared; the "Time" column counts from it.
@@ -167,13 +165,13 @@ impl TrafficState {
     }
 
     /// Takes in new packets from the current source. Cheap; safe to call every frame.
-    pub fn poll(&mut self, sim: &Sim, live: bool) {
-        // sample data must never pass for a real router's traffic
-        if sim.real.is_some() && self.source == Source::Sample {
-            self.set_source(Source::Agent);
-            self.chosen = false;
-        } else if sim.real.is_none() && !self.chosen && self.source == Source::Agent && self.link.remote.is_none() {
-            self.set_source(Source::Sample);
+    /// `sample`: the made-up home is switched on.
+    pub fn poll(&mut self, sim: &Sim, live: bool, sample: bool) {
+        // made-up and real traffic never show in the same home
+        match self.source {
+            Source::Sample if !sample => self.set_source(Source::Agent),
+            Source::Agent if sample => self.set_source(Source::Sample),
+            _ => {}
         }
         if self.source == Source::Sample {
             let now = (sim.time.max(0.0) * 1e6) as u64;
@@ -371,7 +369,6 @@ pub fn show(ui: &mut Ui, sim: &mut Sim, st: &mut State, tab: usize) {
     let dropped = ui.ctx().input(|i| i.raw.dropped_files.first().cloned());
     if let Some(file) = dropped {
         st.traffic.set_source(Source::File);
-        st.traffic.chosen = true;
         if let Some(path) = &file.path {
             st.traffic.open_path = path.display().to_string();
             let path = st.traffic.open_path.clone();
@@ -380,28 +377,27 @@ pub fn show(ui: &mut Ui, sim: &mut Sim, st: &mut State, tab: usize) {
             st.traffic.load(pcap::from_bytes(bytes, FILE_PACKETS).map_err(|e| tr(&e)));
         }
     }
-    st.traffic.poll(sim, st.live);
+    st.traffic.poll(sim, st.live, st.sample);
     match tab {
         1 => connections(ui, sim, st),
         2 => statistics(ui, sim, st),
-        _ => packets(ui, st, sim.real.is_some()),
+        _ => packets(ui, st),
     }
 }
 
-fn source_bar(ui: &mut Ui, st: &mut State, real: bool) {
+fn source_bar(ui: &mut Ui, st: &mut State) {
     let p = pal(ui);
     let router_url = default_agent_url(&st.ow_url);
-    let live = st.live;
+    let (live, sample) = (st.live, st.sample);
     let t = &mut st.traffic;
     ui.horizontal_wrapped(|ui| {
         let all = [(Source::Sample, "Sample"), (Source::Agent, "Router agent"), (Source::File, "pcap file")];
-        let offered: Vec<_> = all.iter().filter(|(s, _)| !(real && *s == Source::Sample)).collect();
+        let offered: Vec<_> = all.iter().filter(|(s, _)| *s != if sample { Source::Agent } else { Source::Sample }).collect();
         let labels: Vec<&str> = offered.iter().map(|x| x.1).collect();
         let mut sel = offered.iter().position(|x| x.0 == t.source).unwrap_or(0);
         if seg(ui, &mut sel, &labels, false) {
             if let Some(x) = offered.get(sel) {
                 t.set_source(x.0);
-                t.chosen = true;
             }
         }
         if t.source == Source::Sample {
@@ -537,6 +533,7 @@ mod tests {
         let mut sim = Sim::new();
         let mut st = State::default();
         // large and the smallest window (less the top bar and the menu)
+        st.sample = true;
         for size in [vec2(1280.0, 760.0), vec2(920.0, 580.0), vec2(600.0, 500.0)] {
             for dark in [false, true] {
                 crate::theme::apply(&ctx, dark);
@@ -575,14 +572,29 @@ mod tests {
         let mut sim = Sim::new();
         let mut st = State::default();
         for source in [Source::Sample, Source::Agent, Source::File] {
+            st.sample = source == Source::Sample;
             st.traffic.set_source(source);
-            st.traffic.chosen = true;
             for tab in 0..3 {
                 st.go(Module::Traffic, tab);
                 draw(&ctx, &mut sim, &mut st, vec2(920.0, 580.0));
             }
             assert_eq!(st.traffic.source, source);
         }
+    }
+
+    #[test]
+    fn made_up_traffic_only_shows_when_sample_data_is_on() {
+        let sim = Sim::new();
+        let mut t = TrafficState::default();
+        t.poll(&sim, true, false);
+        assert!(t.source == Source::Agent && t.store.packets().is_empty());
+        t.poll(&sim, true, true);
+        assert!(t.source == Source::Sample && !t.store.packets().is_empty());
+        t.poll(&sim, true, false);
+        assert!(t.source == Source::Agent && t.store.packets().is_empty());
+        t.set_source(Source::File);
+        t.poll(&sim, true, true);
+        assert_eq!(t.source, Source::File, "an opened file stays");
     }
 
     #[test]
