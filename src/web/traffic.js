@@ -1,15 +1,16 @@
 "use strict";
 // ---- traffic. Everything here that came off the network goes in as text, never as markup.
 {
-const MAX_ROWS=1000,PHONE=matchMedia("(max-width:700px)");
+const MAX_ROWS=1000,TABS=["packets","connections","statistics"];
 let tab="packets",since=0,epoch=0,picked=null;
 // name and address when a lease has a name, otherwise just the address
-const named=(n,ip)=>n?n+" ("+ip+")":ip;
+const withName=(n,ip)=>n?n+" ("+ip+")":ip;
 function resetList(){epoch++;since=0;picked=null;$("plist").replaceChildren();$("detail").close()}
-function presetBody(){const preset=$("tpreset").value;
+const chosen=()=>$("tpreset").querySelector(":checked").value;
+function presetBody(){const preset=chosen();
   return preset==="device"||preset==="port"?{action:"start",preset,value:$("tvalue").value.trim()}:{action:"start",preset}}
 const presetText=p=>!p||p.kind==="all"?"":p.kind==="dns"?" · only DNS":p.kind==="port"?" · only port "+p.value:" · only device "+p.value;
-function presetChanged(){const k=$("tpreset").value,v=$("tvalue");v.hidden=k!=="device"&&k!=="port";v.value="";
+function presetChanged(){const k=chosen(),v=$("tvalue");v.hidden=k!=="device"&&k!=="port";v.value="";
   v.placeholder=k==="port"?"Port number":"IP or MAC address"}
 async function act(action){
   try{await send("/api/traffic",action==="start"?presetBody():{action});if(action==="clear")resetList()}
@@ -19,15 +20,15 @@ async function act(action){
 function clock(us){const d=new Date(us/1000),p=(n,w)=>String(n).padStart(w||2,"0");
   return p(d.getHours())+":"+p(d.getMinutes())+":"+p(d.getSeconds())+"."+p(d.getMilliseconds(),3)}
 function row(p){const tr=el("tr");tr.tabIndex=-1;tr.dataset.seq=p.seq;
-  tr.append(td(p.seq,"no"),td(clock(p.t_us),"time"),td(named(p.src_name,p.src),"src"),td(named(p.dst_name,p.dst),"dst"),td(p.proto,"proto"),td(p.len,"len"),td(p.info,"info"));
-  if(p.seq===picked)tr.className="sel";tr.onclick=()=>pick(tr);return tr}
-function pick(tr){for(const o of $("plist").querySelectorAll("tr.sel"))o.className="";tr.className="sel";tr.focus({preventScroll:true});return show(+tr.dataset.seq,tr)}
+  tr.append(td(p.seq,"no"),td(clock(p.t_us),"time"),td(withName(p.src_name,p.src),"src"),td(withName(p.dst_name,p.dst),"dst"),td(p.proto,"proto"),td(p.len,"len"),td(p.info,"info"));
+  if(p.seq===picked)tr.className="sel";tr.onclick=()=>open(tr);return tr}
+function open(tr){for(const o of $("plist").querySelectorAll("tr.sel"))o.className="";tr.className="sel";tr.focus({preventScroll:true});return show(+tr.dataset.seq,tr)}
 // The list is one stop for the Tab key; the arrow keys move inside it.
 $("pscroll").onkeydown=e=>{
   const on=document.activeElement.closest("#plist tr"),down=e.key==="ArrowDown";
   if(down||e.key==="ArrowUp"){const to=on?(down?on.nextElementSibling:on.previousElementSibling):$("plist").querySelector("tr.sel")||$("plist").lastElementChild;
-    e.preventDefault();if(to){to.focus();if($("detail").open)pick(to)}}
-  else if(on&&(e.key==="Enter"||e.key===" ")){e.preventDefault();pick(on)}
+    e.preventDefault();if(to){to.focus();if($("detail").open)open(to)}}
+  else if(on&&(e.key==="Enter"||e.key===" ")){e.preventDefault();open(on)}
 };
 async function packets(){
   const mine=epoch,box=$("pscroll");
@@ -85,18 +86,16 @@ function statistics(j){
 async function poll(){
   const s=await getJson("/api/traffic/status");
   setText($("tstate"),(s.running?"Capturing on "+s.iface:"Stopped")+presetText(s.preset)+" · "+s.count+" packets"+(s.dropped?" · "+s.dropped+" older ones discarded":"")+(s.kernel_dropped?" · "+s.kernel_dropped+" missed by the capture":""));
+  $("tdot").className="dot"+(s.running?" on":"");$("pempty").hidden=s.count>0;
   setText($("terr"),s.error||"");$("toffload").hidden=s.offload!==true;$("tstart").disabled=s.running;$("tstop").disabled=!s.running;$("tpreset").disabled=$("tvalue").disabled=s.running;
   if(tab==="packets"){setText($("flowerr"),"");if(!s.count&&$("plist").childElementCount)resetList();return packets()}
   const j=await getJson("/api/traffic/flows");
   setText($("flowerr"),j.error?"The connections could not be read: "+j.error:"");if(tab==="connections")connections(j);else statistics(j);
 }
-const tabs=[...$("traffic").querySelectorAll(".tabs button")];
-function pickTab(t){tab=t;for(const b of tabs){const on=b.dataset.tab===t;b.setAttribute("aria-selected",on);b.tabIndex=on?0:-1;$("tab-"+b.dataset.tab).hidden=!on}if(current==="traffic")refresh()}
-tabs.forEach((b,i)=>{b.onclick=()=>pickTab(b.dataset.tab);
-  b.onkeydown=e=>{const by={ArrowRight:1,ArrowLeft:-1}[e.key];if(by){const n=tabs[(i+by+tabs.length)%tabs.length];n.focus();pickTab(n.dataset.tab)}}});
+function pick(i){tab=TABS[i];for(const t of TABS)$("tab-"+t).hidden=t!==tab}
 $("tpreset").onchange=presetChanged;$("tstart").onclick=()=>act("start");$("tstop").onclick=()=>act("stop");$("tclear").onclick=()=>act("clear");
 $("dclose").onclick=()=>$("detail").close();
 let typing;$("filter").oninput=()=>{clearTimeout(typing);typing=setTimeout(()=>{resetList();refresh()},300)};
-pickTab("packets");
-page("traffic","Traffic",{show:poll,every:poll});
+pick(0);
+page("traffic","Traffic inspector",{short:"Traffic",tabs:["Packets","Connections","Statistics"],pick,show:poll,every:poll});
 }
