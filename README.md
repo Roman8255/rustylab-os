@@ -2,18 +2,64 @@
 
 # RustyLab OS
 
-A native desktop console for a home gateway and home server, written in Rust with
-[egui](https://github.com/emilk/egui). It is a from-scratch rewrite: all code, drawings,
-colours and sample data here are original.
+**Network tools and an operating console on top of OpenWrt, in one native Rust program.**
 
-## What it does
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/Roman8255/rustylab-os/screenshots/overview-dark.png">
+  <img src="https://raw.githubusercontent.com/Roman8255/rustylab-os/screenshots/overview.png" alt="Overview page: gateway, live internet speed, busiest clients, wireless health">
+</picture>
+
+RustyLab OS is two things at once:
+
+- **Network tools** – see who is on the network and how fast the line is running, look at clients, ports, radios and connections in one place, and act on it: pause a client, reconnect the WAN, flush DNS.
+- **An OS layer over OpenWrt** – OpenWrt stays the system on the router and keeps doing the routing, firewall and DHCP. RustyLab OS sits on top as one console for the gateway and the home server, containers included. It is not a firmware and does not replace OpenWrt or LuCI.
+
+It is written with [egui](https://github.com/emilk/egui); all code, drawings, colours and sample data here are original.
+The interface speaks English, Slovak, Czech and German.
+
+## Screenshots
+
+All pictures show the made-up sample home. CI draws them again after every change on `main`.
+
+| Network clients | Topology |
+|---|---|
+| ![Network clients](https://raw.githubusercontent.com/Roman8255/rustylab-os/screenshots/clients.png) | ![Topology](https://raw.githubusercontent.com/Roman8255/rustylab-os/screenshots/topology.png) |
+| **Live connections** | **Zone matrix** |
+| ![Live connections](https://raw.githubusercontent.com/Roman8255/rustylab-os/screenshots/connections.png) | ![Zone matrix](https://raw.githubusercontent.com/Roman8255/rustylab-os/screenshots/policy.png) |
+| **Ports and hardware** | **Containers** |
+| ![Ports and hardware](https://raw.githubusercontent.com/Roman8255/rustylab-os/screenshots/hardware.png) | ![Containers](https://raw.githubusercontent.com/Roman8255/rustylab-os/screenshots/containers.png) |
+| **Shared storage** | **OpenWrt link, connected to the pretend router** |
+| ![Shared storage](https://raw.githubusercontent.com/Roman8255/rustylab-os/screenshots/storage.png) | ![OpenWrt link, connected to the pretend router](https://raw.githubusercontent.com/Roman8255/rustylab-os/screenshots/openwrt.png) |
+
+## Network tools
 
 - **Overview** – gateway summary, live two-way internet speed chart (upload blue and up, download green and down), busiest clients, wireless health, coverage, top traffic.
-- **Topology & floor plan**, **Network clients** (filter, detail, pause, speed limit), **Bluetooth**.
+- **Network clients** – filter, detail, pause, speed limit; **Bluetooth** devices.
+- **Topology & floor plan** – what is connected through what, and where.
 - **Hardware & radio** – ports, temperature and load charts, radios per access point.
-- **Time machine**, **Proxy & routing** (mode, groups, live connections), **Security & policy** (zone matrix, rules, device limits).
-- **Speed test**, **Containers** (start / stop / restart), **Shared storage** (disks, shares, file browser), **Console** quick actions, **Settings** (light / dark theme, notifications, tokens).
-- **OpenWrt link** – connect to a real OpenWrt router (Settings → OpenWrt router). Uptime, load, memory, DHCP clients and the WAN speed chart then come from the router. Everything else stays sample data.
+- **Proxy & routing** – mode, groups, live connections. **Security & policy** – zone matrix, rules, device limits.
+- **Speed test** and **Time machine** (look back at earlier activity).
+
+## The layer over OpenWrt
+
+- **OpenWrt link** – connect to a real router in Settings → OpenWrt router, over its standard ubus web interface.
+- **Console** – restart the gateway, reconnect WAN, flush DNS, renew DHCP leases, save a settings snapshot.
+- **Containers** (start / stop / restart) and **Shared storage** (disks, shares, file browser).
+- **Settings** – light / dark theme, language, notifications, tokens.
+- **Router agent** – a small program on the router itself with its own web console, see below.
+
+### What is real and what is sample data
+
+The project is young. Without a router everything is sample data. With one connected in the window app:
+
+| From / on the router | Still sample data |
+|---|---|
+| Uptime, load, memory, temperature, WAN address (when the router reports them) | Ports, hardware details, radios |
+| WAN speed chart | Speed, signal and traffic of each single client |
+| Client list (name, IP, MAC from DHCP) | Topology, floor plan, Bluetooth, time machine |
+| Pausing a client (firewall rule) | Speed limits, policy rules, zone matrix, proxy |
+| Containers, when Docker runs on the router | Shared storage |
+| Restart, WAN reconnect, DNS flush, DHCP renew, snapshot | Speed test (a demonstration, it measures nothing yet) |
 
 ## Two ways to run it
 
@@ -41,6 +87,7 @@ Run `rustylab-os --serve` on a Mac or Linux computer to try it locally (`--liste
 cargo run --release                       # sample data
 cargo run --release -- --openwrt-url http://192.168.1.1 --openwrt-user root --openwrt-pass '…'
 cargo run --release -- --screenshot shot.png   # draw ~120 frames, save a PNG, exit
+cargo run --release -- --page topology --tab 2 --dark   # open a certain page, tab and theme
 ```
 
 The router needs `uhttpd-mod-ubus`, `rpcd` and `rpcd-mod-file` (`opkg install uhttpd-mod-ubus rpcd rpcd-mod-file`).
@@ -77,6 +124,7 @@ Everything above has a short script in `scripts/` (and a `make` name — run `ma
 | `scripts/start-mock-router.sh [port]` / `stop-mock-router.sh` | Pretend OpenWrt router in the background (root / rustylab) |
 | `scripts/status.sh` | What is running (pid files and logs live in `.run/`) |
 | `scripts/screenshot.sh [file] [options]` | Save a picture of the window |
+| `scripts/screenshots.sh [folder]` | Draw all README pictures (default `shots/readme/`) |
 | `scripts/docker.sh test\|shot\|agent\|mock\|real\|down` | Docker shortcuts |
 | `scripts/package-router.sh [target]` | Build the static router binary in Docker → `dist/rustylab-os` |
 | `scripts/deploy-router.sh root@host 'password'` | Copy the agent to an OpenWrt router and start it |
@@ -88,6 +136,9 @@ Everything above has a short script in `scripts/` (and a `make` name — run `ma
 Every pull request and every change on `main` runs in GitHub Actions: tests of the window app on Linux,
 macOS and Windows, tests and build of the router agent, clippy, shellcheck and actionlint, `cargo deny`
 (vulnerable or wrongly licensed dependencies), a secret scan (gitleaks) and an antivirus scan (ClamAV).
+
+Every change on `main` also draws the README pictures (`screenshots.yml`) and replaces the branch `screenshots`,
+which holds nothing else.
 
 A tag `vX.Y.Z` (the same version as in `Cargo.toml`) builds the release: the window app for Linux, macOS and
 Windows and the static router agent for x86-64 and ARM64, scanned with ClamAV, with `SHA256SUMS` and a

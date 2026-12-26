@@ -1,5 +1,5 @@
 # Short names for the scripts in scripts/. Run `make help`.
-.PHONY: help run demo build build-app build-agent test test-docker start-agent stop-agent start-mock stop-mock status screenshot docker-test docker-shot docker-agent package-router clean
+.PHONY: help run demo build build-app build-agent test test-docker start-agent stop-agent start-mock stop-mock status screenshot screenshots docker-test docker-shot docker-agent package-router clean
 
 help:
 	@echo "make run             window app"
@@ -13,6 +13,7 @@ help:
 	@echo "make stop-mock       stop it"
 	@echo "make status          what is running"
 	@echo "make screenshot      save shots/now.png"
+	@echo "make screenshots     the README pictures -> shots/readme/"
 	@echo "make package-router  static agent for a router -> dist/rustylab-os (Docker)"
 	@echo "make virus-scan      antivirus check of the source (ClamAV)"
 	@echo "make clean           stop everything and remove build output"
@@ -30,6 +31,7 @@ start-mock:     ; @scripts/start-mock-router.sh
 stop-mock:      ; @scripts/stop-mock-router.sh
 status:         ; @scripts/status.sh
 screenshot:     ; @scripts/screenshot.sh
+screenshots:    ; @scripts/screenshots.sh
 docker-test:    ; @scripts/docker.sh test
 docker-shot:    ; @scripts/docker.sh shot
 docker-agent:   ; @scripts/docker.sh agent

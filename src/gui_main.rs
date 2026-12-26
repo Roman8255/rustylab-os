@@ -30,6 +30,10 @@ impl Module {
             Module::Drive => "Shared storage", Module::Console => "Console", Module::Settings => "Gateway settings",
         }
     }
+    /// Page name for the `--page` option: `overview`, `topology`, `clients`, ...
+    pub fn from_arg(s: &str) -> Option<Module> {
+        Module::ALL.into_iter().find(|m| format!("{m:?}").eq_ignore_ascii_case(s))
+    }
     pub fn tabs(self) -> &'static [&'static str] {
         match self {
             Module::Overview => &["Overview"],
@@ -126,6 +130,23 @@ impl State {
         self.module = m;
         self.tab[m.idx()] = tab;
     }
+    /// Start options that choose what is on screen: `--page <name>`, `--tab <number from 1>`, `--dark`.
+    pub fn apply_args(&mut self, args: &[String]) -> Result<(), String> {
+        let value = |name: &str| args.iter().position(|a| a == name).map(|i| args.get(i + 1).map(String::as_str).unwrap_or(""));
+        if let Some(v) = value("--page") {
+            self.module = Module::from_arg(v).ok_or_else(|| format!("unknown page '{v}', use one of: {}", Module::ALL.map(|m| format!("{m:?}").to_lowercase()).join(", ")))?;
+        }
+        if let Some(v) = value("--tab") {
+            let count = self.module.tabs().len();
+            let n = v.parse::<usize>().ok().filter(|n| (1..=count).contains(n)).ok_or_else(|| format!("bad tab '{v}', this page has 1 to {count}"))?;
+            self.go(self.module, n - 1);
+        }
+        if args.iter().any(|a| a == "--dark") {
+            self.dark = true;
+            self.theme_pref = 2;
+        }
+        Ok(())
+    }
     pub fn notify_toast(&mut self, now: f64, s: impl Into<String>) {
         self.toast = Some((s.into(), now));
     }
@@ -143,9 +164,12 @@ struct App {
 
 impl App {
     fn new(cc: &eframe::CreationContext<'_>, shot: Option<std::path::PathBuf>) -> Self {
-        let st = State::default();
+        let mut st = State::default();
+        if let Err(e) = st.apply_args(&std::env::args().collect::<Vec<_>>()) {
+            eprintln!("{e}");
+            std::process::exit(2);
+        }
         theme::apply(&cc.egui_ctx, st.dark);
-        let mut st = st;
         st.lang = i18n::from_locale(&std::env::var("RUSTYLAB_LANG").or_else(|_| std::env::var("LANG")).unwrap_or_default());
         i18n::set(st.lang);
         if std::env::args().any(|a| a == "--expand-menu") { st.rail_open = true; }
@@ -368,7 +392,9 @@ impl eframe::App for App {
         if matches!(self.st.speed, SpeedPhase::Running(_)) { ctx.request_repaint(); }
 
         if let Some(path) = self.shot.clone() {
-            if self.frame >= 120 && !self.shot_requested {
+            // with a router, wait for its first answer so the picture does not show "Connecting…"
+            let router_answered = self.worker.is_none() || self.st.ow_ok.is_some();
+            if self.frame >= 120 && router_answered && !self.shot_requested {
                 self.shot_requested = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
             }
@@ -437,6 +463,17 @@ fn main() -> eframe::Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn start_options_choose_page_tab_and_theme() {
+        let run = |a: &[&str]| { let mut st = State::default(); st.apply_args(&a.iter().map(|s| s.to_string()).collect::<Vec<_>>()).map(|_| st) };
+        for m in Module::ALL { assert_eq!(Module::from_arg(&format!("{m:?}").to_lowercase()), Some(m)); }
+        let st = run(&["app", "--page", "topology", "--tab", "2", "--dark"]).ok().unwrap();
+        assert!(st.module == Module::Topology && st.tab[Module::Topology.idx()] == 1 && st.dark);
+        let st = run(&["app"]).ok().unwrap();
+        assert!(st.module == Module::Overview && !st.dark);
+        for bad in [&["--page", "nope"][..], &["--page"], &["--tab", "0"], &["--page", "topology", "--tab", "3"]] { assert!(run(bad).is_err()); }
+    }
 
     /// Draws every page once without a window to make sure none of them panics.
     #[test]
