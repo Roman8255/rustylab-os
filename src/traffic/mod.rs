@@ -100,6 +100,8 @@ pub struct Decoded {
     pub server_name: Option<String>,
     /// Address to name pairs learnt from DNS answers.
     pub names: Vec<(IpAddr, String)>,
+    /// Something went wrong: a reset, an error answer, a refusal. The list marks the row.
+    pub problem: bool,
     /// The TCP header, for stream reassembly (see [`streams`]).
     pub tcp: Option<TcpSeg>,
 }
@@ -116,8 +118,6 @@ pub struct TcpSeg {
     pub data: (usize, usize),
     /// Payload length on the wire; a short capture holds less.
     pub wire_len: u32,
-    /// Something went wrong: a reset, an error answer, a refusal. The list marks the row.
-    pub problem: bool,
 }
 
 impl Decoded {
