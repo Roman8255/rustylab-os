@@ -242,7 +242,9 @@ pub mod testing {
     use super::*;
     use std::io::{BufRead, BufReader, Write};
 
-    pub const QUICK: Plan = Plan { streams: 2, warmup: Duration::from_millis(100), measure: Duration::from_millis(300) };
+    // A busy CI runner can move nothing for a few hundred milliseconds, even on this computer
+    // (seen on Windows), so the window is longer than the test server would need.
+    pub const QUICK: Plan = Plan { streams: 2, warmup: Duration::from_millis(300), measure: Duration::from_millis(1500) };
 
     fn serve(s: TcpStream, refuse_upload: bool) -> Option<()> {
         let mut w = s.try_clone().ok()?;
