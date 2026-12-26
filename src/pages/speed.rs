@@ -80,7 +80,7 @@ pub fn show(ui: &mut Ui, sim: &mut Sim, st: &mut State) {
                 if let Some(e) = &report.problem { ui.label(rt(trf("Not everything could be measured: {}", &[e]), 12.5, p.ink3)); }
             }
             if let SpeedPhase::Failed(e) = &st.speed { ui.label(rt(e, 13.0, p.bad)); }
-            if let Some(e) = &st.speed_note { ui.label(rt(trf("The router could not run the test: {}", &[e]), 12.5, p.ink3)); }
+            if let Some(e) = &st.speed_note { ui.label(rt(trf("The router could not run the test: {}", &[&tr(e)]), 12.5, p.ink3)); }
             ui.add_space(12.0);
             muted(ui, "Contacts speed.cloudflare.com and uses the full line for about 15 seconds.");
         });

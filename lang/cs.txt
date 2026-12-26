@@ -208,6 +208,7 @@ Measured from this computer => Změřeno z tohoto počítače
 Not everything could be measured: {} => Nepodařilo se změřit vše: {}
 The router could not run the test: {} => Router nemohl spustit test: {}
 Contacts speed.cloudflare.com and uses the full line for about 15 seconds. => Připojí se na speed.cloudflare.com a asi 15 sekund využívá celou linku.
+the router does not allow it yet, see scripts/allow-speed-test.sh => router to zatím nepovoluje, viz scripts/allow-speed-test.sh
 Connect a router in Settings first. => Nejprve připojte router v Nastavení.
 The router was disconnected during the test. => Router byl během testu odpojen.
 Download => Stahování

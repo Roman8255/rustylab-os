@@ -16,6 +16,15 @@ const PAUSE_PREFIX: &str = "rustylab_pause_";
 /// Upload body on the router (in memory), removed after the speed test.
 const SPEED_FILE: &str = "/tmp/rustylab-speed.bin";
 const FETCH_STREAMS: usize = 4;
+/// Download sizes in bytes and upload sizes in 64 KiB blocks. Fixed, because the permission file
+/// lists every command in full: a `*` in it would also let extra arguments through.
+const DOWN_STEPS: [u64; 5] = [250_000, 1_000_000, 2_500_000, 10_000_000, 25_000_000];
+const UP_STEPS: [u64; 6] = [4, 8, 16, 32, 64, 128];
+
+/// The largest step that is not above `want`, or the smallest one.
+fn step(steps: &[u64], want: u64) -> u64 {
+    steps.iter().rev().copied().find(|s| *s <= want).unwrap_or(steps[0])
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Lease {
@@ -361,7 +370,7 @@ impl Client {
         let idle = get(1, 0)?;
         let first = 1_000_000;
         let took = (get(1, first)? - idle).max(0.01);
-        let bytes = ((first as f64 / took) as u64).clamp(250_000, speedtest::CHUNK);
+        let bytes = step(&DOWN_STEPS, (first as f64 / took) as u64);
         let took = (get(FETCH_STREAMS, bytes)? - idle).max(0.01);
         Ok(speedtest::mbps(bytes * FETCH_STREAMS as u64, took))
     }
@@ -373,11 +382,11 @@ impl Client {
         };
         // the file and every copy being sent sit in the router's memory
         let free = self.call("system", "info", json!({})).map(|v| parse_info(&v).3).unwrap_or(0);
-        let most = (free / 16 / 65536).clamp(8, 128);
+        let most = free / 16 / 65536;
         let idle = send(1, 0)?;
         let first = 8;
         let took = (send(1, first)? - idle).max(0.01);
-        let blocks = ((first as f64 / took) as u64).clamp(4, most);
+        let blocks = step(&UP_STEPS, ((first as f64 / took) as u64).min(most));
         let took = (send(FETCH_STREAMS, blocks)? - idle).max(0.01);
         Ok(speedtest::mbps(blocks * 65536 * FETCH_STREAMS as u64, took))
     }
@@ -835,14 +844,19 @@ mod tests {
     #[test]
     fn permission_file_covers_every_speed_test_command() {
         let acl: Value = serde_json::from_str(include_str!("../deploy/openwrt/rustylab-acl.json")).unwrap();
-        let allowed: Vec<String> = acl["rustylab-speed-test"]["read"]["file"].as_object().unwrap().keys().cloned().collect();
+        let allowed: Vec<String> = acl["rustylab-speed-test"]["write"]["file"].as_object().unwrap().keys().cloned().collect();
         let (addr, st) = serve_mock_state("127.0.0.1:0").unwrap();
         logged_in(addr).speed_test(&mut |_| {}).unwrap();
         st.lock().unwrap().agent = true;
         logged_in(addr).speed_test(&mut |_| {}).unwrap();
         for l in st.lock().unwrap().log.iter().filter_map(|l| l.strip_prefix("exec ")) {
-            assert!(allowed.iter().any(|a| match a.strip_suffix('*') { Some(p) => l.starts_with(p), None => l == a }), "not allowed: {l}");
+            assert!(allowed.iter().any(|a| l == a), "not allowed: {l}");
         }
+        // sizes depend on the line, so check all of them; a wildcard would allow extra arguments
+        assert!(!allowed.iter().any(|a| a.contains('*')));
+        for n in DOWN_STEPS { assert!(allowed.iter().any(|a| a.ends_with(&format!("bytes={n}"))), "{n}"); }
+        for n in UP_STEPS { assert!(allowed.iter().any(|a| a.ends_with(&format!("count={n}"))), "{n}"); }
+        assert_eq!((step(&UP_STEPS, 0), step(&UP_STEPS, 31), step(&UP_STEPS, 999)), (4, 16, 128));
     }
 
     #[test]
