@@ -9,7 +9,7 @@ header{grid-column:1/-1;display:flex;align-items:center;gap:16px;padding:0 24px;
 header>svg{flex:none}h1{flex:1;min-width:0;margin:0;text-align:center;font-size:14px;font-weight:400;color:var(--ink2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #theme{width:44px;height:44px;padding:0;border-color:transparent;display:grid;place-items:center}
 #theme svg,nav svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
-nav{border-right:1px solid var(--line);padding:12px 8px;display:flex;flex-direction:column;gap:4px;position:sticky;top:0;align-self:start;min-height:calc(100vh - 56px)}
+nav{overflow-y:auto;max-height:100vh;border-right:1px solid var(--line);padding:12px 8px;display:flex;flex-direction:column;gap:4px;position:sticky;top:0;align-self:start;min-height:calc(100vh - 56px)}
 nav a{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;min-height:56px;border-radius:12px;color:var(--ink2);text-decoration:none;font-size:12px;min-width:0}
 nav a:hover{background:var(--subtle)}nav a[aria-current]{background:var(--sel);color:var(--blue)}
 main{min-width:0}.page{padding:20px 28px}
@@ -53,11 +53,13 @@ pre{margin:0;font:12px/1.6 ui-monospace,Menlo,Consolas,monospace}pre .hl{backgro
 #msg button{pointer-events:auto;background:#14161a;color:#fff;border-color:#4e5665;padding:10px 16px;border-radius:12px;text-align:left;overflow-wrap:anywhere;max-width:560px}#msg .bad{background:#a51d1d;border-color:#a51d1d}
 #ask{width:min(420px,calc(100vw - 32px));border:1px solid var(--line);border-radius:16px;background:var(--surface);color:var(--ink);padding:20px}#ask p{margin:0 0 18px;font-size:16px;overflow-wrap:anywhere}#ask .row{justify-content:flex-end}
 dialog::backdrop{background:rgba(0,0,0,.45)}
+.detail:modal{position:fixed;inset:auto 0 0;width:100%;max-height:85vh;margin:0;padding:12px 16px calc(16px + env(safe-area-inset-bottom));background:var(--bg);border-top:1px solid var(--line);border-radius:16px 16px 0 0;grid-template-columns:minmax(0,1fr);overflow:auto}
+.detail:modal .top{position:sticky;top:-12px;background:var(--bg);padding:6px 0;z-index:1}.detail:modal #tree,.detail:modal #bytes{max-height:none}
 @media(max-width:1000px){#overview{grid-template:none/minmax(0,1fr)}.live,.acts{grid-area:auto}.live{margin-top:20px}}
 @media(pointer:coarse),(max-width:700px){button,.btn,select,input,summary,.field{min-height:44px}select,input{font-size:16px}summary{padding:10px 0}}
 @media(max-width:700px){
  body{display:block;padding-bottom:calc(60px + env(safe-area-inset-bottom))}header{height:52px;padding:0 8px 0 16px}
- nav{position:fixed;inset:auto 0 0;top:auto;z-index:2;flex-direction:row;gap:0;min-height:0;padding:2px 0 env(safe-area-inset-bottom);background:var(--bg);border:0;border-top:1px solid var(--line)}
+ nav{overflow:visible;position:fixed;inset:auto 0 0;top:auto;z-index:2;flex-direction:row;gap:0;min-height:0;padding:2px 0 env(safe-area-inset-bottom);background:var(--bg);border:0;border-top:1px solid var(--line)}
  nav a{flex:1 1 0;min-height:54px;font-size:10px;letter-spacing:-.02em;gap:2px;border-radius:10px}nav a span{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
  .page{padding:16px}#net{padding:8px 16px}#msg{bottom:calc(72px + env(safe-area-inset-bottom))}canvas{height:160px}.now{display:block;margin:2px 0 0}
  #actions{display:grid;grid-template-columns:1fr 1fr}.card{flex-wrap:wrap}.card .row{flex:1 1 100%}.card .row button{flex:1}#spdgo{flex:1 1 100%}
@@ -69,7 +71,5 @@ dialog::backdrop{background:rgba(0,0,0,.45)}
  #plist tr{display:grid;grid-template-columns:auto auto 1fr;gap:0 10px;padding:7px 12px;border-top:1px solid var(--line)}#plist tr:first-child{border:0}
  #plist td{border:0;padding:0;overflow:hidden;text-overflow:ellipsis}#plist .no,#plist .len{display:none}#plist .time{color:var(--ink3)}#plist .proto{order:-1;font-weight:600}
  #plist .src,#plist .dst,#plist .info{grid-column:1/-1}#plist .dst::before{content:"to "}#plist .src::before{content:"from "}#plist .src::before,#plist .dst::before{color:var(--ink3)}#plist .info{color:var(--ink2)}
- .detail:modal{position:fixed;inset:auto 0 0;width:100%;max-height:85vh;margin:0;padding:12px 16px calc(16px + env(safe-area-inset-bottom));background:var(--bg);border-top:1px solid var(--line);border-radius:16px 16px 0 0;grid-template-columns:minmax(0,1fr);overflow:auto}
- .detail:modal .top{position:sticky;top:-12px;background:var(--bg);padding:6px 0;z-index:1}#tree,#bytes{max-height:none}
 }
 @media(prefers-reduced-motion:no-preference){.detail:modal{animation:up .18s ease-out}@keyframes up{from{transform:translateY(24px);opacity:0}}}

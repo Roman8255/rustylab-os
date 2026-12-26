@@ -56,7 +56,7 @@
 <div class="page" id="traffic" hidden>
  <h2>Traffic</h2>
  <div class="bar"><select id="tpreset" aria-label="What to capture"><option value="all">Everything</option><option value="device">One device</option><option value="dns">DNS only</option><option value="port">One port</option></select><input id="tvalue" maxlength="45" aria-label="Preset value" hidden><button class="p" id="tstart" type="button">Start</button><button id="tstop" type="button">Stop</button><button id="tclear" type="button">Clear</button><a class="btn" href="/api/traffic/pcap" download="rustylab.pcap">Download pcap</a></div>
- <div id="tstate" role="status">–</div>
+ <div id="tstate">–</div>
  <div class="err" id="terr" role="alert"></div>
  <div class="warn" id="toffload" hidden>Flow offloading is on: the router passes much traffic around the capture, so packets and byte counts are missing.</div>
  <p class="muted">Captures contain other people's traffic. Tell the people who use your network. A capture stops by itself after 10 minutes.</p>
