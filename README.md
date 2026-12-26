@@ -100,9 +100,12 @@ Both are the same Rust program. The agent is built without the window code:
 
 ```sh
 cargo build --profile agent --no-default-features        # small agent for this computer (try-out)
-docker build -f docker/router.Dockerfile -o dist .        # static agent for an x86-64 router -> dist/rustylab-os
-./deploy/openwrt/install.sh root@192.168.1.1 dist/rustylab-os 'choose-a-password'
+scripts/package-openwrt.sh all                            # OpenWrt packages (.ipk and .apk) -> dist/
+scripts/deploy-router.sh root@192.168.1.1 'choose-a-password'   # install the fitting one
 ```
+
+On the router it is a normal package: settings in `/etc/config/rustylab`, a page in LuCI (Services → RustyLab OS), upgrade
+and removal with `opkg` or `apk`. Everything about it: [docs/ROUTER.md](docs/ROUTER.md).
 
 The agent refuses to listen on the network without a password. Every request is checked,
 commands only accept validated values, and POSTs must be JSON. The web console is lighter than
@@ -192,7 +195,10 @@ Everything above has a short script in `scripts/` (and a `make` name — run `ma
 | `scripts/screenshots.sh [folder]` | Draw all README pictures (default `shots/readme/`) |
 | `scripts/docker.sh test\|shot\|agent\|openwrt\|mock\|real\|down` | Docker shortcuts |
 | `scripts/package-router.sh [target]` | Build the static router binary in Docker → `dist/rustylab-os` |
-| `scripts/deploy-router.sh root@host 'password'` | Copy the agent to an OpenWrt router and start it |
+| `scripts/package-openwrt.sh [x86_64\|aarch64\|all] [binary]` | Pack the agent for OpenWrt → `dist/*.ipk`, `dist/*.apk` (Docker) |
+| `scripts/check-package.sh [folder]` | Check contents, owners and modes of these packages (Docker) |
+| `scripts/e2e-package.sh [binary] [version…]` | Install, use, upgrade and remove them on real OpenWrt systems (Docker) |
+| `scripts/deploy-router.sh root@host ['password'] [file]` | Install or upgrade the agent on an OpenWrt router; settings stay |
 | `scripts/allow-speed-test.sh root@host` | Let the window app run the speed test and read ports and Wi-Fi on an OpenWrt router |
 | `scripts/virus-scan.sh [path…]` | Antivirus check with ClamAV (the source tree by default) |
 | `scripts/translate.sh [--check]` | Translate texts missing in `lang/` with Claude (`ant auth login` or `ANTHROPIC_API_KEY`, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart); `--check` only lists them |
@@ -201,14 +207,15 @@ Everything above has a short script in `scripts/` (and a `make` name — run `ma
 ## Checks and releases
 
 Every pull request and every change on `main` runs in GitHub Actions: tests of the window app on Linux,
-macOS and Windows, tests and build of the router agent, clippy, shellcheck and actionlint, `cargo deny`
+macOS and Windows, tests and build of the router agent, clippy, shellcheck and actionlint, the OpenWrt packages
+on real OpenWrt systems, `cargo deny`
 (vulnerable or wrongly licensed dependencies), a secret scan (gitleaks) and an antivirus scan (ClamAV).
 
 Every change on `main` also draws the README pictures (`screenshots.yml`) and replaces the branch `screenshots`,
 which holds nothing else.
 
 A tag `vX.Y.Z` (the same version as in `Cargo.toml`) builds the release: the window app for Linux, macOS and
-Windows and the static router agent for x86-64 and ARM64, scanned with ClamAV, with `SHA256SUMS` and a
+Windows and the router agent for x86-64 and ARM64, as a static program and as OpenWrt packages, scanned with ClamAV, with `SHA256SUMS` and a
 build provenance attestation. With the repository secret `VT_API_KEY` the files also go to VirusTotal and
 the report links are added to the release notes. *Actions → Release → Run workflow* builds and scans
 everything without publishing.

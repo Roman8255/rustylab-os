@@ -21,8 +21,9 @@ RUN mkdir -p /var/lock /var/run && opkg update \
  && printf 'rustylab\nrustylab\n' | passwd root
 COPY --from=build /rustylab-os /usr/bin/rustylab-os
 COPY deploy/openwrt/rustylab-acl.json /usr/share/rpcd/acl.d/rustylab.json
-COPY deploy/openwrt/rustylab-agent.init /etc/init.d/rustylab-agent
+# the files the router package installs: init script, settings, LuCI page
+COPY deploy/openwrt/files/ /
 COPY docker/openwrt-agent-start.sh /usr/bin/openwrt-agent-start
-RUN chmod +x /etc/init.d/rustylab-agent
+RUN chmod +x /etc/init.d/rustylab-agent /etc/uci-defaults/90-rustylab /usr/libexec/rpcd/rustylab
 EXPOSE 80 4180
 CMD ["/bin/sh", "/usr/bin/openwrt-agent-start"]
