@@ -84,7 +84,7 @@ impl Worker {
     }
 
     fn start_with(
-        open: impl FnOnce() -> Result<Box<dyn Connector>, String> + Send + 'static,
+        open: impl Fn() -> Result<Box<dyn Connector>, String> + Send + 'static,
         every: Duration,
         repaint: impl Fn() + Send + 'static,
     ) -> Worker {
@@ -94,17 +94,15 @@ impl Worker {
         std::thread::spawn(move || {
             // One connector for the whole connection: it remembers a refused password
             // (so the account is not locked) and facts such as the counter width.
-            let mut router = match open() {
-                Ok(r) => r,
-                Err(e) => {
-                    let _ = tx.send(Err(e));
-                    repaint();
-                    return;
-                }
-            };
+            // Making one asks the router nothing, so it may be tried again, for example when its
+            // name could not be looked up.
+            let mut router: Option<Box<dyn Connector>> = None;
             while !flag.load(Ordering::Relaxed) {
-                let result = catch_unwind(AssertUnwindSafe(|| router.poll()))
-                    .unwrap_or_else(|_| Err("the reply from the router could not be read".into()));
+                let result = catch_unwind(AssertUnwindSafe(|| match &mut router {
+                    Some(r) => r.poll(),
+                    none => none.insert(open()?).poll(),
+                }))
+                .unwrap_or_else(|_| Err("the reply from the router could not be read".into()));
                 let wait = if result.is_ok() { every } else { (every * 5).min(Duration::from_secs(30)).max(every) };
                 if tx.send(result).is_err() {
                     break;
@@ -170,5 +168,20 @@ mod tests {
         assert!(next().is_ok());
         assert!(next().is_err());
         assert_eq!(next().unwrap().wan_rx_bytes, Some(3));
+    }
+
+    #[test]
+    fn worker_tries_again_when_the_first_connection_fails() {
+        let tries = std::sync::atomic::AtomicU32::new(0);
+        let open = move || -> Result<Box<dyn Connector>, String> {
+            match tries.fetch_add(1, Ordering::Relaxed) {
+                0 => Err("no such name".into()),
+                _ => Ok(Box::new(Scripted(0))),
+            }
+        };
+        let w = Worker::start_with(open, Duration::from_millis(10), || {});
+        let next = || w.rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(next().unwrap_err(), "no such name");
+        assert!(next().is_ok());
     }
 }

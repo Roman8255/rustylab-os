@@ -3,7 +3,7 @@ use crate::theme::pal;
 use crate::widgets::*;
 use crate::sim::*;
 use crate::State;
-use egui::{vec2, Align, Layout, Ui};
+use egui::{Align, Layout, Ui};
 
 pub fn show(ui: &mut Ui, sim: &mut Sim, st: &mut State) {
     let p = pal(ui);
@@ -19,23 +19,26 @@ pub fn show(ui: &mut Ui, sim: &mut Sim, st: &mut State) {
         });
         ui.add_space(12.0);
         let q = st.docker_filter.to_lowercase();
-        let mut action: Option<(usize, &str)> = None;
+        let mut action: Option<(usize, &str, &str)> = None;
         for i in 0..sim.containers.len() {
             let c = &sim.containers[i];
             if !q.is_empty() && !c.name.contains(&q) { continue; }
             let sel = st.dk_sel == i;
-            let resp = card(ui, |ui| {
+            card(ui, |ui| {
                 ui.horizontal(|ui| {
                     dot(ui, if c.running { p.ok } else { p.offline });
                     ui.vertical(|ui| {
-                        ui.label(rt(c.name, 14.0, p.ink).strong());
-                        muted(ui, c.image);
+                        ui.label(raw(c.name, 14.0, p.ink).strong());
+                        ui.label(raw(c.image, 12.0, p.ink3));
                     });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if c.running {
-                            if button(ui, "Stop", false).clicked() { action = Some((i, "stop")); }
-                            if button(ui, "Restart", false).clicked() { action = Some((i, "restart")); }
-                        } else if button(ui, "Start", true).clicked() { action = Some((i, "start")); }
+                            if button(ui, "Stop", false).clicked() { action = Some((i, "Stop", "stop")); }
+                            if button(ui, "Restart", false).clicked() { action = Some((i, "Restart", "restart")); }
+                        } else if button(ui, "Start", true).clicked() { action = Some((i, "Start", "start")); }
+                        if link(ui, if sel { "Hide logs" } else { "Show logs" }).clicked() {
+                            st.dk_sel = if sel { usize::MAX } else { i };
+                        }
                         ui.add_space(12.0);
                         ui.vertical(|ui| {
                             if c.live {
@@ -59,20 +62,15 @@ pub fn show(ui: &mut Ui, sim: &mut Sim, st: &mut State) {
                 }
             });
             ui.add_space(8.0);
-            if ui.interact(resp_rect(ui), ui.scope_id().with(("dk", i)), egui::Sense::hover()).clicked() { st.dk_sel = i; }
-            let _ = resp;
         }
-        if let Some((i, a)) = action {
+        if let Some((i, label, a)) = action {
             let name = sim.containers[i].name;
             match a {
                 "stop" => sim.containers[i].running = false,
                 _ => sim.containers[i].running = true,
             }
             st.cmds.push(crate::openwrt::Cmd::Docker { name: name.to_string(), action: a.to_string() });
-            st.notify_toast(now, crate::i18n::trf("{}: {} done", &[name, a]));
+            st.notify_toast(now, crate::i18n::trf("{}: {} done", &[name, &crate::i18n::tr(label)]));
         }
-        let _ = vec2(0.0, 0.0);
     });
 }
-
-fn resp_rect(ui: &Ui) -> egui::Rect { egui::Rect::from_min_size(ui.cursor().min, vec2(0.0, 0.0)) }

@@ -99,7 +99,8 @@ pub struct State {
     /// Why the router could not run the test and this computer did.
     pub speed_note: Option<String>,
     pub toast: Option<(String, f64)>,
-    pub confirm: Option<(String, usize)>,
+    /// The console action that waits for a yes.
+    pub confirm: Option<usize>,
     pub tl_pos: f32,
     pub zone: [[bool; 4]; 4],
     pub notify: [bool; 4],
@@ -145,7 +146,7 @@ impl Default for State {
             ow_url: std::env::var("RUSTYLAB_OPENWRT_URL").unwrap_or_else(|_| "http://192.168.1.1".into()),
             ow_user: std::env::var("RUSTYLAB_OPENWRT_USER").unwrap_or_else(|_| "root".into()),
             ow_pass: std::env::var("RUSTYLAB_OPENWRT_PASS").unwrap_or_default(),
-            ow_dev: std::env::var("RUSTYLAB_OPENWRT_WAN").unwrap_or_else(|_| "eth0".into()),
+            ow_dev: std::env::var("RUSTYLAB_OPENWRT_WAN").unwrap_or_default(),
             ow_status: "Not connected.".into(), ow_connect: None, ow_ok: None, cmds: Vec::new(), rail_open: false, traffic: Default::default(),
             rt_kind: 0, rt_host: std::env::var("RUSTYLAB_ROUTER_HOST").unwrap_or_else(|_| "192.168.1.1".into()), rt_user: std::env::var("RUSTYLAB_ROUTER_USER").unwrap_or_else(|_| "admin".into()), rt_pass: std::env::var("RUSTYLAB_ROUTER_PASS").unwrap_or_default(), rt_connect: None, rt: None, auto_connect: None, auto_status: String::new(), sample: std::env::args().any(|a| a == "--sample"),
         }
@@ -379,8 +380,8 @@ impl App {
                     self.st.ow_status = i18n::trf("Connected to {} ({})", &[&snap.hostname, &snap.model]);
                     self.st.ow_ok = Some(true);
                     self.st.gw_name = snap.hostname.clone();
-                    self.sim.adopt_leases(&snap.leases);
-                    for d in &mut self.sim.devices { d.paused = snap.paused.iter().any(|m| m.eq_ignore_ascii_case(&d.mac)); }
+                    if let Some(leases) = &snap.leases { self.sim.adopt_leases(leases); }
+                    if let Some(paused) = &snap.paused { for d in &mut self.sim.devices { d.paused = paused.iter().any(|m| m.eq_ignore_ascii_case(&d.mac)); } }
                     match &mut self.sim.real {
                         Some(real) => real.update(snap, std::time::Instant::now()),
                         None => self.sim.real = Some(openwrt::Real::new(snap)),
@@ -391,14 +392,14 @@ impl App {
                     }
                 }
                 openwrt::Msg::Snapshot(Err(e)) => {
+                    if let Some(real) = &mut self.sim.real { real.missed(); }
                     if let Some((None, live)) = &mut self.st.rt {
                         live.update(Err(e.clone()), std::time::Instant::now());
                     }
                     self.st.ow_status = i18n::trf("Router problem: {}", &[&e]); self.st.ow_ok = Some(false);
                 }
                 openwrt::Msg::Speed(e) => if self.st.on_speed(e) { self.speed_test_here(ctx); },
-                openwrt::Msg::Done(label, Ok(_)) => self.st.notify_toast(now_t, i18n::trf("{}: done on the router", &[&i18n::tr(&label)])),
-                openwrt::Msg::Done(label, Err(e)) => self.st.notify_toast(now_t, i18n::trf("{} failed: {}", &[&i18n::tr(&label), &e])),
+                openwrt::Msg::Done(label, r) => self.st.notify_toast(now_t, pages::messages::done(&label, &r)),
             }
         }
         for cmd in std::mem::take(&mut self.st.cmds) {
@@ -425,7 +426,7 @@ impl App {
         // logo
         icons::logo(ui.painter(), Rect::from_center_size(pos2(bar.left() + 32.0, bar.center().y), vec2(30.0, 30.0)));
         // tabs
-        let tabs = self.st.module.tabs();
+        let tabs = pages::router::tabs(&self.st, self.st.module);
         let mi = self.st.module.idx();
         let area = Rect::from_min_size(pos2(bar.left() + 76.0, bar.top() + 8.0), vec2(420.0, 40.0));
         ui.scope_builder(UiBuilder::new().max_rect(area), |ui| {
@@ -437,7 +438,7 @@ impl App {
             });
         });
         // centre title
-        ui.painter().text(pos2(bar.center().x, bar.center().y), Align2::CENTER_CENTER, if self.st.sample { i18n::tr("Sample data") } else if matches!(self.st.rt, Some((Some(_), _))) { "Router".to_string() } else { self.st.gw_name.clone() }, FontId::proportional(14.0), if self.st.sample { p.ink3 } else { p.ink2 });
+        ui.painter().text(pos2(bar.center().x, bar.center().y), Align2::CENTER_CENTER, pages::router::centre_title(&self.st), FontId::proportional(14.0), if self.st.sample { p.ink3 } else { p.ink2 });
         // right actions
         let right = Rect::from_min_max(pos2(bar.right() - 330.0, bar.top() + 8.0), pos2(bar.right() - 14.0, bar.bottom() - 8.0));
         ui.scope_builder(UiBuilder::new().max_rect(right), |ui| {
@@ -489,6 +490,7 @@ impl App {
                 return false;
             }
             let resp = if wide { resp } else { resp.on_hover_text(i18n::tr(label)) };
+            focus_ring(ui, rect.shrink(1.0), 11.0, &resp);
             resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
         };
         if row(ui, "rail_toggle", Icon::Menu, if open { "Collapse menu" } else { "Expand menu" }, false, None, y) {
@@ -517,35 +519,19 @@ impl App {
     }
 
     fn overlays(&mut self, ctx: &egui::Context) {
-        let p = pal_for_ctx(ctx);
         let now = ctx.input(|i| i.time);
         if let Some((msg, at)) = self.st.toast.clone() {
-            if now - at > 3.0 { self.st.toast = None; } else {
+            // a long text needs more time to read
+            if now - at > 3.0 + msg.chars().count() as f64 / 25.0 { self.st.toast = None; } else {
                 egui::Area::new(egui::Id::unique("toast")).anchor(Align2::CENTER_BOTTOM, vec2(0.0, -28.0)).order(egui::Order::Tooltip).show(ctx, |ui| {
                     egui::Frame::new().fill(Color32::from_rgb(0x14, 0x16, 0x1a)).corner_radius(egui::CornerRadius::same(12)).inner_margin(egui::Margin::symmetric(16, 10)).show(ui, |ui| {
-                        ui.label(rt(msg, 13.0, Color32::WHITE));
+                        ui.label(raw(msg, 13.0, Color32::WHITE));
                     });
                 });
                 ctx.request_repaint_after(std::time::Duration::from_millis(250));
             }
         }
-        if let Some((msg, action)) = self.st.confirm.clone() {
-            let mut close = false;
-            egui::Window::new("Confirm").title_bar(false).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).fixed_size(vec2(360.0, 0.0)).show(ctx, |ui| {
-                ui.label(rt("Please confirm", 15.0, p.ink).strong());
-                ui.add_space(4.0);
-                ui.label(rt(&msg, 13.0, p.ink2));
-                ui.add_space(12.0);
-                ui.horizontal(|ui| {
-                    if button(ui, "Confirm", true).clicked() {
-                        pages::console::run_action(&mut self.sim, &mut self.st, action, now);
-                        close = true;
-                    }
-                    if button(ui, "Cancel", false).clicked() { close = true; }
-                });
-            });
-            if close { self.st.confirm = None; }
-        }
+        pages::console::confirm_dialog(ctx, &mut self.sim, &mut self.st);
     }
 }
 
@@ -800,8 +786,8 @@ mod tests {
     #[test]
     fn openwrt_shows_its_own_data_without_the_samples() {
         let snap = openwrt::Snapshot {
-            model: "Sample box".into(), mem_total: 100, mem_free: 50,
-            leases: vec![openwrt::Lease { hostname: "real-laptop".into(), ip: "192.0.2.5".into(), mac: "02:00:00:00:00:01".into() }],
+            model: "Sample box".into(), mem_total: 100, mem_free: 50, paused: Some(vec![]),
+            leases: Some(vec![openwrt::Lease { hostname: "real-laptop".into(), ip: "192.0.2.5".into(), mac: "02:00:00:00:00:01".into() }]),
             containers: Some(vec![openwrt::ContainerInfo { name: "real-web".into(), image: "i".into(), running: true, port: String::new(), status: "Up".into() }]),
             ..Default::default()
         };
@@ -816,6 +802,68 @@ mod tests {
             assert!(shown.contains(want), "missing {want}: {shown}");
         }
         assert!(sim.devices.iter().filter(|d| d.name != "real-laptop").all(|d| !shown.contains(d.name)), "{shown}");
+        // an unread firewall says nothing about a pause, so neither button may claim to know
+        sim.real.as_mut().unwrap().snap.paused = None;
+        let shown = texts(&mut sim, &mut st);
+        assert!(shown.contains("real-laptop") && !shown.contains("Pause internet") && !shown.contains("Resume internet"), "{shown}");
+    }
+
+    #[test]
+    fn hardware_page_shows_the_ports_and_radios_of_the_router() {
+        let (addr, router_side) = openwrt::serve_mock_state("127.0.0.1:0").unwrap();
+        let mut c = openwrt::Client::new(&addr.to_string(), openwrt::MOCK_USER, openwrt::MOCK_PASS, "");
+        c.login().unwrap();
+        let mut sim = Sim::new();
+        let mut show = |tab| {
+            let snap = openwrt::Snapshot { hw: Some(c.hardware()), ..c.snapshot(false).unwrap() };
+            let mut st = router(None, Some(pages::router::from_openwrt(&snap)));
+            sim.real = Some(openwrt::Real::new(snap));
+            st.go(Module::Hardware, tab);
+            pages::router::leave_empty_page(&sim, &mut st);
+            assert_eq!(st.module, Module::Hardware);
+            texts(&mut sim, &mut st)
+        };
+        let (ports, radios) = (show(0), show(1));
+        for want in ["ETH0 (WAN)", "ETH4", "Nothing connected", "2.5 Gbps", "100 Mbps, half duplex", "Mock x86 Gateway"] {
+            assert!(ports.contains(want), "missing {want}: {ports}");
+        }
+        assert!(!ports.contains("veth") && !ports.contains("Studio"), "{ports}");
+        for want in ["2.4 GHz", "5 GHz", "Example-Guest", "0 clients", "studio-mac", "-66 dBm", "Channel 36"] {
+            assert!(radios.contains(want), "missing {want}: {radios}");
+        }
+        assert!(!format!("{ports}{radios}").contains(openwrt::MOCK_WIFI_KEY));
+        // the first station is received at 26 and sent to at 52 Mbps
+        let order = |text: &str| text.find("26.0 Mbps") < text.find("52.0 Mbps");
+        assert!(order(&radios), "{radios}");
+        router_side.lock().unwrap().no_iwinfo = true;
+        let shown = show(1);
+        assert!(shown.contains("rpcd-mod-iwinfo") && !shown.contains("0 clients"), "{shown}");
+        router_side.lock().unwrap().deny_hardware = true;
+        for tab in [0, 1] {
+            assert!(show(tab).contains("permission file"));
+        }
+        // the other end of a Wi-Fi uplink is no client, and its directions are the other way round
+        *router_side.lock().unwrap() = Default::default();
+        let mut hw = c.hardware();
+        hw.radios.as_mut().unwrap().truncate(1);
+        hw.radios.as_mut().unwrap()[0].networks[0].mode = "sta".into();
+        let mut st = router(None, None);
+        sim.real = Some(openwrt::Real::new(openwrt::Snapshot { hw: Some(hw), ..Default::default() }));
+        st.go(Module::Hardware, 1);
+        let shown = texts(&mut sim, &mut st);
+        assert!(shown.contains("client of that network") && !shown.contains("1 clients") && !order(&shown), "{shown}");
+    }
+
+    #[test]
+    fn unread_leases_are_not_an_empty_list() {
+        let mut sim = Sim::new();
+        let snap = openwrt::Snapshot::default();
+        let mut st = router(None, Some(pages::router::from_openwrt(&snap)));
+        sim.real = Some(openwrt::Real::new(snap));
+        st.go(Module::Clients, 0);
+        pages::router::leave_empty_page(&sim, &mut st);
+        assert_eq!(st.module, Module::Clients, "one failed read must not close the page");
+        assert!(texts(&mut sim, &mut st).contains("This router does not report its clients."));
     }
 
     fn router(kind: Option<connect::Kind>, status: Option<connect::Status>) -> State {

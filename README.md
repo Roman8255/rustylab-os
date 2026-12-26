@@ -59,8 +59,10 @@ The project is young. The app shows only real data. A made-up home for looking a
 
 | Real | Only in the sample home so far |
 |---|---|
-| Uptime, load, memory, temperature, WAN address (when the router reports them) | Ports, hardware details, radios |
-| WAN speed chart | Speed, signal and traffic of each single client |
+| Uptime, load, memory, temperature, WAN address (when the router reports them) | Temperature and load charts |
+| Network ports: link, negotiated speed, traffic | |
+| Wi-Fi radios, their networks and clients with signal (needs `rpcd-mod-iwinfo` and the permission file `deploy/openwrt/rustylab-acl.json`) | |
+| WAN speed chart | Speed and traffic of each single client |
 | Client list (name, IP, MAC from DHCP) | Topology, floor plan, Bluetooth, time machine |
 | Pausing a client (firewall rule) | Speed limits, policy rules, zone matrix, proxy |
 | Containers, when Docker runs on the router | Shared storage |
@@ -136,7 +138,8 @@ start it, contacts `speed.cloudflare.com` over plain HTTP and uses the full line
 3. **From this computer.** Also used when no router is connected.
 
 OpenWrt does not let the web interface start programs it does not know. Allow the test once (the agent
-installer does it for you); the file permits only the exact commands of the test:
+installer does it for you); the file permits only the exact commands of the test, and reading ports and Wi-Fi for
+the *Hardware & radio* page:
 
 ```sh
 scripts/allow-speed-test.sh root@192.168.1.1
@@ -184,7 +187,7 @@ Everything above has a short script in `scripts/` (and a `make` name — run `ma
 | `scripts/check-package.sh [folder]` | Check contents, owners and modes of these packages (Docker) |
 | `scripts/e2e-package.sh [binary] [version…]` | Install, use, upgrade and remove them on real OpenWrt systems (Docker) |
 | `scripts/deploy-router.sh root@host ['password'] [file]` | Install or upgrade the agent on an OpenWrt router; settings stay |
-| `scripts/allow-speed-test.sh root@host` | Let the window app run the speed test on an OpenWrt router |
+| `scripts/allow-speed-test.sh root@host` | Let the window app run the speed test and read ports and Wi-Fi on an OpenWrt router |
 | `scripts/virus-scan.sh [path…]` | Antivirus check with ClamAV (the source tree by default) |
 | `scripts/translate.sh [--check]` | Translate texts missing in `lang/` with Claude (`ant auth login` or `ANTHROPIC_API_KEY`, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart); `--check` only lists them |
 | `scripts/clean.sh` | Stop everything and remove build output |
