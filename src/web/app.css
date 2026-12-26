@@ -33,7 +33,9 @@ input[type=search]{font:inherit;color:var(--ink);background:var(--surface);borde
 pre{margin:0;font:12px/1.6 ui-monospace,Menlo,Consolas,monospace}pre .hl{background:var(--blue);color:#fff}
 .group{margin-bottom:18px;overflow-x:auto}.share{height:6px;border-radius:3px;background:var(--blue)}
 #msg{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#14161a;color:#fff;padding:10px 16px;border-radius:12px;display:none}
-#network .addr{overflow-wrap:anywhere}#network .radio{border:1px solid var(--line);border-radius:12px;padding:10px 14px;margin-bottom:10px;overflow-x:auto}#network .net{margin-top:10px}
+#network .addr{overflow-wrap:anywhere}#network .radio{border:1px solid var(--line);background:var(--surface);border-radius:14px;padding:16px;margin-bottom:10px;overflow-x:auto}#network .net{margin-top:10px}#network .net+.net{border-top:1px solid var(--line);padding-top:10px}
+#network .head{display:flex;justify-content:space-between;flex-wrap:wrap;gap:4px 12px}#network .badge{font-size:12px;font-weight:600;border-radius:10px;padding:2px 8px;background:var(--subtle);color:var(--ink2)}#network .badge.on{background:color-mix(in srgb,var(--ok) 14%,transparent);color:var(--ok)}
+#network .dot.fair{background:var(--warn,#b45309)}#network .dot.poor{background:var(--bad)}
 #network p,#system p{margin:6px 0}#system .bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px}
 #system .bar input{flex:1 1 220px;min-width:0}#syslog{padding:4px 14px}#syslog .entry{padding:6px 0;border-top:1px solid var(--line);font-size:13px;overflow-wrap:anywhere}#syslog .entry:first-child{border-top:0}#syslog .bad{color:var(--bad)}
 @media(max-width:700px){

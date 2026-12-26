@@ -1,14 +1,14 @@
 //! Interfaces, ports, Wi-Fi and the firewall rules made here.
 
-use super::{reason, ubus, unavailable, Answer, Cache};
+use super::{lock, reason, ubus, unavailable, Answer, Cache};
 use crate::openwrt;
 use crate::server::host::valid_mac;
 use crate::server::http::Reply;
 use crate::server::{Host, Shared};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 const ASK: Duration = Duration::from_secs(10);
 /// Most Wi-Fi networks asked about, each needs two commands.
@@ -18,15 +18,20 @@ const MAX_NETWORKS: usize = 32;
 pub(super) struct State {
     interfaces: Cache<Value>,
     ports: Cache<Value>,
+    /// Byte counters of the reading before, for the speed of each port.
+    counted: Mutex<Option<(Instant, HashMap<String, Counters>)>>,
     wireless: Cache<Value>,
     pub(super) firewall: Cache<Value>,
 }
+
+/// Received and sent bytes.
+type Counters = (Option<u64>, Option<u64>);
 
 pub(super) fn get(sh: &Arc<Shared>, path: &str) -> Option<Answer> {
     let (kept, h) = (&sh.api.network, &sh.host);
     let v = match path {
         "/api/network" => kept.interfaces.get(|| interfaces(h)),
-        "/api/ports" => kept.ports.get(|| ports(h)),
+        "/api/ports" => kept.ports.get(|| ports(h, &mut lock(&kept.counted))),
         "/api/wireless" => kept.wireless.get(|| wireless(h)),
         "/api/firewall" => kept.firewall.get(|| firewall(h)),
         _ => return None,
@@ -77,21 +82,78 @@ fn interface(i: &Value) -> Value {
 
 // ---- ports
 
-fn ports(h: &Host) -> Value {
-    match ubus(h, "network.device", "status", None, ASK, "This device does not run OpenWrt's network service.") {
-        // loopback is no port
-        Ok(v) => json!({"available": true, "ports": v.as_object().into_iter().flatten().filter(|(n, _)| *n != "lo").map(|(n, d)| port(n, d)).collect::<Vec<_>>()}),
-        Err(e) => unavailable(e),
-    }
+fn ports(h: &Host, before: &mut Option<(Instant, HashMap<String, Counters>)>) -> Value {
+    let v = match ubus(h, "network.device", "status", None, ASK, "This device does not run OpenWrt's network service.") {
+        Ok(v) => v,
+        Err(e) => return unavailable(e),
+    };
+    let wan = ubus(h, "network.interface.wan", "status", None, ASK, "").unwrap_or(Value::Null);
+    let wan = wan["device"].as_str().and_then(|d| d.split('.').next());
+    let now = Instant::now();
+    let last = before.take().map(|(at, c)| (now.duration_since(at).as_secs_f64(), c)).filter(|(s, _)| (1.0..60.0).contains(s));
+    let mut counted = HashMap::new();
+    let sockets = Sockets::of(&v, wan);
+    // loopback is no port
+    let mut list: Vec<(&String, &Value)> = v.as_object().into_iter().flatten().filter(|(n, _)| *n != "lo").collect();
+    list.sort_by_cached_key(|(n, _)| in_order(n));
+    let list: Vec<Value> = list
+        .into_iter()
+        .map(|(name, d)| {
+            let count = |k: &str| d["statistics"][k].as_u64();
+            let bytes = (count("rx_bytes"), count("tx_bytes"));
+            counted.insert(name.clone(), bytes);
+            let old = last.as_ref().and_then(|(s, c)| Some((*s, *c.get(name)?)));
+            // a counter that went back started anew
+            let speed = |now: Option<u64>, side: fn(Counters) -> Option<u64>| old.and_then(|(s, c)| Some(now?.checked_sub(side(c)?)? as f64 * 8.0 / 1e6 / s));
+            let up = d["carrier"] == true;
+            let (link, duplex) = d["speed"].as_str().filter(|_| up).map(link_speed).unwrap_or((None, None));
+            json!({
+                "name": name, "kind": d["devtype"].as_str().or(d["type"].as_str()), "physical": sockets.has(name, d), "wan": wan == Some(name),
+                "up": d["up"].as_bool(), "carrier": d["carrier"].as_bool(), "speed_mbps": link, "duplex": duplex, "rx_bytes": bytes.0, "tx_bytes": bytes.1,
+                "rx_mbps": speed(bytes.0, |c| c.0), "tx_mbps": speed(bytes.1, |c| c.1),
+            })
+        })
+        .collect();
+    *before = Some((now, counted));
+    json!({"available": true, "ports": list})
 }
 
-fn port(name: &str, d: &Value) -> Value {
-    let (speed, duplex) = d["speed"].as_str().map(link_speed).unwrap_or((None, None));
-    json!({
-        "name": name, "kind": d["devtype"].as_str().or(d["type"].as_str()), "up": d["up"].as_bool(), "carrier": d["carrier"].as_bool(),
-        "speed_mbps": speed, "duplex": duplex,
-        "rx_bytes": d["statistics"]["rx_bytes"].as_u64(), "tx_bytes": d["statistics"]["tx_bytes"].as_u64(),
-    })
+/// `lan10` after `lan2`.
+fn in_order(name: &str) -> (String, u32) {
+    let word = name.trim_end_matches(|c: char| c.is_ascii_digit());
+    (word.to_string(), name.strip_prefix(word).and_then(|n| n.parse().ok()).unwrap_or(0))
+}
+
+/// Which devices are sockets one can plug a cable into. The same rules as in the window app.
+struct Sockets<'a> {
+    /// On routers with a built-in switch these lead to the switch.
+    inside: Vec<&'a str>,
+    /// OpenWrt 22.03 does not name them: then only the WAN is sure to be a socket of its own.
+    unnamed: bool,
+    wan: Option<&'a str>,
+}
+
+impl<'a> Sockets<'a> {
+    fn of(all: &'a Value, wan: Option<&'a str>) -> Self {
+        let each = || all.as_object().into_iter().flatten().map(|(_, d)| d);
+        let inside: Vec<&str> = each().filter_map(|d| d["conduit"].as_str()).collect();
+        Sockets { unnamed: inside.is_empty() && each().any(|d| d["devtype"] == "dsa"), inside, wan }
+    }
+
+    fn has(&self, name: &str, d: &Value) -> bool {
+        // virtual devices claim to be Ethernet too, but list no link modes; so do the network
+        // cards of virtual machines, which are known by their names
+        let modes = !list(d, "link-supported").is_empty();
+        let named = ["eth", "en", "lan", "wan"].iter().any(|n| name.starts_with(n));
+        let socket = match d["devtype"].as_str() {
+            Some("dsa") => true,
+            Some("ethernet") if self.unnamed => self.wan == Some(name),
+            Some("ethernet") => modes || named,
+            Some(_) => false,
+            None => modes || (named && !name.contains('.')),
+        };
+        socket && d["type"].as_str().is_none_or(|t| t == "Network device") && !self.inside.contains(&name)
+    }
 }
 
 /// `1000F` is 1000 Mbps in both directions at once, `-1F` a port that does not know.
@@ -153,7 +215,15 @@ fn radio(h: &Host, name: &str, r: &Value, names: &HashMap<String, String>, left:
         _ => None,
     };
     json!({"name": name, "up": r["up"].as_bool(), "disabled": r["disabled"].as_bool(), "band": band,
-        "channel": used.or_else(|| channel(&set["channel"])), "networks": networks})
+        "channel": used.or_else(|| channel(&set["channel"])), "width_mhz": set["htmode"].as_str().and_then(width), "networks": networks})
+}
+
+/// `HE80` is 80 MHz wide, `HT40+` 40.
+fn width(mode: &str) -> Option<u32> {
+    match mode.trim_start_matches(|c: char| c.is_ascii_alphabetic()).trim_end_matches(['+', '-']) {
+        "80+80" => Some(160),
+        n => n.parse().ok().filter(|n| [20, 40, 80, 160, 320].contains(n)),
+    }
 }
 
 /// One network and the channel it is on right now.
@@ -185,7 +255,7 @@ fn network(h: &Host, n: &Value, names: &HashMap<String, String>, left: &mut usiz
     let v = json!({
         "ifname": ifname, "ssid": set["ssid"].as_str().or(set["mesh_id"].as_str()), "mode": mode,
         "encryption": set["encryption"].as_str().filter(word).or(open),
-        "signal_dbm": if mode == Some("sta") { dbm(&info["signal"]) } else { None }, "clients": clients,
+        "signal_dbm": if mode == Some("sta") { dbm(&info["signal"]) } else { None }, "noise_dbm": dbm(&info["noise"]), "clients": clients,
     });
     (v, channel(&info["channel"]))
 }
@@ -264,6 +334,7 @@ mod tests {
         Fake::default()
             .on("ubus call network.interface dump", include_str!("fixtures/interfaces.json"))
             .on("ubus call network.device status", include_str!("fixtures/devices.json"))
+            .on("ubus call network.interface.wan status", r#"{"up": true, "device": "eth1", "data": {"password": "sample-ppp-password"}}"#)
             .on("ubus call network.wireless status", include_str!("fixtures/wireless.json"))
             .on(r#"ubus call iwinfo info {"device":"phy0-ap0"}"#, INFO)
             .on(r#"ubus call iwinfo assoclist {"device":"phy0-ap0"}"#, ASSOC)
@@ -291,12 +362,46 @@ mod tests {
         let v = get_json(addr, "/api/ports");
         let p: HashMap<&str, &Value> = v["ports"].as_array().unwrap().iter().map(|p| (p["name"].as_str().unwrap(), p)).collect();
         assert_eq!(p.len(), 4, "loopback is no port");
-        assert_eq!(*p["br-lan"], json!({"name": "br-lan", "kind": "bridge", "up": true, "carrier": true, "speed_mbps": 1000, "duplex": "full", "rx_bytes": 7000, "tx_bytes": 2808}));
+        assert_eq!(*p["br-lan"], json!({"name": "br-lan", "kind": "bridge", "physical": false, "wan": false, "rx_mbps": null, "tx_mbps": null, "up": true, "carrier": true, "speed_mbps": 1000, "duplex": "full", "rx_bytes": 7000, "tx_bytes": 2808}));
         assert_eq!((&p["eth1"]["speed_mbps"], &p["eth1"]["duplex"], &p["eth1"]["tx_bytes"]), (&json!(100), &json!("half"), &json!(9000000000u64)));
         assert_eq!((&p["lan2"]["speed_mbps"], &p["lan2"]["duplex"], &p["lan2"]["carrier"]), (&Value::Null, &Value::Null, &json!(false)));
-        assert_eq!(*p["usb0"], json!({"name": "usb0", "kind": "Network device", "up": null, "carrier": null, "speed_mbps": null, "duplex": null, "rx_bytes": null, "tx_bytes": null}));
+        assert_eq!(*p["usb0"], json!({"name": "usb0", "kind": "Network device", "physical": false, "wan": false, "rx_mbps": null, "tx_mbps": null, "up": null, "carrier": null, "speed_mbps": null, "duplex": null, "rx_bytes": null, "tx_bytes": null}));
+        assert_eq!((&p["eth1"]["physical"], &p["eth1"]["wan"], &p["lan2"]["physical"]), (&json!(true), &json!(true), &json!(true)));
         assert_eq!(link_speed("2500"), (Some(2500), None));
         assert_eq!(link_speed(""), (None, None));
+    }
+
+    #[test]
+    fn sockets_of_a_router_with_a_switch() {
+        let dsa = |more: Value| { let mut d = json!({"type": "Network device", "devtype": "dsa"}); d["conduit"] = more; d };
+        let eth = json!({"type": "Network device", "devtype": "ethernet", "link-supported": ["1000baseT-F"]});
+        let v = json!({"eth0": eth, "eth1": eth, "lan2": dsa(json!("eth0")), "lan10": dsa(json!("eth0")), "veth1": {"type": "Network device", "devtype": "ethernet", "link-supported": []}, "lan2.5": {"type": "VLAN", "devtype": "vlan"}});
+        let sockets = |v: &Value, wan| -> Vec<String> { let s = Sockets::of(v, wan); v.as_object().unwrap().iter().filter(|(n, d)| s.has(n, d)).map(|(n, _)| n.clone()).collect() };
+        assert_eq!(sockets(&v, None), ["eth1", "lan10", "lan2"]);
+        // 22.03 does not say which one leads to the switch
+        let old = json!({"eth0": eth, "eth1": eth, "lan2": dsa(Value::Null)});
+        assert_eq!(sockets(&old, Some("eth1")), ["eth1", "lan2"]);
+        assert!(in_order("lan2") < in_order("lan10") && in_order("eth0") < in_order("lan1"));
+    }
+
+    #[test]
+    fn port_speed_needs_two_readings() {
+        let fake = router();
+        let (_, sh) = fake.serve("api-speed");
+        let mut before = None;
+        let eth1 = |v: Value| v["ports"].as_array().unwrap().iter().find(|p| p["name"] == "eth1").unwrap().clone();
+        assert_eq!(eth1(ports(&sh.host, &mut before))["rx_mbps"], Value::Null);
+        let ago = |before: &mut Option<(Instant, HashMap<String, Counters>)>, s, rx| {
+            *before = Some((Instant::now() - Duration::from_secs(s), HashMap::from([("eth1".to_string(), (Some(rx), None))])));
+        };
+        ago(&mut before, 10, 15452 - 12500);
+        let p = eth1(ports(&sh.host, &mut before));
+        assert!((p["rx_mbps"].as_f64().unwrap() - 0.01).abs() < 0.001, "{p}");
+        assert_eq!(p["tx_mbps"], Value::Null);
+        for (s, rx) in [(10, 99999), (300, 0)] {
+            ago(&mut before, s, rx);
+            assert_eq!(eth1(ports(&sh.host, &mut before))["rx_mbps"], Value::Null, "a counter that went back, or a reading too long ago");
+        }
     }
 
     #[test]
@@ -306,6 +411,8 @@ mod tests {
         let v = get_json(addr, "/api/wireless");
         let r = &v["radios"];
         assert_eq!((&r[0]["band"], &r[0]["channel"]), (&json!("2.4 GHz"), &json!(6)), "auto: the channel in use");
+        assert_eq!((&r[0]["width_mhz"], &r[1]["width_mhz"], &r[2]["width_mhz"], &r[0]["networks"][0]["noise_dbm"]), (&json!(20), &json!(80), &Value::Null, &json!(-95)));
+        assert_eq!((width("HT40+"), width("VHT80+80"), width("EHT320"), width("NOHT")), (Some(40), Some(160), Some(320), None));
         let ap = &r[0]["networks"][0];
         assert_eq!((&ap["ifname"], &ap["ssid"], &ap["mode"], &ap["encryption"]), (&json!("phy0-ap0"), &json!("Home <b>2.4</b>"), &json!("ap"), &json!("psk2+ccmp")));
         assert_eq!(ap["clients"][0], json!({"mac": "02:4C:AB:00:00:0A", "name": "studio-mac", "signal_dbm": -48, "rx_mbps": 24.0, "tx_mbps": 286.8, "connected_s": 3600}));
@@ -395,7 +502,7 @@ mod tests {
                 assert_eq!(v.as_object().unwrap().len(), 2, "{p}");
             }
         }
-        assert_eq!(fake.ran("ubus call"), 3);
+        assert_eq!(fake.ran("ubus call"), 3); // the WAN is not asked for when the ports are unknown
         let (odd, _) = Fake::default().on("ubus call network.interface dump", "[]").on("ubus call network.device status", "").serve("api-odd");
         assert_eq!(get_json(odd, "/api/network")["available"], false);
         assert_eq!(get_json(odd, "/api/ports")["available"], false);
