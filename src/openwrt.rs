@@ -5,7 +5,7 @@
 use serde_json::{json, Value};
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{Ipv6Addr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -51,6 +51,8 @@ pub struct Snapshot {
     pub conntrack: Option<String>,
     /// Whether this poll asked for the table (tells "failed" from "not this time").
     pub conntrack_asked: bool,
+    /// The LAN's public IPv6 /64s.
+    pub lan6: Vec<Ipv6Addr>,
 }
 
 /// Things the UI can ask the router to do.
@@ -169,6 +171,36 @@ pub fn parse_wan_ip(v: &Value) -> Option<String> {
     v.pointer("/ipv4-address/0/address").and_then(|x| x.as_str()).map(|s| s.to_string())
 }
 
+/// Most /64s kept from the router.
+const MAX_LAN6: usize = 16;
+
+/// The /64 of each public (2000::/3) address, once. OpenWrt often shows a /60 on the LAN;
+/// the link itself is the /64 around the address.
+fn lan_prefixes<'a>(addresses: impl Iterator<Item = &'a str>) -> Vec<Ipv6Addr> {
+    let mut out = Vec::new();
+    for a in addresses.filter_map(|a| a.parse::<Ipv6Addr>().ok()) {
+        let s = a.segments();
+        let net = Ipv6Addr::new(s[0], s[1], s[2], s[3], 0, 0, 0, 0);
+        if s[0] & 0xe000 == 0x2000 && !out.contains(&net) && out.len() < MAX_LAN6 {
+            out.push(net);
+        }
+    }
+    out
+}
+
+/// Public prefixes from `ip -6 -o addr show dev br-lan`.
+pub fn parse_ip6_prefixes(text: &str) -> Vec<Ipv6Addr> {
+    lan_prefixes(text.lines().filter_map(|l| l.split(" inet6 ").nth(1)?.split(['/', ' ']).next()))
+}
+
+/// Public prefixes from ubus `network.interface.lan status`.
+pub fn parse_lan_status(v: &Value) -> Vec<Ipv6Addr> {
+    let list = |key: &str| v.get(key).and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+    let own = list("ipv6-address").iter().filter_map(|a| a["address"].as_str());
+    let assigned = list("ipv6-prefix-assignment").iter().filter_map(|a| a["local-address"]["address"].as_str().or_else(|| a["address"].as_str()));
+    lan_prefixes(own.chain(assigned))
+}
+
 /// Kernel thermal files hold milli-degrees.
 pub fn parse_temp(text: &str) -> Option<f32> {
     text.trim().parse::<f32>().ok().map(|m| if m > 1000.0 { m / 1000.0 } else { m })
@@ -282,12 +314,13 @@ impl Client {
             .map(|v| parse_counters(&v))
             .unwrap_or((0, 0));
         let wan_ip = self.call("network.interface.wan", "status", json!({})).ok().and_then(|v| parse_wan_ip(&v));
+        let lan6 = self.call("network.interface.lan", "status", json!({})).map(|v| parse_lan_status(&v)).unwrap_or_default();
         let paused = self.call("uci", "get", json!({"config": "firewall"})).map(|v| paused_from_sections(&v)).unwrap_or_default();
         let containers = if with_docker { self.docker_ps().ok() } else { None };
         // `file.read` silently cuts /proc files at 4096 bytes; command output may be 256 KiB.
         // Asked for as rarely as the containers, the reply can be large.
         let conntrack = if with_docker { self.exec("/bin/cat", &["/proc/net/nf_conntrack"]).ok() } else { None };
-        Ok(Snapshot { hostname, model, release, uptime_s, load1, mem_total, mem_free, leases, rx_bytes, tx_bytes, wan_ip, temp_c, paused, containers, conntrack, conntrack_asked: with_docker })
+        Ok(Snapshot { hostname, model, release, uptime_s, load1, mem_total, mem_free, leases, rx_bytes, tx_bytes, wan_ip, temp_c, paused, containers, conntrack, conntrack_asked: with_docker, lan6 })
     }
 
     fn reload_firewall(&self) -> Result<(), String> {
@@ -484,6 +517,7 @@ fn mock_reply(req: &Value, started: Instant, st: &Mutex<MockState>) -> Value {
             let tx = 900_000_000u64 + (secs * 1_000_000.0 * wob) as u64;
             json!([0, {"up": true, "statistics": {"rx_bytes": rx, "tx_bytes": tx}}])
         }
+        ("network.interface.lan", "status") => json!([0, {"up": true, "ipv6-prefix-assignment": [{"address": "2001:db8:77:10::", "mask": 60, "local-address": {"address": "2001:db8:77:10::1", "mask": 60}}]}]),
         ("network.interface.wan", "status") => json!([0, {"up": true, "ipv4-address": [{"address": "203.0.113.77", "mask": 24}]}]),
         ("network.interface.wan", m @ ("up" | "down")) => {
             s.log.push(format!("wan {m}"));
@@ -623,6 +657,15 @@ mod tests {
     }
 
     #[test]
+    fn reads_the_lan_prefixes() {
+        let text = "4: br-lan    inet6 2001:db8:1:10::1/60 scope global dynamic \\       valid_lft 100sec\n4: br-lan    inet6 fd00:1::1/60 scope global \\ x\n4: br-lan    inet6 fe80::1/64 scope link\n4: br-lan    inet6 2001:db8:1:10::2/128 scope global\n5: x    inet6 nonsense/64\n";
+        assert_eq!(parse_ip6_prefixes(text), vec!["2001:db8:1:10::".parse::<Ipv6Addr>().unwrap()]);
+        let v = json!({"ipv6-address": [{"address": "2001:db8:5::7", "mask": 64}], "ipv6-prefix-assignment": [{"address": "2001:db8:6::", "mask": 64}, {"address": "fd00::", "mask": 64}]});
+        assert_eq!(parse_lan_status(&v), vec!["2001:db8:5::".parse::<Ipv6Addr>().unwrap(), "2001:db8:6::".parse().unwrap()]);
+        assert!(parse_lan_status(&json!(null)).is_empty());
+    }
+
+    #[test]
     fn a_failed_table_read_does_not_keep_the_old_table() {
         let with = |table: Option<&str>, asked| Snapshot { conntrack: table.map(String::from), conntrack_asked: asked, ..Default::default() };
         let mut r = Real::new(with(Some("a"), true));
@@ -654,6 +697,7 @@ mod tests {
         assert!(s.rx_bytes > 0);
         assert_eq!(s.wan_ip.as_deref(), Some("203.0.113.77"));
         assert_eq!(s.temp_c, Some(46.0));
+        assert_eq!(s.lan6, vec!["2001:db8:77:10::".parse::<Ipv6Addr>().unwrap()]);
         let flows = crate::traffic::conntrack::parse(s.conntrack.as_deref().expect("connection table"));
         assert_eq!(flows.len(), 3);
         assert_eq!(s.containers.as_ref().map(|c| c.len()), Some(3));

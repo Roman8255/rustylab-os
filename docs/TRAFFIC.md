@@ -34,7 +34,7 @@ nf_conntrack ──> conntrack::parse ──> Flow ──> Connections
 
 | Request | Answer |
 |---|---|
-| `GET /api/traffic/status` | `{"running","iface","preset":{"kind","value"},"error","count","next_seq","dropped"}` |
+| `GET /api/traffic/status` | `{"running","iface","preset":{"kind","value"},"home6":[..],"error","count","next_seq","dropped"}` |
 | `POST /api/traffic` `{"action":"start"\|"stop"\|"clear"}`, with `start` optionally `"preset":"all"\|"device"\|"dns"\|"port"` and `"value"` | `{"ok"}` |
 | `GET /api/traffic/packets?since=&filter=&limit=` | `{"next","packets":[{"seq","t_us","len","src","dst","proto","info"}]}` |
 | `GET /api/traffic/packet?seq=` | `{"seq","layers":[{"name","range","fields":[{"name","value","range"}]}],"hex"}` |
@@ -57,8 +57,9 @@ nf_conntrack ──> conntrack::parse ──> Flow ──> Connections
 
 ## Known limits
 
-* Public IPv6 addresses count as home only after a neighbor-discovery message from that
-  network was captured; the kernel-table view does not show them yet.
+* Public IPv6 addresses count as home when the router reports their /64 on the LAN (agent:
+  `ip -6 addr`, ubus: `network.interface.lan status`) or a neighbor-discovery message from
+  that network was captured. A pcap file has only the latter.
 * No TLS decryption (only the server name from the handshake is visible).
 * No TCP stream reassembly: a header split over several packets is not decoded.
 * Only traffic that crosses the router's LAN bridge is seen; device-to-device traffic

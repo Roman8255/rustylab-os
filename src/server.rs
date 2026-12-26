@@ -14,7 +14,7 @@ use crate::traffic::{self, capture, conntrack, dissect, filter::Filter, flows, p
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{Ipv6Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -184,6 +184,8 @@ pub struct Status {
     pub mem_free: u64,
     pub temp_c: Option<f32>,
     pub wan_ip: Option<String>,
+    /// The LAN's public IPv6 /64s.
+    pub lan6: Vec<Ipv6Addr>,
     pub leases: Vec<Lease>,
     pub paused: Vec<String>,
     pub containers: Option<Vec<ContainerInfo>>,
@@ -237,6 +239,13 @@ impl Shared {
             .run("docker", &["ps", "-a", "--format", "{{.Names}}|{{.Image}}|{{.State}}|{{.Ports}}|{{.Status}}"])
             .ok()
             .map(|t| openwrt::parse_docker_ps(&t));
+        if let Ok(t) = h.runner.run("ip", &["-6", "-o", "addr", "show", "dev", &h.lan]) {
+            s.lan6 = openwrt::parse_ip6_prefixes(&t);
+        }
+        // never hold the status and the store locks together
+        let lan6 = s.lan6.clone();
+        drop(s);
+        self.store().set_home_prefixes(&lan6);
     }
 
     pub fn status_json(&self) -> Value {
@@ -431,6 +440,7 @@ impl Shared {
         let preset = self.traffic.preset();
         json!({"running": running, "iface": self.traffic.iface, "error": error,
             "preset": {"kind": preset.kind(), "value": preset.value()},
+            "home6": store.home_prefixes().iter().map(Ipv6Addr::to_string).collect::<Vec<_>>(),
             "count": store.packets().len(), "next_seq": store.next_seq(), "dropped": store.dropped()})
     }
 
@@ -502,12 +512,14 @@ impl Shared {
         let store = self.store();
         let mut list = store.flows();
         let mut protocols = store.protocols();
+        let lan6 = store.home_prefixes().to_vec();
         drop(store);
         let mut source = "capture";
         if list.is_empty() {
             source = "conntrack";
             protocols.clear();
-            list = conntrack::parse(&self.host.read_bounded("/proc/net/nf_conntrack", 4 << 20));
+            let table = self.host.read_bounded("/proc/net/nf_conntrack", 4 << 20);
+            list = conntrack::parse_with(&table, &|ip| flows::is_home(ip, &lan6));
         }
         let devices: Vec<Value> = flows::by_device(&list)
             .iter()
@@ -919,6 +931,7 @@ mod tests {
             match (cmd, args.first().copied()) {
                 ("docker", Some("ps")) => Ok("web|nginx|running|0.0.0.0:8080->80/tcp|Up 2 hours\n".into()),
                 ("uci", Some("show")) => Ok("firewall.cfg1=defaults\nfirewall.rustylab_pause_024CAB00000A=rule\nfirewall.rustylab_pause_024CAB00000A.name='x'\n".into()),
+                ("ip", Some("-6")) => Ok("4: br-lan    inet6 2001:db8:1:10::1/60 scope global dynamic\n".into()),
                 ("ip", _) => Ok("2: eth0    inet 203.0.113.9/24 brd 203.0.113.255 scope global eth0\n".into()),
                 _ => Ok(String::new()),
             }
@@ -1167,6 +1180,19 @@ mod tests {
         assert_eq!(v["source"], "conntrack");
         assert_eq!(v["flows"][0]["remote"], "192.0.2.7");
         assert!(v["flows"][0]["up"].is_null() && v["flows"][0]["down"].is_null(), "not measured is null, not zero: {v}");
+    }
+
+    #[test]
+    fn public_ipv6_of_the_lan_counts_as_home() {
+        let (addr, sh, _) = up_traffic("lan6", 0);
+        assert_eq!(get_json(addr, "/api/traffic/status")["home6"], json!(["2001:db8:1:10::"]));
+        std::fs::create_dir_all(sh.host.root.join("proc/net")).unwrap();
+        std::fs::write(
+            sh.host.root.join("proc/net/nf_conntrack"),
+            "ipv6 10 tcp 6 10 ESTABLISHED src=2001:db8:1:10::20 dst=2001:db8:ffff::7 sport=50000 dport=443 src=2001:db8:ffff::7 dst=2001:db8:1:10::20 sport=443 dport=50000 use=1\n",
+        )
+        .unwrap();
+        assert_eq!(get_json(addr, "/api/traffic/flows")["flows"][0]["local"], "2001:db8:1:10::20");
     }
 
     #[test]

@@ -3,7 +3,7 @@ use super::dissect::dissect;
 use super::{is_local, Decoded, Flow, Packet, Proto, RawPacket, Transport};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::Hash;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv6Addr};
 
 const MAX_NAMES: usize = 4096;
 const MAX_NAME_LEN: usize = 253;
@@ -69,6 +69,12 @@ fn prefix(ip: IpAddr) -> Option<Prefix> {
     (o[0] & 0xe0 == 0x20).then(|| [o[0], o[1], o[2], o[3], o[4], o[5], o[6], o[7]])
 }
 
+/// Whether an address is on the home side, knowing the LAN's public prefixes (`lan6`, one
+/// address out of each /64, as the router reports them).
+pub fn is_home(ip: IpAddr, lan6: &[Ipv6Addr]) -> bool {
+    is_local(ip) || prefix(ip).is_some_and(|p| lan6.iter().any(|a| prefix(IpAddr::V6(*a)) == Some(p)))
+}
+
 /// The flow a frame belongs to, and its sender and receiver. `None` without IP or a home end.
 fn ends(d: &Decoded, at_home: impl Fn(IpAddr) -> bool) -> Option<(Key, End, End)> {
     let from = (d.src_ip?, d.src_port.unwrap_or(0));
@@ -102,6 +108,8 @@ pub struct Store {
     flow_names: Names<Key>,
     /// Public IPv6 /64s seen to be on the home link.
     home: HashSet<Prefix>,
+    /// The LAN's public prefixes as the router reports them; `clear` keeps them.
+    lan6: Vec<Ipv6Addr>,
 }
 
 impl Default for Store {
@@ -120,6 +128,7 @@ impl Store {
             names: Names::new(),
             flow_names: Names::new(),
             home: HashSet::new(),
+            lan6: Vec::new(),
         }
     }
     /// Dissects and keeps a packet; the oldest ones go when a limit is reached.
@@ -158,8 +167,13 @@ impl Store {
         seq
     }
     fn at_home(&self, ip: IpAddr) -> bool {
-        is_local(ip) || prefix(ip).is_some_and(|p| self.home.contains(&p))
+        is_home(ip, &self.lan6) || prefix(ip).is_some_and(|p| self.home.contains(&p))
     }
+    /// Replaces the public prefixes learnt from the router.
+    pub fn set_home_prefixes(&mut self, lan6: &[Ipv6Addr]) {
+        self.lan6 = lan6.iter().take(MAX_PREFIXES).copied().collect();
+    }
+    pub fn home_prefixes(&self) -> &[Ipv6Addr] { &self.lan6 }
     /// Forgets packets and statistics; sequence numbers keep counting.
     pub fn clear(&mut self) {
         self.packets.clear();
@@ -403,6 +417,19 @@ mod tests {
         let f = s.flows();
         let home: IpAddr = "2001:db8:1:2::10".parse().unwrap();
         assert!(f.iter().any(|x| x.local == home && x.remote_port == 443), "{f:?}");
+    }
+
+    #[test]
+    fn prefixes_from_the_router_make_public_ipv6_local_and_survive_clear() {
+        let mut s = Store::default();
+        s.set_home_prefixes(&["2001:db8:1:2::1".parse().unwrap()]);
+        s.clear();
+        s.insert(raw(100), frame("2001:db8:1:2::10", 50000, "2001:db8:ffff::1", 443, Proto::Tls));
+        s.insert(raw(100), frame("2001:db8:1:3::10", 50000, "2001:db8:ffff::1", 443, Proto::Tls));
+        let f = s.flows();
+        assert_eq!((f.len(), f[0].local), (1, ip("2001:db8:1:2::10")));
+        s.set_home_prefixes(&[]);
+        assert!(s.flows().is_empty());
     }
 
     #[test]

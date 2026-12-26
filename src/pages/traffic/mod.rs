@@ -21,7 +21,7 @@ use packets::packets;
 use stats::statistics;
 use std::collections::HashSet;
 use std::io::{Read, Write};
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv6Addr};
 
 /// How much sample traffic is already there when the page is first opened.
 const SAMPLE_BACKLOG_US: u64 = 30_000_000;
@@ -115,7 +115,7 @@ impl Selected {
 }
 
 struct FlowCache {
-    key: (u64, usize, u64),
+    key: (u64, usize, u64, Vec<Ipv6Addr>),
     flows: Vec<Flow>,
     devices: Vec<DeviceActivity>,
 }
@@ -168,6 +168,7 @@ impl TrafficState {
             self.source = s;
             self.link = Link::default();
             self.note = None;
+            self.store.set_home_prefixes(&[]);
             self.reset();
         }
     }
@@ -216,7 +217,8 @@ impl TrafficState {
                         }
                     }
                 }
-                RemoteMsg::Status { running, error, preset } => {
+                RemoteMsg::Status { running, error, preset, home6 } => {
+                    self.store.set_home_prefixes(&home6);
                     self.link.preset = preset.unwrap_or_default();
                     self.link.answered = true;
                     self.link.running = running;
@@ -322,14 +324,18 @@ impl TrafficState {
         // Packets captured by the agent carry host names, so they win over the kernel table.
         let captured = self.source == Source::Agent && !self.store.packets().is_empty();
         let table = if self.source == Source::File || captured { None } else { kernel_table(sim) };
+        let lan6 = match table {
+            Some(_) => sim.real.as_ref().map(|r| r.snap.lan6.clone()).unwrap_or_default(),
+            None => self.store.home_prefixes().to_vec(),
+        };
         let key = match table {
             // the table is replaced with each router snapshot
-            Some(t) => (sim.real.as_ref().map_or(0, |r| r.snap.uptime_s), t.len(), u64::MAX),
-            None => (self.store.next_seq(), self.store.packets().len(), self.store.packets().front().map_or(0, |p| p.seq)),
+            Some(t) => (sim.real.as_ref().map_or(0, |r| r.snap.uptime_s), t.len(), u64::MAX, lan6.clone()),
+            None => (self.store.next_seq(), self.store.packets().len(), self.store.packets().front().map_or(0, |p| p.seq), lan6.clone()),
         };
         if self.flow_cache.as_ref().is_none_or(|c| c.key != key) {
             let flows = match table {
-                Some(t) => conntrack::parse(t),
+                Some(t) => conntrack::parse_with(t, &|ip| flows::is_home(ip, &lan6)),
                 None => self.store.flows(),
             };
             let devices = flows::by_device(&flows);
