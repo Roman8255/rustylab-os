@@ -235,6 +235,12 @@ impl State {
         if self.speed_trace[i].len() < 600 { self.speed_trace[i].push(mbps); }
     }
 
+    /// A test on the router tells no live speed; the WAN counters read during it do.
+    pub fn trace_router(&mut self, up: Option<f32>, down: Option<f32>) {
+        let SpeedPhase::Running { router: true, part, live: None } = self.speed else { return };
+        if let Some(v) = if part == speedtest::Part::Upload { up } else { down } { self.trace_speed(part, v); }
+    }
+
     /// Takes in news of a running speed test. True: the router could not do it, so measure
     /// from this computer instead.
     pub fn on_speed(&mut self, e: speedtest::Event) -> bool {
@@ -577,19 +583,15 @@ impl App {
                     self.st.ow_ok = Some(true);
                     self.st.hostname = snap.hostname.clone();
                     self.receive(Ok(Reading::OpenWrt(Box::new(snap))), Instant::now(), now_t);
+                    // a new reading of the WAN counters shows what a test on the router moves
+                    if let Some(rate) = self.sim.real.as_ref().map(|r| r.rate) { self.st.trace_router(rate.0, rate.1); }
                 }
                 openwrt::Msg::Snapshot(Err(e)) => {
                     self.st.ow_status = i18n::trf("Router problem: {}", &[&pages::messages::error(&e)]);
                     self.st.ow_ok = Some(false);
                     self.receive(Err(e), Instant::now(), now_t);
                 }
-                openwrt::Msg::Speed(e) => {
-                    // a router tells no live speed; its WAN counters show what goes through
-                    if let (speedtest::Event::Progress(part, None), Some(rate)) = (&e, self.sim.real.as_ref().map(|r| r.rate)) {
-                        if let Some(v) = if *part == speedtest::Part::Upload { rate.0 } else { rate.1 } { self.st.trace_speed(*part, v); }
-                    }
-                    if self.st.on_speed(e) { self.speed_test_here(ctx); }
-                }
+                openwrt::Msg::Speed(e) => if self.st.on_speed(e) { self.speed_test_here(ctx); },
                 openwrt::Msg::Done(label, r) => self.st.notify_toast(now_t, pages::messages::done(&label, &r)),
             }
         }
@@ -1176,6 +1178,50 @@ mod tests {
         }
     }
 
+    #[derive(Default)]
+    struct FakeVault(std::sync::Mutex<std::collections::HashMap<String, String>>);
+    impl keychain::Vault for FakeVault {
+        fn get(&self, key: &str) -> Option<String> { self.0.lock().unwrap().get(key).cloned() }
+        fn set(&self, key: &str, password: &str) -> Result<(), String> { self.0.lock().unwrap().insert(key.into(), password.into()); Ok(()) }
+        fn delete(&self, key: &str) -> Result<(), String> { self.0.lock().unwrap().remove(key); Ok(()) }
+    }
+
+    /// Connect, quit, start again: the second app connects on its own.
+    #[test]
+    fn after_a_restart_the_router_is_connected_again() {
+        let url = format!("http://{}", openwrt::serve_mock("127.0.0.1:0").unwrap());
+        let vault = std::sync::Arc::new(FakeVault::default());
+        let ctx = egui::Context::default();
+        let file = std::env::temp_dir().join(format!("rustylab-restart-{}", std::process::id())).join("settings.json");
+        let run = |typed: Option<&str>| {
+            let mut st = State::default();
+            let mut store = settings::Store::load(file.clone(), &mut st);
+            store.begin(&st);
+            let memory = keychain::Memory::start(Some(vault.clone()), &mut st, || {});
+            let mut app = App { store: Some(store), memory, ..App::with_state(st) };
+            if let Some(password) = typed {
+                (app.st.rt_kind, app.st.ow_url, app.st.ow_pass, app.st.ow_connect) = (1, url.clone(), password.into(), Some(true));
+            }
+            let began = Instant::now();
+            while app.st.ow_ok != Some(true) && began.elapsed() < std::time::Duration::from_secs(10) {
+                app.tick(&ctx);
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            assert_eq!(app.st.ow_ok, Some(true), "{}", app.st.ow_status);
+            assert_eq!(app.st.ow_pass, openwrt::MOCK_PASS);
+            app.tick(&ctx);
+            app.store.as_mut().unwrap().flush();
+        };
+        run(Some(openwrt::MOCK_PASS));
+        let began = Instant::now();
+        while vault.0.lock().unwrap().is_empty() && began.elapsed() < std::time::Duration::from_secs(5) {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        run(None);
+        assert!(!std::fs::read_to_string(&file).unwrap().contains(openwrt::MOCK_PASS), "never in the file");
+        let _ = std::fs::remove_dir_all(file.parent().unwrap());
+    }
+
     #[test]
     fn speed_samples_are_kept_for_the_chart() {
         use speedtest::{Event, Part};
@@ -1184,6 +1230,18 @@ mod tests {
             st.on_speed(Event::Progress(part, live));
         }
         assert_eq!(st.speed_trace, [vec![90.0], vec![20.0]], "a missing value is no sample");
+    }
+
+    #[test]
+    fn a_test_on_the_router_draws_from_the_counters_read_during_it() {
+        use speedtest::Part;
+        let mut st = State::default();
+        st.trace_router(Some(1.0), Some(2.0));
+        for (router, part) in [(true, Part::Latency), (false, Part::Download), (true, Part::Download), (true, Part::Upload)] {
+            st.speed = SpeedPhase::Running { router, part, live: None };
+            st.trace_router(Some(30.0), Some(200.0));
+        }
+        assert_eq!(st.speed_trace, [vec![200.0], vec![30.0]]);
     }
 
     #[test]
