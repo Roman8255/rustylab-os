@@ -1317,6 +1317,19 @@ mod tests {
         assert!(logged_in(addr).speed_test(&mut |_| {}).unwrap_err().contains("allow-speed-test"));
     }
 
+    /// LuCI's own permissions do not include these, without them the app shows "not reported".
+    #[test]
+    fn permission_file_lets_the_app_read_uplink_status() {
+        let acl: Value = serde_json::from_str(include_str!("../deploy/openwrt/rustylab-acl.json")).unwrap();
+        let group = &acl["rustylab-status"];
+        for object in ["network.interface.lan", "network.interface.wan"] {
+            assert_eq!(group["read"]["ubus"][object], json!(["status"]), "{object}");
+        }
+        assert!(group.get("write").is_none());
+        // the traffic counters come from the hardware group
+        assert_eq!(acl["rustylab-hardware"]["read"]["ubus"]["network.device"], json!(["status"]));
+    }
+
     /// The permission file must name exactly the commands the test starts.
     #[test]
     fn permission_file_covers_every_speed_test_command() {
