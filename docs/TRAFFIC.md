@@ -14,7 +14,7 @@
 
 | Source | Packets | Connections | Needs |
 |---|---|---|---|
-| Sample | invented, same dissectors | from those packets | nothing |
+| Sample (only with sample data on) | invented, same dissectors | from those packets | nothing |
 | pcap file | yes | from those packets | a `.pcap` or `.pcapng` file (from Wireshark/tcpdump); Ethernet only |
 | Router agent | live | from those packets | `tcpdump` on the router, agent password |
 | Router over ubus | no | kernel table `/proc/net/nf_conntrack` | OpenWrt login |
