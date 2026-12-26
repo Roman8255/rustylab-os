@@ -847,6 +847,9 @@ mod tests {
             assert!(radios.contains(want), "missing {want}: {radios}");
         }
         assert!(!format!("{ports}{radios}").contains(openwrt::MOCK_WIFI_KEY));
+        // the first station is received at 26 and sent to at 52 Mbps
+        let order = |text: &str| text.find("26.0 Mbps") < text.find("52.0 Mbps");
+        assert!(order(&radios), "{radios}");
         router_side.lock().unwrap().no_iwinfo = true;
         let shown = show(1);
         assert!(shown.contains("rpcd-mod-iwinfo") && !shown.contains("0 clients"), "{shown}");
@@ -854,6 +857,16 @@ mod tests {
         for tab in [0, 1] {
             assert!(show(tab).contains("permission file"));
         }
+        // the other end of a Wi-Fi uplink is no client, and its directions are the other way round
+        *router_side.lock().unwrap() = Default::default();
+        let mut hw = c.hardware();
+        hw.radios.as_mut().unwrap().truncate(1);
+        hw.radios.as_mut().unwrap()[0].networks[0].mode = "sta".into();
+        let mut st = router(None, None);
+        sim.real = Some(openwrt::Real::new(openwrt::Snapshot { hw: Some(hw), ..Default::default() }));
+        st.go(Module::Hardware, 1);
+        let shown = texts(&mut sim, &mut st);
+        assert!(shown.contains("client of that network") && !shown.contains("1 clients") && !order(&shown), "{shown}");
     }
 
     #[test]

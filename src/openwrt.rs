@@ -120,6 +120,8 @@ pub struct Radio {
 pub struct Hardware {
     pub ports: Result<Vec<Port>, Missing>,
     pub radios: Result<Vec<Radio>, Missing>,
+    /// The socket behind the WAN, e.g. `eth1` for `pppoe-wan`.
+    pub wan_port: Option<String>,
     /// When the port counters were read.
     pub at: Instant,
 }
@@ -139,8 +141,6 @@ pub struct Snapshot {
     pub rx_bytes: Option<u64>,
     pub tx_bytes: Option<u64>,
     pub wan_ip: Option<String>,
-    /// The socket behind the WAN, e.g. `eth1` for `pppoe-wan`.
-    pub wan_port: Option<String>,
     /// `None` when it was not asked about this time.
     pub hw: Option<Hardware>,
     pub temp_c: Option<f32>,
@@ -321,10 +321,12 @@ fn port_order(name: &str) -> (String, u32) {
 }
 
 /// The sockets among all network devices in ubus `network.device status`.
-pub fn parse_ports(v: &Value) -> Vec<Port> {
+pub fn parse_ports(v: &Value, wan_port: Option<&str>) -> Vec<Port> {
     let Some(all) = v.as_object() else { return vec![] };
     // on routers with a built-in switch this one leads to the switch, not to a socket
     let inside: Vec<&str> = all.values().filter_map(|d| d["conduit"].as_str()).collect();
+    // OpenWrt 22.03 does not name it, so there only the WAN is sure to be a socket of its own
+    let unnamed = inside.is_empty() && all.values().any(|d| d["devtype"] == "dsa");
     let mut ports: Vec<Port> = all
         .iter()
         .filter(|(name, d)| {
@@ -334,6 +336,7 @@ pub fn parse_ports(v: &Value) -> Vec<Port> {
             let named = ["eth", "en", "lan", "wan"].iter().any(|n| name.starts_with(n));
             let socket = match d["devtype"].as_str() {
                 Some("dsa") => true,
+                Some("ethernet") if unnamed => wan_port == Some(name),
                 Some("ethernet") => modes || named,
                 Some(_) => false,
                 // releases before 22.03 do not tell
@@ -579,7 +582,6 @@ impl Client {
         let temp_c = read("/sys/class/thermal/thermal_zone0/temp").and_then(|t| parse_temp(&t));
         let wan = self.call("network.interface.wan", "status", json!({})).unwrap_or(Value::Null);
         let wan_ip = parse_wan_ip(&wan);
-        let wan_port = wan["device"].as_str().and_then(|d| d.split('.').next()).map(String::from);
         let lan6 = self.call("network.interface.lan", "status", json!({})).map(|v| parse_lan_status(&v)).unwrap_or_default();
         let firewall = self.call("uci", "get", json!({"config": "firewall"})).ok().filter(|v| v["values"].is_object());
         let paused = firewall.as_ref().map(paused_from_sections);
@@ -590,7 +592,7 @@ impl Client {
         let conntrack = if with_docker { self.exec("/bin/cat", &["/proc/net/nf_conntrack"]).ok() } else { None };
         // last, so that the slow questions above do not come between the counters and their time
         let (rx_bytes, tx_bytes) = self.wan_counters(&wan);
-        Ok(Snapshot { hostname, model, release, uptime_s, load1, mem_total, mem_free, leases, rx_bytes, tx_bytes, wan_ip, wan_port, hw: None, temp_c, paused, containers, conntrack, conntrack_asked: with_docker, lan6, offload })
+        Ok(Snapshot { hostname, model, release, uptime_s, load1, mem_total, mem_free, leases, rx_bytes, tx_bytes, wan_ip, hw: None, temp_c, paused, containers, conntrack, conntrack_asked: with_docker, lan6, offload })
     }
 
     /// (received, sent) bytes of the WAN device. When the device changes, for example after a
@@ -608,7 +610,9 @@ impl Client {
     /// Ports and Wi-Fi. Several questions, so ask rarely. Clients and signal come from the
     /// package `rpcd-mod-iwinfo`, which not every router has.
     pub fn hardware(&self) -> Hardware {
-        let ports = self.call("network.device", "status", json!({})).map(|v| parse_ports(&v)).map_err(Missing::from_error);
+        let wan = self.call("network.interface.wan", "status", json!({})).unwrap_or(Value::Null);
+        let wan_port = wan["device"].as_str().and_then(|d| d.split('.').next()).map(String::from);
+        let ports = self.call("network.device", "status", json!({})).map(|v| parse_ports(&v, wan_port.as_deref())).map_err(Missing::from_error);
         let at = Instant::now();
         let mut radios = self.call("network.wireless", "status", json!({})).map(|v| parse_radios(&v)).map_err(Missing::from_error);
         // asking again for the next network would give the same answer
@@ -632,7 +636,7 @@ impl Client {
                 }
             }
         }
-        Hardware { ports, radios, at }
+        Hardware { ports, radios, wan_port, at }
     }
 
     fn reload_firewall(&self) -> Result<(), String> {
@@ -1440,7 +1444,7 @@ mod tests {
 
     #[test]
     fn finds_the_sockets_among_the_network_devices() {
-        let ports = parse_ports(&mock_devices(0.0, 7, 3));
+        let ports = parse_ports(&mock_devices(0.0, 7, 3), None);
         assert_eq!(ports.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["eth0", "eth1", "eth2", "eth3", "eth4"]);
         assert_eq!((ports[0].link, ports[0].speed, ports[0].rx_bytes, ports[0].tx_bytes), (Some(true), Some((2500, true)), Some(7), Some(3)));
         assert_eq!(ports[3].speed, Some((100, false)));
@@ -1449,14 +1453,20 @@ mod tests {
         let dsa = |name: &str| json!({"type": "Network device", "carrier": true, "speed": "1000F", "devtype": "dsa", "conduit": "eth0", "name": name});
         let v = json!({"eth0": {"type": "Network device", "devtype": "ethernet", "carrier": true, "link-supported": ["x"]}, "eth1": {"type": "Network device", "devtype": "ethernet", "link-supported": ["x"]},
             "lan10": dsa("lan10"), "lan2": dsa("lan2"), "lan2.5": {"type": "VLAN", "devtype": "vlan"}});
-        let ports = parse_ports(&v);
+        let ports = parse_ports(&v, None);
         assert_eq!(ports.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["eth1", "lan2", "lan10"]);
         assert_eq!((ports[0].link, ports[0].rx_bytes), (None, None), "not told is not zero");
+        // 22.03 does not say which one leads to the switch
+        let mut v = v;
+        for d in v.as_object_mut().unwrap().values_mut() { d.as_object_mut().unwrap().remove("conduit"); }
+        let names = |wan| parse_ports(&v, wan).into_iter().map(|p| p.name).collect::<Vec<_>>();
+        assert_eq!(names(None), ["lan2", "lan10"]);
+        assert_eq!(names(Some("eth1")), ["eth1", "lan2", "lan10"]);
         // an older release that does not tell the kind of device
         let old = json!({"eth0": {"type": "Network device", "carrier": true, "speed": "-1F"}, "eth0.1": {"type": "VLAN"}, "wlan0": {"type": "Network device"}, "tap0": {"type": "Network device"}});
-        let ports = parse_ports(&old);
+        let ports = parse_ports(&old, None);
         assert_eq!((ports.len(), ports[0].speed), (1, None));
-        assert!(parse_ports(&json!(null)).is_empty());
+        assert!(parse_ports(&json!(null), None).is_empty());
     }
 
     #[test]
@@ -1502,7 +1512,7 @@ mod tests {
     fn port_speed_needs_two_readings() {
         let t = Instant::now();
         let snap = |s: u64, rx: Option<u64>| Snapshot {
-            hw: Some(Hardware { ports: Ok(vec![Port { name: "lan1".into(), rx_bytes: rx, tx_bytes: Some(0), ..Default::default() }]), radios: Ok(vec![]), at: t + Duration::from_secs(s) }),
+            hw: Some(Hardware { ports: Ok(vec![Port { name: "lan1".into(), rx_bytes: rx, tx_bytes: Some(0), ..Default::default() }]), radios: Ok(vec![]), wan_port: None, at: t + Duration::from_secs(s) }),
             ..Default::default()
         };
         let speed = |r: &Real| { let p = &r.snap.hw.as_ref().unwrap().ports.as_ref().unwrap()[0]; (p.rx_mbps, p.tx_mbps) };
