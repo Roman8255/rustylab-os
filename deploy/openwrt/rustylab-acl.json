@@ -1,8 +1,12 @@
 {
 	"rustylab-status": {
-		"description": "RustyLab OS: read the uplink address and LAN prefixes",
+		"description": "RustyLab OS: read the uplink address, LAN prefixes and DHCP leases",
 		"read": {
+			"file": {
+				"/tmp/dhcp.leases": [ "read" ]
+			},
 			"ubus": {
+				"file": [ "read" ],
 				"network.interface.lan": [ "status" ],
 				"network.interface.wan": [ "status" ]
 			}
