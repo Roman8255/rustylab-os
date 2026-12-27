@@ -1326,6 +1326,7 @@ mod tests {
             assert_eq!(group["read"]["ubus"][object], json!(["status"]), "{object}");
         }
         assert!(group.get("write").is_none());
+        assert_eq!(group["read"]["file"]["/tmp/dhcp.leases"], json!(["read"]));
         // the traffic counters come from the hardware group
         assert_eq!(acl["rustylab-hardware"]["read"]["ubus"]["network.device"], json!(["status"]));
     }
