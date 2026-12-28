@@ -716,3 +716,53 @@ fn a_request_that_is_cut_off_is_not_answered_as_a_whole_one() {
         assert!(out.starts_with("HTTP/1.1 400"), "{out}");
     }
 }
+
+#[test]
+fn the_browser_gets_what_the_agent_measures() {
+    let (addr, sh, log) = up_odd("metrics", |c| match c {
+        "ubus call system info" => Some(Ok(r#"{"root": {"total": 1000, "free": 600}}"#.into())),
+        "ping -q -c 3 1.1.1.1" => Some(Ok("round-trip min/avg/max = 8.0/9.5/11.0 ms\n".into())),
+        "ping -q -c 3 8.8.8.8" => Some(Err("ping exited with exit status: 1".into())),
+        _ => None,
+    });
+    let write = |path: &str, text: &str| {
+        let file = sh.host.root.join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    };
+    write("proc/sys/net/netfilter/nf_conntrack_count", "42\n");
+    write("proc/sys/net/netfilter/nf_conntrack_max", "16384\n");
+    // the pings are asked beside everything else
+    let until = Instant::now() + Duration::from_secs(20);
+    while sh.status.lock().unwrap().pings.is_empty() {
+        assert!(Instant::now() < until);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    sh.refresh(false);
+    let read = || crate::webapp::api::snapshot(&get_json(addr, "/api/snapshot")).unwrap().metrics;
+    let m = read();
+    assert_eq!((m.cpu, m.connections, m.disk), (None, Some((42, 16384)), Some((1_024_000, 614_400))), "no /proc/stat here");
+    let ms: Vec<_> = m.pings.iter().map(|p| (p.host.as_str(), p.ms)).collect();
+    assert_eq!(ms, [("1.1.1.1", Some(9.5)), ("8.8.8.8", None), ("9.9.9.9", None)]);
+    // a quarter busy between two readings
+    write("proc/stat", "cpu  100 0 100 700 100 0 0 0 0 0\ncpu0 1 2 3 4\n");
+    sh.sample();
+    write("proc/stat", "cpu  120 0 105 760 115 0 0 0 0 0\n");
+    sh.sample();
+    let cpu = sh.status.lock().unwrap().cpu.unwrap();
+    assert!((cpu - 25.0).abs() < 0.01, "{cpu}");
+    assert!(log.lock().unwrap().iter().all(|l| !l.starts_with("ping") || super::metrics::PING_HOSTS.iter().any(|h| l == &format!("ping -q -c 3 {h}"))));
+
+    assert_eq!(get_code(addr, "/api/history"), 200);
+    let h = crate::webapp::api::history(&get_json(addr, "/api/history")).unwrap();
+    assert_eq!(h.step_s, 300);
+    assert!(matches!(crate::http::get(&format!("http://{addr}/api/history")).call().unwrap_err(), crate::http::Error::Status(401, _)));
+}
+
+#[test]
+fn the_processor_is_read_from_the_first_line() {
+    use super::metrics::{cpu_percent, parse_cpu};
+    assert_eq!(parse_cpu("cpu  1 2 3 4 5 6 7 8 9 10\ncpu0 9 9 9 9\n"), Some((27, 36)));
+    assert_eq!((parse_cpu("cpu0 1 2 3 4"), parse_cpu("cpu  1 x 3 4"), parse_cpu("cpu  1 2")), (None, None, None));
+    assert_eq!((cpu_percent((1, 10), (1, 10)), cpu_percent((5, 10), (1, 20))), (None, None));
+}

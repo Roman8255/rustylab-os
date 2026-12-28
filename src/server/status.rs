@@ -1,9 +1,9 @@
 //! The state of the machine and the speed test: `/api/status`.
 
-use super::api;
 use super::host::*;
+use super::{api, history, metrics};
 use super::Shared;
-use crate::openwrt::{self, ContainerInfo, Lease};
+use crate::openwrt::{self, ContainerInfo, Lease, Ping};
 use crate::speedtest;
 use serde_json::{json, Value};
 use std::collections::VecDeque;
@@ -39,6 +39,12 @@ pub struct Status {
     /// (upload, download) in Mbps, one entry per second; `None` is a gap.
     pub hist: VecDeque<Option<(f32, f32)>>,
     pub(super) last: Option<(u64, u64, Instant)>,
+    /// Processor use since the reading before, and the ticks of the latest one.
+    pub cpu: Option<f32>,
+    ticks: Option<(u64, u64)>,
+    connections: Option<(u64, u64)>,
+    pub(super) disk: Option<(u64, u64)>,
+    pub(super) pings: Vec<Ping>,
     /// Slow readings started so far, and the latest started one that is stored.
     asked: u64,
     stored: u64,
@@ -94,10 +100,34 @@ impl Shared {
         })
     }
 
-    /// Adds one second to the speed history. Only the once-a-second sampler calls it: the
-    /// chart shows one bar per second.
+    /// Seconds since the router started: the clock of the history.
+    fn uptime(&self) -> f64 {
+        self.booted.0.unwrap_or(0.0) + self.began.elapsed().as_secs_f64()
+    }
+
+    pub(super) fn history_json(&self) -> Value {
+        let now = self.uptime();
+        self.history.lock().unwrap().json(now)
+    }
+
+    fn record(&self, counters: Option<(u64, u64)>) {
+        let (link, now) = (history::link(&self.host), self.uptime());
+        let mut log = self.history.lock().unwrap();
+        log.add(now, counters, link);
+        // without an uptime a later start could not tell how old the file is
+        let text = self.booted.0.and_then(|_| log.due(now, &self.host.wan, &self.booted.1));
+        drop(log);
+        if let Some(text) = text {
+            history::save(&self.host, &text);
+        }
+    }
+
+    /// Adds one second to the speed history, measures the processor and feeds the day's history.
+    /// Only the once-a-second sampler calls it: the chart shows one bar per second.
     pub(super) fn sample(&self) {
         let counters = self.host.counters();
+        self.record(counters);
+        let ticks = self.host.read("/proc/stat").and_then(|t| metrics::parse_cpu(&t));
         let now = Instant::now();
         let mut s = self.status.lock().unwrap();
         let rate = match (s.last, counters) {
@@ -108,6 +138,8 @@ impl Shared {
             }
             _ => None,
         };
+        s.cpu = s.ticks.zip(ticks).and_then(|(before, now)| metrics::cpu_percent(before, now));
+        s.ticks = ticks;
         let first = s.hist.is_empty() && s.last.is_none() && counters.is_some();
         s.last = counters.map(|(rx, tx)| (rx, tx, now));
         // a speed needs two readings: the very first one is a beginning, not a gap
@@ -126,9 +158,10 @@ impl Shared {
         let uptime_s = h.read("/proc/uptime").and_then(|t| parse_uptime(&t));
         let load1 = h.read("/proc/loadavg").and_then(|t| parse_loadavg(&t));
         let (mem_total, mem_free) = h.read("/proc/meminfo").map(|t| parse_meminfo(&t)).unwrap_or_default();
+        let connections = metrics::connections(h);
         {
             let mut s = self.status.lock().unwrap();
-            (s.uptime_s, s.load1, s.mem_total, s.mem_free) = (uptime_s, load1, mem_total, mem_free);
+            (s.uptime_s, s.load1, s.mem_total, s.mem_free, s.connections) = (uptime_s, load1, mem_total, mem_free, connections);
         }
         if slow {
             self.refresh_slow();
@@ -189,6 +222,7 @@ impl Shared {
                 "leases": s.leases.as_ref().map(|all| all.iter().map(|l| json!({"hostname": l.hostname, "ip": l.ip, "mac": l.mac})).collect::<Vec<_>>()),
                 "paused": s.paused, "offload": s.offload, "lan6": s.lan6.iter().map(Ipv6Addr::to_string).collect::<Vec<_>>(),
                 "containers": containers_json(s.containers.as_deref()),
+                "metrics": metrics::json(s.cpu, s.connections, s.disk, &s.pings),
             })
         };
         v["hw"] = api::hardware(self);
