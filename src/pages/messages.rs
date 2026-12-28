@@ -4,6 +4,22 @@
 use crate::i18n::{tr, trf};
 
 const TEMPLATES: &[&str] = &[
+    // server/api/proxy.rs, autopilot.rs, pages/proxy.rs
+    "A test or update is already running.",
+    "The autopilot is not set up.",
+    "The proxy core does not answer.",
+    "The proxy core refused the request.",
+    "There is no such group or node.",
+    "Set the router agent's address in Settings.",
+    "a preferred node is well again",
+    "changed elsewhere",
+    "chosen by hand",
+    "locked",
+    "set by hand",
+    "the node does not answer",
+    "the node is too slow",
+    "the node was bad",
+    "unlocked",
     // openwrt.rs
     "cannot reach router: {}",
     "router refused: {}",
