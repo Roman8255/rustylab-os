@@ -3,7 +3,7 @@
 use crate::icons::{self, Icon};
 use crate::theme::{self, fs, pal};
 use crate::widgets::*;
-use egui::{pos2, vec2, Align, Color32, CornerRadius, Frame, Layout, Margin, Rect, RichText, Stroke, Ui};
+use egui::{pos2, vec2, Align, Color32, CornerRadius, FontId, Frame, Layout, Margin, Rect, RichText, Sense, Stroke, Ui};
 
 /// The widest a section gets.
 pub const WIDTH: f32 = 1096.0;
@@ -45,6 +45,9 @@ pub fn pad(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
 /// One row of a panel: `left` is one or two lines, `end` is laid out from the right edge.
 pub fn entry(ui: &mut Ui, height: f32, left: impl FnOnce(&mut Ui), end: impl FnOnce(&mut Ui)) {
     hline(ui);
+    // how high the lines were a frame ago, to set them in the middle of the row
+    let id = ui.next_auto_id().with("entry");
+    let last: f32 = ui.data(|d| d.get_temp(id)).unwrap_or(height);
     Frame::new().inner_margin(Margin::symmetric(16, 0)).show(ui, |ui| {
         let size = vec2(ui.available_width(), height);
         ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
@@ -54,7 +57,14 @@ pub fn entry(ui: &mut Ui, height: f32, left: impl FnOnce(&mut Ui), end: impl FnO
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 3.0;
-                    left(ui);
+                    // lines with a dot or a chip stay as close as plain ones
+                    ui.spacing_mut().interact_size.y = 16.0;
+                    ui.add_space(((height - last) / 2.0).max(0.0));
+                    let used = ui.scope(left).response.rect.height();
+                    if (used - last).abs() > 0.5 {
+                        ui.data_mut(|d| d.insert_temp(id, used));
+                        ui.ctx().request_repaint();
+                    }
                 });
             });
         });
@@ -73,14 +83,25 @@ pub fn mono(s: impl Into<String>, size: f32, color: Color32) -> RichText {
 /// A small grey chip with a value from the router: a protocol, a schedule.
 pub fn tag(ui: &mut Ui, s: &str) {
     let p = pal(ui);
-    Frame::new().fill(p.subtle).corner_radius(CornerRadius::same(theme::r::XS)).inner_margin(Margin::symmetric(6, 2)).show(ui, |ui| {
-        ui.label(mono(s, fs::XS, p.ink2));
-    });
+    painted(ui, s.into(), FontId::monospace(fs::XS), p.ink2, p.subtle);
+}
+
+/// Like `widgets::badge`, but as high as its text in a row of any height.
+pub fn chip(ui: &mut Ui, s: &str, fg: Color32, bg: Color32) {
+    painted(ui, crate::i18n::tr(s), FontId::proportional(fs::XS), fg, bg);
+}
+
+fn painted(ui: &mut Ui, text: String, font: FontId, fg: Color32, bg: Color32) {
+    let galley = ui.painter().layout_no_wrap(text.clone(), font, fg);
+    let (rect, resp) = ui.allocate_exact_size(galley.size() + vec2(12.0, 5.0), Sense::hover());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &text));
+    ui.painter().rect_filled(rect, f32::from(theme::r::XS), bg);
+    ui.painter().galley(rect.center() - galley.size() / 2.0, galley, fg);
 }
 
 /// Facts in two columns, one on a narrow page: (label, value).
 pub fn facts(ui: &mut Ui, items: &[(&str, RichText)]) {
-    let columns = if ui.available_width() > 640.0 { 2 } else { 1 };
+    let columns = if ui.available_width() > 640.0 { 2.min(items.len().max(1)) } else { 1 };
     let gap = 32.0;
     let width = (ui.available_width() - gap * (columns - 1) as f32) / columns as f32;
     for row in items.chunks(columns) {

@@ -17,7 +17,7 @@ use egui::{vec2, Sense, Ui, UiBuilder};
 use serde_json::{json, Value};
 use std::time::Duration;
 use super::kit;
-use look::{entry, facts, line, mono, pad, panel, tag};
+use look::{chip, entry, facts, line, mono, pad, panel, tag};
 
 /// (place in the addresses of the settings page, name in the side list). Further sections of the
 /// settings join here.
@@ -220,17 +220,25 @@ fn need(ui: &mut Ui, st: &mut State, path: &str, icon: Icon, name: &str) -> Opti
 }
 
 fn missing(ui: &mut Ui, st: &mut State, icon: Icon, name: &str, why: &str) {
-    let known = lan_facts(st);
+    let known = known_facts(st);
     kit::unavailable(ui, icon, name, &tr(why), &known);
 }
 
-/// What the router tells about its network, whatever else it lacks.
-fn lan_facts(st: &mut State) -> Vec<(&'static str, String)> {
-    let Ok(v) = ask(st, "/api/network") else { return Vec::new() };
-    let all = list(&v["interfaces"], "interfaces");
-    let Some(lan) = all.iter().find(|i| text(i, "name") == "lan") else { return Vec::new() };
+/// What the router tells about itself and its network, whatever else it lacks.
+fn known_facts(st: &mut State) -> Vec<(&'static str, String)> {
+    let mut facts = Vec::new();
+    if let Ok(v) = ask(st, "/api/status") {
+        for (label, key) in [("Router", "model"), ("Firmware", "release")] {
+            facts.push((label, text(&v, key).to_string()));
+        }
+    }
+    let network = ask(st, "/api/network").unwrap_or_default();
+    let none = Value::Null;
+    let lan = list(&network["interfaces"], "interfaces").iter().find(|i| text(i, "name") == "lan").unwrap_or(&none);
     let joined = |k: &str| list(lan, k).iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ");
-    [("Router address", joined("ipv4")), ("Gateway", text(lan, "gateway").to_string()), ("DNS servers", joined("dns"))].into_iter().filter(|f| !f.1.is_empty()).collect()
+    facts.extend([("Router address", joined("ipv4")), ("Gateway", text(lan, "gateway").to_string()), ("DNS servers", joined("dns"))]);
+    facts.retain(|f| !f.1.is_empty());
+    facts
 }
 
 fn list<'a>(v: &'a Value, key: &str) -> &'a [Value] {
@@ -250,11 +258,15 @@ fn named(ui: &mut Ui, main: &str, detail: &str, end: impl FnOnce(&mut Ui)) {
     let p = pal(ui);
     entry(ui, 54.0, |ui| {
         line(ui, raw(main, 13.0, p.ink).strong());
-        line(ui, raw(detail, 12.0, p.ink3));
+        // the plain font has no arrow
+        line(ui, mono(detail, 11.5, p.ink3));
     }, end);
 }
 
-fn count(n: usize) -> String {
+pub(super) fn count(n: usize) -> String {
+    if n == 1 {
+        return tr("1 entry");
+    }
     trf("{} entries", &[&n.to_string()])
 }
 
@@ -294,14 +306,14 @@ fn firewall(ui: &mut Ui, st: &mut State) {
                 line(ui, raw(or_dash(text(r, "name")), 13.0, p.ink).strong());
                 ui.horizontal(|ui| {
                     ui.label(mono(format!("{} → {}", text(r, "src"), text(r, "dest")), 11.0, p.ink3));
-                    badge(ui, label, fg, bg);
+                    chip(ui, label, fg, bg);
                     ui.label(mono(format!("{} {}", text(r, "proto").to_uppercase(), text(r, "port")), 11.0, p.ink3));
                 });
             }, |ui| {
                 if r["enabled"] == true {
-                    badge(ui, "Active", p.ok, p.ok_soft);
+                    chip(ui, "Active", p.ok, p.ok_soft);
                 } else {
-                    badge(ui, "Disabled", p.ink3, p.subtle);
+                    chip(ui, "Disabled", p.ink3, p.subtle);
                 }
             });
         }
@@ -339,9 +351,9 @@ fn vpn(ui: &mut Ui, st: &mut State) {
     let p = pal(ui);
     kit::section_head(ui, name, "", |ui| {
         if t["online"] == true {
-            badge(ui, "Online", p.ok, p.ok_soft);
+            chip(ui, "Online", p.ok, p.ok_soft);
         } else {
-            badge(ui, "Offline", p.ink3, p.subtle);
+            chip(ui, "Offline", p.ink3, p.subtle);
         }
     });
     let all = |k: &str| or_dash(&list(t, k).iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", "));
@@ -680,7 +692,7 @@ fn exposure(ui: &mut Ui, st: &mut State) {
             named(ui, &port, &detail, |ui| {
                 ui.label(rt(kind, 12.0, pal(ui).ink2));
                 if text(e, "consistency") == "mismatch" {
-                    badge(ui, "Not in the running firewall", pal(ui).warn, pal(ui).warn_soft);
+                    chip(ui, "Not in the running firewall", pal(ui).warn, pal(ui).warn_soft);
                 }
             });
         }

@@ -4,7 +4,7 @@
 
 use super::events::{ask_agent, day_and_time};
 use super::kit;
-use super::settings_net::look::{entry, facts, line, mono, pad, panel, tag};
+use super::settings_net::look::{chip, entry, facts, line, mono, pad, panel, tag};
 use crate::icons::Icon;
 use crate::i18n::{tr, trf};
 use crate::theme::{fs, pal};
@@ -49,13 +49,13 @@ pub struct Ops {
     error: Option<String>,
 }
 
-fn source(ui: &mut Ui, st: &mut State, path: &str, sample: Value) -> Option<Value> {
+fn source(ui: &mut Ui, st: &mut State, (icon, name): (Icon, &str), path: &str, sample: Value) -> Option<Value> {
     if st.sample {
         return Some(sample);
     }
     let v = ask_agent(ui, st, path)?;
     if v["available"] == false {
-        kit::unavailable(ui, Icon::Gear, "Nothing to show here yet", &tr(v["reason"].as_str().unwrap_or("")), &[]);
+        kit::unavailable(ui, icon, name, &tr(v["reason"].as_str().unwrap_or("Nothing to show here yet")), &[]);
         return None;
     }
     Some(v)
@@ -127,11 +127,11 @@ fn sample_jobs() -> Value {
 
 fn cron(ui: &mut Ui, st: &mut State) {
     let p = pal(ui);
-    let Some(v) = source(ui, st, "/api/cron", sample_jobs()) else { return };
+    let Some(v) = source(ui, st, (Icon::Clock, "Scheduled tasks"), "/api/cron", sample_jobs()) else { return };
     let jobs = v["jobs"].as_array().cloned().unwrap_or_default();
     let adding = st.ops.adding;
     let mut flip = false;
-    panel(ui, "Scheduled tasks", &trf("{} entries", &[&jobs.len().to_string()]), |ui| {
+    panel(ui, "Scheduled tasks", &super::settings_net::count(jobs.len()), |ui| {
         flip = button(ui, if adding { "Close" } else { "Add" }, false).clicked();
     }, |ui| {
         pad(ui, |ui| muted(ui, "Tasks the router runs by the clock. They run with full rights."));
@@ -193,16 +193,16 @@ fn ai(ui: &mut Ui, st: &mut State, now: f64) {
     let p = pal(ui);
     let sample = json!({"available": true, "mcp": true, "password": true, "now": 0,
         "tokens": st.tokens.iter().enumerate().map(|(i, (n, d))| json!({"id": i.to_string(), "name": n, "note": d})).collect::<Vec<_>>()});
-    let Some(v) = source(ui, st, "/api/tokens", sample) else { return };
+    let Some(v) = source(ui, st, (Icon::Gear, "MCP for assistants"), "/api/tokens", sample) else { return };
     let usable = v["password"] == true;
     let on = v["mcp"] == true;
     let mut switch = false;
     panel(ui, "MCP for assistants", "", |ui| {
         ui.add_enabled_ui(usable, |ui| switch = button(ui, if on { "Turn off" } else { "Turn on" }, false).clicked());
         if on {
-            badge(ui, "Enabled", p.ok, p.ok_soft);
+            chip(ui, "Enabled", p.ok, p.ok_soft);
         } else {
-            badge(ui, "Disabled", p.ink3, p.subtle);
+            chip(ui, "Disabled", p.ink3, p.subtle);
         }
     }, |ui| {
         pad(ui, |ui| {
