@@ -1,6 +1,7 @@
 //! Reusable building blocks that give every page the same look.
 use crate::icons::{self, Icon};
 use crate::sim::{fmt_rate, Sim};
+use crate::clock::SystemTime;
 use crate::theme::pal;
 use egui::{pos2, vec2, Align, Align2, Color32, CornerRadius, FontId, Frame, Layout, Margin, Rect, Response, RichText, Sense, Stroke, StrokeKind, Ui};
 
@@ -203,6 +204,54 @@ pub fn strip(ui: &mut Ui, n: usize, bad_at: &[usize], color: Color32, warn: Colo
     }
 }
 
+/// `14:03:21` from the seconds since midnight.
+pub fn hms(secs: u32) -> String {
+    format!("{:02}:{:02}:{:02}", secs / 3600 % 24, secs / 60 % 60, secs % 60)
+}
+
+/// The time of day of a sample here, `None` if the system cannot say.
+pub fn wall_clock(t: SystemTime) -> Option<String> {
+    crate::clock::time_of_day(t).map(|(h, m, s)| hms(h * 3600 + m * 60 + s))
+}
+
+/// How long ago a sample was taken.
+pub fn ago(secs: u64) -> String {
+    let n = |v: u64| v.to_string();
+    match secs {
+        0..60 => crate::i18n::trf("{} s ago", &[&n(secs)]),
+        60..3600 => crate::i18n::trf("{} min ago", &[&n(secs / 60)]),
+        _ => crate::i18n::trf("{} h {} min ago", &[&n(secs / 3600), &n(secs / 60 % 60)]),
+    }
+}
+
+/// A speed for a tooltip; what was not measured is a dash, never a zero.
+pub fn rate_text(mbps: Option<f32>) -> String {
+    mbps.map_or_else(|| "—".into(), fmt_rate)
+}
+
+/// The thin line at the hovered bar of a speed chart.
+pub fn chart_marker(painter: &egui::Painter, ui: &Ui, x: f32, rect: Rect) {
+    painter.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], Stroke::new(1.0, pal(ui).ink3));
+}
+
+/// A tooltip at the pointer for the hovered sample of a chart.
+pub fn chart_tooltip(ui: &Ui, add: impl FnOnce(&mut Ui)) {
+    egui::Tooltip::always_open(ui.ctx().clone(), ui.layer_id(), ui.scope_id().with("chart-tip"), egui::PopupAnchor::Pointer).gap(12.0).show(add);
+}
+
+/// What a speed chart says about a sample: when it was and both directions.
+pub fn chart_tip(ui: &Ui, time: Option<String>, secs_ago: u64, up: Option<f32>, down: Option<f32>) {
+    let p = pal(ui);
+    chart_tooltip(ui, |ui| {
+        if let Some(t) = time {
+            ui.label(raw(t, 12.5, p.ink));
+        }
+        ui.label(rt(ago(secs_ago), 11.5, p.ink3));
+        ui.label(rt(crate::i18n::trf("Up {}", &[&rate_text(up)]), 12.5, p.up).strong());
+        ui.label(rt(crate::i18n::trf("Down {}", &[&rate_text(down)]), 12.5, p.down).strong());
+    });
+}
+
 /// Mirrored two-way throughput chart: one 2 px bar per sample, 1 px gap, newest on the right.
 /// Upload goes up in blue, download goes down in green. Returns the plot rect.
 pub fn mirror_chart(ui: &mut Ui, sim: &Sim, series: impl Fn(&Sim, f64) -> (f32, f32), height: f32, axis: bool) {
@@ -246,14 +295,12 @@ pub fn mirror_chart(ui: &mut Ui, sim: &Sim, series: impl Fn(&Sim, f64) -> (f32, 
     if let Some(pt) = resp.hover_pos() {
         let idx = ((pt.x - (rect.right() - n as f32 * 3.0)) / 3.0).floor();
         if idx >= 0.0 && (idx as usize) < n {
-            let s = samples[idx as usize];
-            painter.line_segment([pos2(pt.x, rect.top()), pos2(pt.x, rect.bottom())], Stroke::new(1.0, p.border));
-            let ago = n - 1 - idx as usize;
-            egui::Tooltip::always_open(ui.ctx().clone(), ui.layer_id(), ui.scope_id().with("mc"), egui::PopupAnchor::Pointer).gap(12.0).show(|ui| {
-                ui.label(rt(crate::i18n::trf("{} s ago", &[&ago.to_string()]), 11.5, p.ink3));
-                ui.label(rt(format!("Up {}", fmt_rate(s.0)), 12.5, p.up).strong());
-                ui.label(rt(format!("Down {}", fmt_rate(s.1)), 12.5, p.down).strong());
-            });
+            let idx = idx as usize;
+            chart_marker(&painter, ui, rect.right() - (n - idx) as f32 * 3.0 + 2.0, rect);
+            let back = n - 1 - idx;
+            // the same clock as the labels under the chart, down to the second
+            let now = sim.start_clock as f64 + (sim.time - crate::sim::T0) - back as f64;
+            chart_tip(ui, Some(hms(now.max(0.0) as u32)), back as u64, Some(samples[idx].0), Some(samples[idx].1));
         }
     }
 }
