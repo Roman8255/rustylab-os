@@ -238,8 +238,8 @@ fn state_text(run: Run) -> &'static str {
 
 fn state_colors(p: &Pal, run: Run) -> (Color32, Color32) {
     match run {
-        Run::Running => (p.ok, p.subtle),
-        Run::Restarting => (p.warn, p.subtle),
+        Run::Running => (p.ok, p.ok_soft),
+        Run::Restarting => (p.warn, p.warn_soft),
         Run::Stopped => (p.ink3, p.subtle),
     }
 }
@@ -631,7 +631,7 @@ fn list(ui: &mut Ui, st: &mut State, source: Source, rows: &[&Row], pressed: &mu
         }
         let [name, state, cpu, mem, ports, up, buttons] = split(rect);
         name_cell(ui, name, r);
-        let mut child = ui.new_child(UiBuilder::new().id_salt(("docker_state", &r.name)).max_rect(state).layout(Layout::left_to_right(Align::Center)));
+        let mut child = ui.new_child(UiBuilder::new().id_salt(("docker_state", &r.name)).max_rect(Rect::from_center_size(state.center(), vec2(state.width(), 20.0))).layout(Layout::left_to_right(Align::Min)));
         state_badge(&mut child, r.run);
         let live = r.run == Run::Running;
         cell_right(ui, cpu, &cpu_text(r.cpu.filter(|_| live)), 12.5, p.ink);
