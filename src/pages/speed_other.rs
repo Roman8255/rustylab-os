@@ -2,23 +2,24 @@
 
 use super::history::record_lan;
 use super::lan::{self, Measured, Msg};
-use super::{dial, num, trace};
+use super::hero::{self, Press, Run, Shown, Trace};
+use super::internet_address;
 use crate::agent::Reply;
 use crate::clock::SystemTime;
-use crate::i18n::trf;
+use crate::i18n::{tr, trf};
+use crate::icons::Icon;
+use crate::sim::Sim;
 use crate::speedtest::Part;
 use crate::theme::pal;
 use crate::widgets::*;
 use crate::widgets_controls::search_field;
 use crate::State;
-use egui::{vec2, Ui};
+use egui::Ui;
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
 use std::time::Duration;
-
-type Trace = [Vec<(f32, SystemTime)>; 2];
 
 #[derive(Default)]
 pub struct Lan {
@@ -39,37 +40,6 @@ pub struct Proxy {
     trace: Trace,
 }
 
-fn results(ui: &mut Ui, down: Option<f32>, up: Option<f32>, latency: Option<f32>, jitter: Option<Option<f32>>) {
-    let p = pal(ui);
-    let ms = |v: Option<f32>| v.map_or("–".into(), |v| format!("{v:.1} ms"));
-    let speed = |v: Option<f32>| if v.is_some() { format!("{} Mbps", num(v)) } else { num(v) };
-    let mut all = vec![("Download", speed(down), p.down), ("Upload", speed(up), p.up), ("Latency", ms(latency), p.ink)];
-    all.extend(jitter.map(|j| ("Jitter", ms(j), p.ink)));
-    ui.horizontal(|ui| {
-        let width = 130.0;
-        ui.add_space((ui.available_width() - width * all.len() as f32).max(0.0) / 2.0);
-        for (label, value, color) in all {
-            ui.vertical(|ui| {
-                ui.set_width(width);
-                ui.label(rt(label, 12.5, p.ink3));
-                ui.label(rt(value, 20.0, color).strong());
-            });
-        }
-    });
-}
-
-/// What the dial shows during a part.
-fn showing(running: Option<(Part, Option<f32>)>, down: Option<f32>, ui: &Ui) -> (Option<f32>, &'static str, egui::Color32) {
-    let p = pal(ui);
-    match running {
-        Some((Part::Latency, _)) => (None, "Testing latency", p.down),
-        Some((Part::Download, live)) => (live, "Testing download", p.down),
-        Some((Part::Upload, live)) => (live, "Testing upload", p.up),
-        None if down.is_some() => (down, "Download", p.down),
-        None => (None, "Ready", p.down),
-    }
-}
-
 fn sample(trace: &mut Trace, part: Part, v: f32) {
     let i = match part {
         Part::Download => 0,
@@ -81,10 +51,8 @@ fn sample(trace: &mut Trace, part: Part, v: f32) {
     }
 }
 
-pub fn lan(ui: &mut Ui, st: &mut State) {
+pub fn lan(ui: &mut Ui, sim: &Sim, st: &mut State) {
     let p = pal(ui);
-    muted(ui, "Between this device and the router, over your Wi-Fi or cable.");
-    ui.add_space(18.0);
     let news: Vec<Msg> = st.speed_page.lan.rx.iter().flat_map(|rx| rx.try_iter()).collect();
     for msg in news {
         let lan = &mut st.speed_page.lan;
@@ -107,62 +75,71 @@ pub fn lan(ui: &mut Ui, st: &mut State) {
     }
     let lan = &st.speed_page.lan;
     let result = lan.result.as_ref().and_then(|r| r.as_ref().ok()).copied();
-    let (value, label, color) = showing(lan.running, result.and_then(|r| r.down), ui);
-    let running = lan.rx.is_some();
-    dial(ui, value, label, color, matches!(lan.running, Some((Part::Latency, _))));
-    ui.add_space(8.0);
-    if running {
-        if button(ui, "Stop", false).clicked() {
+    let run = match lan.running {
+        _ if lan.rx.is_some() => {
+            let (part, live) = lan.running.unwrap_or((Part::Latency, None));
+            Run::Running(part, live)
+        }
+        _ if result.is_some() => Run::Done,
+        _ => Run::Idle,
+    };
+    if lan.rx.is_some() {
+        ui.ctx().request_repaint_after(Duration::from_millis(100));
+    }
+    let error = match &lan.result {
+        Some(Err(e)) => Some(crate::pages::messages::error(e)),
+        _ if !st.agent.is_on() => Some(tr("Set the router agent's address in Settings.")),
+        _ => None,
+    };
+    let name = st.title().to_string();
+    let model = sim.real.as_ref().map(|r| r.snap.model.clone()).filter(|m| !m.is_empty()).unwrap_or_else(|| "LAN".into());
+    let target = st.agent.target();
+    let r = result.unwrap_or_default();
+    let shown = Shown { stops: &hero::LAN_STOPS, run, down: r.down, up: r.up, latency: r.latency, jitter: r.jitter, trace: &lan.trace, error, ready: target.is_some(), stoppable: true, target: &name };
+    match hero::show(ui, &shown) {
+        Some(Press::Stop) => {
             st.speed_page.lan.stop.store(true, Ordering::Relaxed);
             st.speed_page.lan = Lan::default();
         }
-        ui.ctx().request_repaint_after(Duration::from_millis(100));
-    } else {
-        let target = st.agent.target();
-        let word = if st.speed_page.lan.result.is_some() { "Run again" } else { "Start test" };
-        if ui.add_enabled_ui(target.is_some(), |ui| button(ui, word, true)).inner.clicked() {
+        Some(Press::Start) => {
             if let Some((url, password)) = target {
                 let (tx, rx) = channel();
                 let stop = Arc::new(AtomicBool::new(false));
                 st.speed_page.lan = Lan { running: Some((Part::Latency, None)), rx: Some(rx), stop: stop.clone(), ..Lan::default() };
                 let ctx = ui.ctx().clone();
                 lan::start(url, password, lan::Plan::default(), stop, tx, move || ctx.request_repaint());
+                ui.ctx().request_repaint();
             }
         }
-        if !st.agent.is_on() {
-            muted(ui, "Set the router agent's address in Settings.");
-        }
+        None => {}
     }
-    ui.add_space(20.0);
-    let lan = &st.speed_page.lan;
-    if running || result.is_some() {
-        trace(ui, &lan.trace);
-        ui.add_space(14.0);
-        let r = result.unwrap_or_default();
-        results(ui, r.down, r.up, r.latency, Some(r.jitter));
-    }
-    if let Some(Err(e)) = &lan.result {
-        ui.label(raw(crate::pages::messages::error(e), 13.0, p.bad));
-    }
+    hero::route(ui, (Icon::Laptop, &tr("This device"), &tr("Wi-Fi or cable")), (Icon::Disk, &name, &model), false);
+    ui.add_space(14.0);
+    ui.label(rt("Between this device and the router, over your Wi-Fi or cable.", 12.0, p.ink3));
+}
+
+/// The stage of a proxy test that cannot run: why, and what the router does know.
+fn no_proxy(ui: &mut Ui, sim: &Sim, st: &State, why: String) {
+    let trace = Trace::default();
+    let shown = Shown { stops: &hero::WAN_STOPS, run: Run::Idle, down: None, up: None, latency: None, jitter: None, trace: &trace, error: Some(why), ready: false, stoppable: false, target: "" };
+    hero::show(ui, &shown);
+    hero::route(ui, (Icon::Globe, &tr("Internet"), &internet_address(sim, st)), (Icon::Disk, &tr("No node available"), &tr("Proxy")), false);
+    ui.add_space(14.0);
+    muted(ui, "One node of the proxy, measured on the router through its speed test group.");
 }
 
 fn part_of(v: &Value) -> Option<(Part, Option<f32>)> {
     Some((Part::parse(v["part"].as_str()?)?, v["mbps"].as_f64().map(|n| n as f32)))
 }
 
-pub fn proxy(ui: &mut Ui, st: &mut State) {
+pub fn proxy(ui: &mut Ui, sim: &Sim, st: &mut State) {
     let p = pal(ui);
-    muted(ui, "One node of the proxy, measured on the router through its speed test group.");
-    ui.add_space(14.0);
     let every = Duration::from_secs(if st.speed_page.proxy.was_running { 1 } else { 10 });
     let answer = match st.agent.get("/api/proxy-speedtest", every) {
         Reply::Ready(v) => Ok(v.clone()),
         Reply::Failed(e) => Err(e.to_string()),
         Reply::Off => Err("Set the router agent's address in Settings.".into()),
-        Reply::Loading => {
-            muted(ui, "Loading…");
-            return;
-        }
+        Reply::Loading => return no_proxy(ui, sim, st, tr("Loading…")),
     };
     while let Some(result) = st.agent.take_result("/api/proxy-speedtest") {
         st.speed_page.proxy.error = result.err();
@@ -171,8 +148,7 @@ pub fn proxy(ui: &mut Ui, st: &mut State) {
         Ok(v) if v["available"] != false => v,
         other => {
             let why = other.map_or_else(|e| e, |v| v["reason"].as_str().unwrap_or("").to_string());
-            ui.label(raw(crate::pages::messages::error(&why), 13.0, p.ink2));
-            return;
+            return no_proxy(ui, sim, st, crate::pages::messages::error(&why));
         }
     };
     let running = part_of(&v["running"]);
@@ -196,45 +172,42 @@ pub fn proxy(ui: &mut Ui, st: &mut State) {
         }
     }
     let number = |k: &str| v["result"][k].as_f64().map(|n| n as f32);
-    let (value, label, color) = showing(running, number("down"), ui);
-    dial(ui, value, label, color, matches!(running, Some((Part::Latency, _))));
-    ui.add_space(8.0);
     let nodes: Vec<(String, Option<u64>)> = v["nodes"].as_array().into_iter().flatten()
         .map(|n| (n["name"].as_str().unwrap_or("").to_string(), n["delay"].as_u64())).collect();
     if !nodes.iter().any(|n| n.0 == view.node) {
         view.node = nodes.first().map(|n| n.0.clone()).unwrap_or_default();
     }
+    let run = match running {
+        Some((part, live)) => Run::Running(part, live),
+        None if !v["result"].is_null() => Run::Done,
+        None => Run::Idle,
+    };
+    let error = view.error.as_deref().or_else(|| v["error"].as_str()).map(crate::pages::messages::error);
     let ready = running.is_none() && !view.node.is_empty();
-    if ui.add_enabled_ui(ready, |ui| button(ui, if running.is_some() { "Testing…" } else { "Start test" }, true)).inner.clicked() {
+    // the node the numbers belong to, which is not always the one chosen for the next test
+    let tested = v["node"].as_str().unwrap_or("");
+    let shown = Shown { stops: &hero::WAN_STOPS, run, down: number("down"), up: number("up"), latency: number("latency"), jitter: None, trace: &view.trace, error, ready, stoppable: false, target: tested };
+    if hero::show(ui, &shown) == Some(Press::Start) {
         view.error = None;
         view.trace = Default::default();
         st.agent.post("/api/proxy-speedtest", json!({"node": view.node}));
     }
-    ui.add_space(14.0);
-    if let Some(node) = v["node"].as_str() {
-        ui.label(rt(trf("Node: {}", &[node]), 13.0, p.ink2));
-        ui.add_space(8.0);
-    }
-    if running.is_some() || !v["result"].is_null() {
-        trace(ui, &view.trace);
-        ui.add_space(14.0);
-        results(ui, number("down"), number("up"), number("latency"), None);
-    }
-    for e in view.error.iter().map(String::as_str).chain(v["error"].as_str()) {
-        ui.label(raw(crate::pages::messages::error(e), 13.0, p.bad));
-    }
-    ui.add_space(16.0);
-    ui.allocate_ui_with_layout(vec2(420.0, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
-        card(ui, |ui| {
+    let count = trf("{} nodes available", &[&nodes.len().to_string()]);
+    let chosen = if view.node.is_empty() { tr("No node available") } else { view.node.clone() };
+    let resp = hero::route(ui, (Icon::Globe, &tr("Proxy"), &count), (Icon::Disk, &chosen, &tr("Target node")), !nodes.is_empty());
+    if let Some(resp) = resp {
+        egui::Popup::menu(&resp).width(340.0).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+            ui.set_width(340.0);
             let group = v["group"].as_str().unwrap_or("");
             ui.label(raw(group, 14.0, p.ink).strong());
-            search_field(ui, &mut view.query, "Search nodes", 390.0);
+            search_field(ui, &mut view.query, "Search nodes", 340.0);
             let query = view.query.to_lowercase();
             egui::ScrollArea::vertical().id_salt("speed-nodes").max_height(240.0).show(ui, |ui| {
                 for (name, delay) in nodes.iter().filter(|n| n.0.to_lowercase().contains(&query)) {
                     ui.horizontal(|ui| {
                         if ui.selectable_label(view.node == *name, raw(name.as_str(), 13.0, p.ink)).clicked() {
                             view.node = name.clone();
+                            ui.close();
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             let delay = delay.filter(|d| *d > 0).map_or("–".into(), |d| format!("{d} ms"));
@@ -244,5 +217,10 @@ pub fn proxy(ui: &mut Ui, st: &mut State) {
                 }
             });
         });
-    });
+    }
+    ui.add_space(14.0);
+    if !tested.is_empty() {
+        ui.label(rt(trf("Node: {}", &[&tested]), 13.0, p.ink2));
+    }
+    muted(ui, "One node of the proxy, measured on the router through its speed test group.");
 }
