@@ -1,8 +1,10 @@
 #!/bin/sh
-# Life of the package on a real OpenWrt system: install, password, use, upgrade, backup, removal.
+# Life of the packages on a real OpenWrt system: install, password, use, upgrade, backup, removal; the
+# agent alone as on a small router, and with the browser console (rustylab-web).
 # Runs inside an OpenWrt container that has its own init running; scripts/e2e-package.sh starts it.
 #   package-test.sh <OpenWrt architecture>
-# /pkg holds two versions (r1, r2 with another program) and the service file of the first installer.
+# /pkg holds two versions (r1, r2 with another program and console) and the service file of the
+# first installer.
 set -u
 
 ARCH="$1"
@@ -24,15 +26,22 @@ if command -v apk >/dev/null; then
   KIND=apk
   # the package lists are not needed; without them the test does not touch the internet
   rm -f /etc/apk/repositories.d/*
-  add() { quiet apk add --allow-untrusted --no-network "$1"; }
+  add() { quiet apk add --allow-untrusted --no-network "$@"; }
   again() { quiet apk fix --allow-untrusted --no-network --reinstall "$NAME" || quiet apk add --allow-untrusted --no-network "$1"; }
-  remove() { quiet apk del --no-network "$NAME"; }
+  uninstall() { quiet apk del --no-network "$@"; }
 else
   KIND=ipk
-  add() { quiet opkg install "$1"; }
+  add() { quiet opkg install "$@"; }
   again() { quiet opkg install --force-reinstall "$1"; }
-  remove() { quiet opkg remove "$NAME"; }
+  uninstall() { quiet opkg remove "$@"; }
 fi
+WEBDIR=/usr/share/rustylab/web
+# both packages go in one command
+remove() { if [ -e $WEBDIR/version ]; then uninstall rustylab-web "$NAME"; else uninstall "$NAME"; fi; }
+web() { case "$KIND" in apk) echo "/pkg/rustylab-web_"*"-$1_noarch.apk" ;; *) echo "/pkg/rustylab-web_"*"-$1_all.ipk" ;; esac; }
+page() { uclient-fetch -q -T 5 -O - --user=admin --password="$PW" "http://192.168.1.1:4180/"; }
+console() { page | grep -q '/console/boot.js?v='; }
+light() { page | grep -q 'id="overview"'; }
 pkg() { set -- "/pkg/${NAME}"_*"-$1_$ARCH.$KIND"; echo "$1"; }
 
 pid() { pgrep -f '^/usr/bin/rustylab-os --serve'; }
@@ -91,6 +100,27 @@ until_true "does not start with a password" answers 192.168.1.1:4180
 printf '%s\n' 'only" $pass' > /tmp/secret
 ! { ps w; cat /proc/[0-9]*/environ 2>/dev/null; ubus call service list; uci show; rpc status; logread; } | grep -qF -f /tmp/secret || fail "the password is visible"
 ok "200 with the password, 401 without; only on the LAN address; the password is not visible"
+
+# ---- the browser console ----
+light || fail "without the console package the page at / is not the light one"
+[ "$(code http://192.168.1.1:4180/console/app.wasm "$PW")" != 200 ] || fail "a console without its package"
+p="$(pid)"
+add "$(web r1)" || fail "install of the console"
+console || fail "the console is not served: $(page | head -n 5)"
+for f in boot.js app.js app.wasm; do
+  [ "$(code "http://192.168.1.1:4180/console/$f?v=1" "$PW")" = 200 ] || fail "$f is not served"
+  [ "$(code "http://192.168.1.1:4180/console/$f?v=1")" = 401 ] || fail "$f without a password"
+done
+[ "$(code http://192.168.1.1:4180/)" = 401 ] || fail "the console page without a password"
+[ "$(pid)" = "$p" ] || fail "the console needed a restart of the agent"
+[ -z "$(find $WEBDIR -type f \( -perm -022 -o ! -user root \))" ] || fail "owner or mode of the console"
+! uninstall "$NAME" || [ -x /usr/bin/rustylab-os ] || fail "the agent was removed from under its console"
+[ -x /usr/bin/rustylab-os ] && console || fail "removing the agent alone broke the console"
+if [ "$KIND" = apk ]; then add "$(pkg r1)" "$(web r1)" || fail "install both again"; fi
+uninstall rustylab-web || fail "removal of the console"
+light && [ ! -e $WEBDIR/index.html ] && [ ! -e $WEBDIR/app.wasm.gz ] || fail "the console is still there"
+add "$(web r1)" && console || fail "the console does not come back"
+ok "the console package: served with a password, removed cleanly, the light page without it"
 
 # ---- rights in LuCI ----
 sid="$(ubus call session create '{"timeout":60}' | jsonfilter -e '@.ubus_rpc_session')"
@@ -151,11 +181,25 @@ ok "follows a new LAN address"
 # ---- upgrade, reinstall, backup ----
 uci set firewall.rustylab_pause_024CAB00000A=rule; uci commit firewall
 p="$(pid)"
-add "$(pkg r2)" || fail "upgrade"
+# the agent alone must never serve the console of another version
+if [ "$KIND" = apk ]; then
+  ! add "$(pkg r2)" || fail "apk upgraded the agent away from its console"
+  [ "$(cat $WEBDIR/version)" != "" ] && [ "$(pid)" = "$p" ] || fail "the refused upgrade changed something"
+else
+  add "$(pkg r2)" || fail "upgrade of the agent alone"
+  grep -q 'console of another version' "$LOG" || fail "the upgrade does not say that the console is off"
+  [ ! -e $WEBDIR/index.html ] || fail "the old console would be served by the new agent"
+fi
+add "$(pkg r2)" "$(web r2)" || fail "upgrade"
 ! grep -q rustylab_pause "$LOG" || fail "the upgrade talks about removal"
 until_true "the upgrade does not start the new program" new_pid "$p"
 until_true "no answer after the upgrade" answers 192.168.77.1:4181
 [ "$(readlink "/proc/$(pid)/exe")" = /usr/bin/rustylab-os ] || fail "the old program is still running"
+second() { case "$(cat $WEBDIR/version)" in *-r2) ;; *) return 1 ;; esac
+  grep -q 'v=e2e2' $WEBDIR/index.html && grep -q 'second version' $WEBDIR/boot.js; }
+second || fail "the console is not the one of the new version: $(cat $WEBDIR/version)"
+page_of() { uclient-fetch -q -T 5 -O - --user=admin --password="$PW" "http://192.168.77.1:4181/"; }
+page_of | grep -q 'boot.js?v=e2e2' || fail "the new console is not served"
 again "$(pkg r2)" || fail "reinstall"
 until_true "no answer after a reinstall" answers 192.168.77.1:4181
 [ "$(uci get rustylab.agent.port)" = 4181 ] && [ "$(mode /etc/rustylab/password)" = -rw------- ] || fail "settings lost"
@@ -186,6 +230,7 @@ uci -q get firewall.rustylab_pause_024CAB00000A >/dev/null || fail "the removal 
 until_true "a process is left" no_agent
 until_true "tcpdump is left" sh -c '! pgrep -x tcpdump'
 ! listening ':4181$' || fail "still listens"
+[ ! -e $WEBDIR/index.html ] && [ ! -e $WEBDIR/app.wasm.gz ] && [ ! -e $WEBDIR/version ] || fail "files of the console are left"
 [ ! -e /usr/bin/rustylab-os ] && [ ! -e $INIT ] && [ ! -e /usr/share/luci/menu.d/luci-app-rustylab.json ] && [ -z "$(find /etc/rc.d -name '*rustylab*')" ] || fail "files are left"
 [ -z "$(ubus call service list '{"name":"rustylab-agent"}' | jsonfilter -e '@["rustylab-agent"]')" ] || fail "the service is left"
 ok "removal leaves no process, names the paused devices and keeps their rules"
@@ -205,8 +250,11 @@ printf '%s\n' "RUSTYLAB_PASSWORD='$PW'" 'RUSTYLAB_LISTEN="0.0.0.0:4190"' 'export
 $INIT enable; $INIT start
 until_true "the old agent does not run" answers 192.168.77.1:4190
 p="$(pid)"
+# console files copied by hand, of no known version
+mkdir -p $WEBDIR && echo old > $WEBDIR/index.html
 printf '%s\n' 'RUSTYLAB_NOTE=$(touch /tmp/was-run)' >> /etc/rustylab/agent.env
 add "$(pkg r1)" || fail "install over the first installer"
+[ ! -e $WEBDIR/index.html ] || fail "a console copied by hand stays in front of the new agent"
 until_true "the old agent is not replaced" new_pid "$p"
 until_true "old settings are not used" answers 192.168.77.1:4190
 [ "$(listening ':4190$')" = 192.168.77.1:4190 ] || fail "still listens on all addresses"

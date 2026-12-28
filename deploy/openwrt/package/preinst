@@ -1,4 +1,12 @@
 #!/bin/sh
+# A browser console of another version does not fit this agent (the agent upgraded alone, or files
+# copied without a package). Without its page the agent serves the light one; installing
+# rustylab-web of this version brings it back. This runs before any file is replaced.
+web=${IPKG_INSTROOT}/usr/share/rustylab/web
+if [ -f $web/index.html ] && [ "$(cat $web/version 2>/dev/null)" != "@VERSION@" ]; then
+	rm -f $web/index.html
+	echo "RustyLab OS: the browser console of another version is switched off until rustylab-web @VERSION@ is installed."
+fi
 # The first installer copied its files by hand. Stop that agent and take its service file away,
 # or the package manager would keep it as a changed setting.
 [ -n "${IPKG_INSTROOT}" ] && exit 0

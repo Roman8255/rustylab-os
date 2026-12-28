@@ -104,6 +104,27 @@ scripts/package-openwrt.sh all                            # OpenWrt packages (.i
 scripts/deploy-router.sh root@192.168.1.1 'choose-a-password'   # install the fitting one
 ```
 
+Building the packages needs Docker and, for the browser console, what `scripts/build-web.sh` needs: the Rust target
+`wasm32-unknown-unknown` (`rustup target add`) and `wasm-bindgen` (the script says how to get it). `WEB=no` builds
+the agent's packages without it.
+
+The install has two packages of one version:
+
+| Package | What | Download |
+|---|---|---|
+| `rustylab-agent_…_<architecture>` | the program and its light web page | about 0.8 MB |
+| `rustylab-web_…_all.ipk` / `_noarch.apk` | the browser console: the desktop console as WebAssembly (so far only Overview, see `docs/WEB-UI.md`), for every router | about 1.8 MB |
+
+`deploy-router.sh` installs both. A router with little flash keeps the small agent alone with
+`RUSTYLAB_WEB=no scripts/deploy-router.sh root@192.168.1.1` (this also removes a console that is there).
+The choice is not remembered: give it again at every upgrade, or the console is installed.
+When only the static program is copied (`dist/rustylab-os`, no package), the console is taken from `dist/web`
+beside it, so build both from the same source (`scripts/build-web.sh dist/web`).
+The console depends on the agent of exactly the same version. By hand, upgrade both files in one command; remove both
+with `opkg remove rustylab-web rustylab-agent` or `apk del rustylab-web rustylab-agent`, the console alone with
+`rustylab-web`. If `opkg` upgrades the agent alone, the new agent switches the old console off and shows the light page
+until the console of its version is installed; `apk` refuses such an upgrade.
+
 On the router it is a normal package: settings in `/etc/config/rustylab`, a page in LuCI (Services → RustyLab OS), upgrade
 and removal with `opkg` or `apk`. Everything about it: [docs/ROUTER.md](docs/ROUTER.md).
 
@@ -205,11 +226,11 @@ Everything above has a short script in `scripts/` (and a `make` name — run `ma
 | `scripts/docker.sh test\|shot\|agent\|openwrt\|mock\|real\|down` | Docker shortcuts |
 | `scripts/openwrt-up.sh [--keep]` | OpenWrt in Docker and the window app connected to it, in one command |
 | `scripts/package-router.sh [target]` | Build the static router binary in Docker → `dist/rustylab-os` |
-| `scripts/package-openwrt.sh [x86_64\|aarch64\|all] [binary]` | Pack the agent for OpenWrt → `dist/*.ipk`, `dist/*.apk` (Docker) |
+| `scripts/package-openwrt.sh [x86_64\|aarch64\|all] [binary]` | Pack the agent and the browser console for OpenWrt → `dist/*.ipk`, `dist/*.apk` (Docker; `WEB=no` without the console, `WEB=folder` with a built one) |
 | `scripts/check-package.sh [folder]` | Check contents, owners and modes of these packages (Docker) |
-| `scripts/e2e-package.sh [binary] [version…]` | Install, use, upgrade and remove them on real OpenWrt systems (Docker) |
+| `scripts/e2e-package.sh [binary] [version…]` | Install, use, upgrade and remove them on real OpenWrt systems (Docker; `WEB=folder` takes a built console) |
 | `scripts/bundle-macos.sh` | macOS app `dist/RustyLab OS.app`, signed with `SIGN_IDENTITY` |
-| `scripts/deploy-router.sh root@host ['password'] [file]` | Install or upgrade the agent on an OpenWrt router; settings stay |
+| `scripts/deploy-router.sh root@host ['password'] [file]` | Install or upgrade the agent and browser console on an OpenWrt router; settings stay (`RUSTYLAB_WEB=no`: agent alone) |
 | `scripts/allow-speed-test.sh root@host` | Let the window app run the speed test and read ports and Wi-Fi on an OpenWrt router |
 | `scripts/virus-scan.sh [path…]` | Antivirus check with ClamAV (the source tree by default) |
 | `scripts/translate.sh [--check]` | Translate texts missing in `lang/` with Claude (`ant auth login` or `ANTHROPIC_API_KEY`, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart); `--check` only lists them |
@@ -218,7 +239,7 @@ Everything above has a short script in `scripts/` (and a `make` name — run `ma
 ## Checks and releases
 
 Every pull request and every change on `main` runs in GitHub Actions: tests of the window app on Linux,
-macOS and Windows, tests and build of the router agent, clippy, shellcheck and actionlint, the OpenWrt packages
+macOS and Windows, tests and build of the router agent, clippy, shellcheck and actionlint, the browser build and the OpenWrt packages
 on real OpenWrt systems, `cargo deny`
 (vulnerable or wrongly licensed dependencies), a secret scan (gitleaks) and an antivirus scan (ClamAV).
 A new push to a pull request cancels the run of the older one. Release builds of the window app and saving the
@@ -228,7 +249,7 @@ A change on `main` to the program or the drawing also draws the README pictures 
 the branch `screenshots`, which holds nothing else.
 
 A tag `vX.Y.Z` (the same version as in `Cargo.toml`) builds the release: the window app for Linux, macOS and
-Windows and the router agent for x86-64 and ARM64, as a static program and as OpenWrt packages, scanned with ClamAV, with `SHA256SUMS` and a
+Windows and the router agent for x86-64 and ARM64, as a static program and as OpenWrt packages, the browser console package, all scanned with ClamAV, with `SHA256SUMS` and a
 build provenance attestation. With the repository secret `VT_API_KEY` the files also go to VirusTotal and
 the report links are added to the release notes. *Actions → Release → Run workflow* builds and scans
 everything without publishing.
