@@ -86,7 +86,8 @@ Proxy, Policy, Drive, Topology and Timeline exist only for the sample home and s
 
 ### 3. Traffic (done)
 `traffic/remote.rs` shares what is asked and how answers are read; `webapp/traffic.rs` does it with
-fetch. Connections without a capture are the router's whole table from `/api/snapshot`, as in the window app. `webapp/files.rs`
+fetch. Connections without a capture are the router's table from `/api/snapshot`, as in the window app
+(at most 2000 connections; more are left out without a notice). `webapp/files.rs`
 handles upload and drop (64 MB limit, checked first) and downloads of `.pcap` and CSV. "Copy" in
 Follow stream does nothing over plain HTTP.
 

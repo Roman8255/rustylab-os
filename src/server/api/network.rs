@@ -25,7 +25,7 @@ pub(super) struct State {
     wireless: Cache<Value>,
     pub(super) firewall: Cache<Value>,
     /// The window app's reading, when its counters were read, and whether one is under way.
-    hardware: Mutex<Option<(Instant, Value)>>,
+    hardware: Mutex<Option<(Instant, Instant, Value)>>,
     reading: AtomicBool,
 }
 
@@ -274,14 +274,14 @@ fn client(c: &Value, names: &HashMap<String, String>) -> Option<Value> {
 pub(super) fn hardware(sh: &Arc<Shared>) -> Value {
     let kept = &sh.api.network;
     let latest = lock(&kept.hardware).clone();
-    let age = latest.as_ref().map(|(at, _)| at.elapsed());
+    let age = latest.as_ref().map(|(_, done, _)| done.elapsed());
     if age.is_none_or(|a| a >= HARDWARE_EVERY) && !kept.reading.swap(true, Ordering::SeqCst) {
         let own = sh.clone();
         let started = crate::server::background(move || {
             let hw = openwrt::read_hardware(|object, method, args| ask(&own.host, object, method, args));
             let v = hardware_json(&hw, hw.at.saturating_duration_since(own.began).as_millis() as u64);
             // its age counts from now: many silent interfaces make the reading itself take long
-            *lock(&own.api.network.hardware) = Some((Instant::now(), v));
+            *lock(&own.api.network.hardware) = Some((hw.at, Instant::now(), v));
             own.api.network.reading.store(false, Ordering::SeqCst);
         });
         if started.is_err() {
@@ -289,7 +289,7 @@ pub(super) fn hardware(sh: &Arc<Shared>) -> Value {
         }
     }
     // after a long pause the old one would pass for current
-    latest.filter(|_| age.is_some_and(|a| a < HARDWARE_EVERY * 3)).map_or(Value::Null, |(_, v)| v)
+    latest.filter(|(began, ..)| age.is_some_and(|a| a < HARDWARE_EVERY * 3) && began.elapsed() < HARDWARE_EVERY * 6).map_or(Value::Null, |(.., v)| v)
 }
 
 /// One ubus call on this machine, with the same reasons as over the network. What a command
