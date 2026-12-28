@@ -734,7 +734,7 @@ pub fn show(ui: &mut Ui, sim: &mut Sim, st: &mut State) {
             if live.status.is_some() {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let hint = if module == Module::Docker { "Filter containers" } else { "Filter by name, IP or MAC" };
-                    ui.add(egui::TextEdit::singleline(query).hint_text(crate::i18n::tr(hint)).desired_width(220.0));
+                    crate::widgets_controls::search_field(ui, query, hint, 220.0);
                 });
             }
         });
