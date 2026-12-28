@@ -23,6 +23,11 @@ pub trait Runner: Send + Sync {
     fn run_limited(&self, cmd: &str, args: &[&str], _time: Duration, _max: u64) -> Result<String, String> {
         self.run(cmd, args)
     }
+    /// The same for a program whose exit status is not only about failure (`smartctl`): what it
+    /// printed is given also then.
+    fn run_any(&self, cmd: &str, args: &[&str], time: Duration, max: u64) -> Result<String, String> {
+        self.run_limited(cmd, args, time, max)
+    }
     /// Starts a program that goes on by itself, also when the agent ends. Recorders just note it.
     fn detach(&self, cmd: &str, args: &[&str]) -> Result<(), String> {
         self.run(cmd, args).map(|_| ())
@@ -53,40 +58,11 @@ impl Runner for SysRunner {
     }
 
     fn run_limited(&self, cmd: &str, args: &[&str], time: Duration, max: u64) -> Result<String, String> {
-        let until = Instant::now() + time;
-        let mut child = Command::new(cmd).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("{cmd}: {e}"))?;
-        // Both pipes are read in threads, so a full one cannot stop the program. A service that
-        // a script leaves running keeps the pipe open: then the wait below ends, not the thread.
-        let (out, err) = (drain(child.stdout.take(), max), drain(child.stderr.take(), 64 << 10));
-        let left = || until.saturating_duration_since(Instant::now());
-        let status = loop {
-            match child.try_wait().map_err(|e| format!("{cmd}: {e}"))? {
-                Some(status) => break status,
-                None if left().is_zero() => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(format!("{cmd} did not finish in time"));
-                }
-                None => std::thread::sleep(Duration::from_millis(5)),
-            }
-        };
-        let grace = left().min(Duration::from_secs(2));
-        if status.success() {
-            let text = match out.recv_timeout(grace) {
-                Ok(text) => text,
-                // a service it started keeps the pipe open
-                Err(RecvTimeoutError::Timeout) => Vec::new(),
-                // nobody could read it: that is not an empty answer
-                Err(RecvTimeoutError::Disconnected) => return Err(format!("the answer of {cmd} could not be read")),
-            };
-            if text.len() as u64 > max {
-                return Err(format!("the answer of {cmd} is too long"));
-            }
-            Ok(String::from_utf8_lossy(&text).into_owned())
-        } else {
-            let err = String::from_utf8_lossy(&err.recv_timeout(grace).unwrap_or_default()).trim().to_string();
-            Err(if err.is_empty() { format!("{cmd} exited with {status}") } else { err })
-        }
+        run_bounded(cmd, args, time, max, false)
+    }
+
+    fn run_any(&self, cmd: &str, args: &[&str], time: Duration, max: u64) -> Result<String, String> {
+        run_bounded(cmd, args, time, max, true)
     }
 
     fn run_both(&self, cmd: &str, args: &[&str], time: Duration, max: u64) -> Result<(String, String), String> {
@@ -109,6 +85,43 @@ impl Runner for SysRunner {
         }
         let read = |r: Receiver<Vec<u8>>| r.recv_timeout(Duration::from_secs(2)).map(|t| String::from_utf8_lossy(&t).into_owned()).map_err(|_| format!("the answer of {cmd} could not be read"));
         Ok((read(out)?, read(err)?))
+    }
+}
+
+fn run_bounded(cmd: &str, args: &[&str], time: Duration, max: u64, keep_failed: bool) -> Result<String, String> {
+    let until = Instant::now() + time;
+    let mut child = Command::new(cmd).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("{cmd}: {e}"))?;
+    // Both pipes are read in threads, so a full one cannot stop the program. A service that
+    // a script leaves running keeps the pipe open: then the wait below ends, not the thread.
+    let (out, err) = (drain(child.stdout.take(), max), drain(child.stderr.take(), 64 << 10));
+    let left = || until.saturating_duration_since(Instant::now());
+    let status = loop {
+        match child.try_wait().map_err(|e| format!("{cmd}: {e}"))? {
+            Some(status) => break status,
+            None if left().is_zero() => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("{cmd} did not finish in time"));
+            }
+            None => std::thread::sleep(Duration::from_millis(5)),
+        }
+    };
+    let grace = left().min(Duration::from_secs(2));
+    if status.success() || keep_failed {
+        let text = match out.recv_timeout(grace) {
+            Ok(text) => text,
+            // a service it started keeps the pipe open
+            Err(RecvTimeoutError::Timeout) => Vec::new(),
+            // nobody could read it: that is not an empty answer
+            Err(RecvTimeoutError::Disconnected) => return Err(format!("the answer of {cmd} could not be read")),
+        };
+        if text.len() as u64 > max {
+            return Err(format!("the answer of {cmd} is too long"));
+        }
+        Ok(String::from_utf8_lossy(&text).into_owned())
+    } else {
+        let err = String::from_utf8_lossy(&err.recv_timeout(grace).unwrap_or_default()).trim().to_string();
+        Err(if err.is_empty() { format!("{cmd} exited with {status}") } else { err })
     }
 }
 
@@ -306,7 +319,7 @@ impl Host {
 
     /// The firewall lets established connections go on, so a paused device would keep its
     /// running ones: takes them out of the kernel's table. Says so when that did not work.
-    fn cut_connections(&self, mac: &str) -> Option<String> {
+    pub(super) fn cut_connections(&self, mac: &str) -> Option<String> {
         let keep = |why: &str| Some(format!("Paused. Connections that are already open may go on: {why}"));
         let mut ips = self.runner.run("ip", &["neigh", "show"]).map(|t| parse_neigh(&t, mac)).unwrap_or_default();
         let leases = self.read("/tmp/dhcp.leases").map(|t| openwrt::parse_leases(&t)).unwrap_or_default();

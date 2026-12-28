@@ -160,7 +160,7 @@ pub fn modal<R>(ctx: &egui::Context, id: Id, width: f32, title: &str, add: impl 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| close = icon_action(ui, Icon::Close, Variant::Ghost, "Close").clicked());
         });
         ui.add_space(8.0);
-        let out = egui::ScrollArea::vertical().max_height(screen.y * 0.9 - 80.0).show(ui, add).inner;
+        let out = egui::ScrollArea::vertical().max_height(screen.y * 0.9 - 80.0).min_scrolled_height(screen.y * 0.9 - 80.0).show(ui, add).inner;
         (out, close)
     });
     let close = shown.should_close();

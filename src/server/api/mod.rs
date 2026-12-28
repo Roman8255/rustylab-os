@@ -8,15 +8,26 @@
 //! fields, reasons are fixed texts. The one exception are a container's logs (`docker.rs`).
 
 pub(super) mod autopilot;
-pub(super) mod docker;
+mod clients;
+mod control;
 pub(super) mod proxy;
 mod proxy_traffic;
+#[cfg(unix)]
+mod dirfd;
+#[cfg(unix)]
+mod disks;
+pub(super) mod docker;
+#[cfg(unix)]
+mod drive;
+#[cfg(all(test, unix))]
+mod drive_tests;
 mod network;
 mod overview;
 mod safety;
 mod system;
 #[cfg(test)]
 mod testing;
+mod zones;
 
 use super::http::Reply;
 use super::{Host, Shared};
@@ -33,11 +44,17 @@ const FRESH: Duration = Duration::from_secs(5);
 /// What these requests remember between two calls.
 #[derive(Default)]
 pub(super) struct State {
+    clients: clients::State,
+    control: control::State,
     docker: docker::State,
     network: network::State,
     overview: overview::State,
     proxy: proxy::State,
     system: system::State,
+    #[cfg(unix)]
+    drive: drive::State,
+    #[cfg(unix)]
+    disks: disks::State,
     /// One-time confirmation tokens, see `server::safety`.
     pub(super) tokens: super::safety::Tokens,
     conntrack: Cache<Option<String>>,
@@ -54,6 +71,7 @@ impl State {
         self.docker.changed();
         self.proxy.changed();
         self.network.firewall.clear();
+        self.network.wireless.clear();
         self.system.services.clear();
     }
 }
@@ -61,6 +79,14 @@ impl State {
 /// Ports and Wi-Fi for `/api/snapshot`.
 pub(super) fn hardware(sh: &Arc<Shared>) -> Value {
     network::hardware(sh)
+}
+
+/// Device schedules and timed pauses, looked after for the life of the agent.
+pub(super) fn watch_devices(sh: &Arc<Shared>) {
+    loop {
+        control::tick(sh);
+        std::thread::sleep(Duration::from_secs(10));
+    }
 }
 
 /// Largest connection table sent to the window app. A part of one would give wrong sums.
@@ -75,12 +101,38 @@ pub(super) fn conntrack(sh: &Shared) -> Option<String> {
 }
 
 pub(super) fn get(sh: &Arc<Shared>, path: &str, query: &str) -> Option<Answer> {
-    network::get(sh, path).or_else(|| overview::get(sh, path)).or_else(|| system::get(sh, path, query)).or_else(|| safety::get(sh, path)).or_else(|| docker::get(sh, path, query)).or_else(|| proxy::get(sh, path, query)).or_else(|| autopilot::get(sh, path))
+    #[cfg(unix)]
+    if let Some(a) = drive::get(sh, path, query).or_else(|| disks::get(sh, path, query)) {
+        return Some(a);
+    }
+    network::get(sh, path).or_else(|| system::get(sh, path, query)).or_else(|| safety::get(sh, path)).or_else(|| docker::get(sh, path, query)).or_else(|| proxy::get(sh, path, query)).or_else(|| autopilot::get(sh, path))
+        .or_else(|| clients::get(sh, path)).or_else(|| control::get(sh, path)).or_else(|| zones::get(sh, path)).or_else(|| overview::get(sh, path))
 }
 
 /// `from`: who asks, for `server::safety::Tokens::consume`.
 pub(super) fn post(sh: &Arc<Shared>, path: &str, body: &Value, from: std::net::IpAddr) -> Option<Result<(), String>> {
+    #[cfg(unix)]
+    if let Some(a) = drive::post(sh, path, body, from).or_else(|| disks::post(sh, path, body, from)) {
+        return Some(a);
+    }
     system::post(sh, path, body).or_else(|| safety::post(sh, path, body)).or_else(|| docker::post(sh, path, body, from)).or_else(|| proxy::post(sh, path, body, from)).or_else(|| autopilot::post(sh, path, body, from))
+        .or_else(|| clients::post(sh, path, body, from)).or_else(|| control::post(sh, path, body, from)).or_else(|| zones::post(sh, path, body, from))
+}
+
+#[cfg(unix)]
+pub(in crate::server) use disks::watch as watch_disks;
+#[cfg(unix)]
+pub(in crate::server) use drive::{download, upload};
+
+#[cfg(not(unix))]
+pub(super) fn watch_disks(_: &Shared) {}
+#[cfg(not(unix))]
+pub(super) fn download(_: &Shared, stream: &std::net::TcpStream, _: &str, _: Option<&str>, _: bool) {
+    super::http::respond(stream, 404, "text/plain", b"not found", "")
+}
+#[cfg(not(unix))]
+pub(super) fn upload(_: &Shared, _: &str, _: &mut dyn std::io::Read, _: u64) -> Result<(), (u16, String)> {
+    Err((404, "unknown request".into()))
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {

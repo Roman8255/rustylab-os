@@ -162,9 +162,18 @@ fn thumb(ui: &Ui, r: Rect, fill: Color32) {
 
 /// Inset segmented control. Returns true when the selection changed.
 pub fn seg(ui: &mut Ui, sel: &mut usize, labels: &[&str], full: bool) -> bool {
+    seg_with(ui, sel, labels, full, crate::i18n::tr)
+}
+
+/// The same for names from outside (folders, disks), which are not translated.
+pub fn seg_raw(ui: &mut Ui, sel: &mut usize, names: &[&str]) -> bool {
+    seg_with(ui, sel, names, false, str::to_string)
+}
+
+fn seg_with(ui: &mut Ui, sel: &mut usize, labels: &[&str], full: bool, text: fn(&str) -> String) -> bool {
     let p = pal(ui);
     let font = FontId::proportional(fs::SM);
-    let widths: Vec<f32> = labels.iter().map(|l| ui.painter().layout_no_wrap(crate::i18n::tr(l), font.clone(), p.ink).size().x + 20.0).collect();
+    let widths: Vec<f32> = labels.iter().map(|l| ui.painter().layout_no_wrap(text(l), font.clone(), p.ink).size().x + 20.0).collect();
     let gap = 2.0;
     let n = labels.len() as f32;
     let total = if full { ui.available_width() } else { widths.iter().sum::<f32>() + gap * (n - 1.0) + 4.0 };
@@ -182,7 +191,7 @@ pub fn seg(ui: &mut Ui, sel: &mut usize, labels: &[&str], full: bool) -> bool {
             thumb(ui, r, p.seg_on);
         }
         let col = if *sel == i || resp.hovered() { p.ink } else { p.ink2 };
-        ui.painter().text(r.center(), Align2::CENTER_CENTER, crate::i18n::tr(l), font.clone(), col);
+        ui.painter().text(r.center(), Align2::CENTER_CENTER, text(l), font.clone(), col);
         focus_ring(ui, r, f32::from(theme::r::SEG), &resp);
         if resp.clicked() && *sel != i {
             *sel = i;

@@ -52,7 +52,7 @@ impl Module {
             Module::Policy => &["Zone matrix", "Policy table", "Device limits"],
             Module::Speed => &["Instant test"],
             Module::Docker => &["Containers"],
-            Module::Drive => &["Shared storage"],
+            Module::Drive => &["Overview & space", "File manager", "Sleep & wake", "SMART health", "Network shares"],
             Module::Console => &["Console"],
             Module::Settings => &["Gateway settings"],
         }
@@ -105,6 +105,8 @@ pub struct State {
     /// Further requests to the router agent, see `agent.rs`.
     pub agent: agent::Agent,
     pub safety: pages::safety::SafetyState,
+    /// What the client and policy pages remember, see `pages/control.rs`.
+    pub control: pages::control::View,
     /// Where that agent is for the window app, e.g. `http://192.168.1.1:4180`; empty: none.
     /// The password is kept only while the app runs.
     pub agent_url: String,
@@ -114,7 +116,7 @@ pub struct State {
     pub proxy_chart: usize,
     pub docker: pages::docker::View,
     pub proxy: pages::proxy::View,
-    pub dr_path: Vec<&'static str>,
+    pub drive: pages::drive::View,
     pub speed: SpeedPhase,
     pub speed_where: usize,
     pub speed_start: bool,
@@ -176,7 +178,7 @@ impl Default for State {
         State {
             module: Module::Overview, tab: [0; 13], dark: false, theme_pref: 1, live: true,
             search_open: false, search: String::new(), search_sel: 0, settings_focus: None, lang: 0, ov_wan: 0, ov_band: 0, cl_filter: 0, cl_query: String::new(),
-            cl_sel: None, route_client: None, route_mac: None, agent: Default::default(), safety: Default::default(), agent_url: String::new(), agent_pass: String::new(), proxy_chart: 0, docker: Default::default(), proxy: Default::default(), dr_path: vec![], speed: SpeedPhase::Idle, speed_where: 0,
+            cl_sel: None, route_client: None, route_mac: None, agent: Default::default(), safety: Default::default(), control: Default::default(), agent_url: String::new(), agent_pass: String::new(), proxy_chart: 0, docker: Default::default(), proxy: Default::default(), drive: Default::default(), speed: SpeedPhase::Idle, speed_where: 0,
             speed_start: false, speed_trace: Default::default(), remember: true, reconnect: false, keychain: false, speed_note: None, toast: None, confirm: None, tl_pos: 1.0,
             zone: [[true, true, true, true], [false, true, true, true], [false, false, true, true], [false, false, false, true]],
             notify: [true, true, false], gw_name: String::new(), hostname: String::new(),
@@ -937,13 +939,16 @@ impl eframe::App for App {
         egui::Panel::left("rail").exact_size(rail_w).resizable(false).show_separator_line(false).frame(chrome).show(ui, |ui| Self::rail(ui, &self.sim, &mut self.st));
         #[cfg(not(target_arch = "wasm32"))]
         self.st.agent.connect(&self.st.agent_url, &self.st.agent_pass);
-        self.st.find_route_client(&self.sim.devices);
+        // only the sample home has places to remember; a router's device stays an address
+        self.st.find_route_client(if sample { &self.sim.devices } else { &[] });
+        pages::control::status_bar(ui, &mut self.sim, &mut self.st);
         egui::CentralPanel::default().frame(plain).show(ui, |ui| {
             pages::show(ui, &mut self.sim, &mut self.st);
         });
         search::handle_shortcut(ctx, &mut self.st);
         search::show(ctx, &mut self.sim, &mut self.st);
         self.overlays(ctx);
+        pages::control::overlays(ctx, &mut self.sim, &mut self.st);
         if !sample {
             pages::safety::dialog(ctx, &mut self.st);
         }
@@ -1098,8 +1103,8 @@ mod tests {
         assert_eq!((st.cl_sel, st.route_client.as_deref()), (Some(2), None));
         assert_eq!(route::build(&st.route(&devices)), format!("/clients?client={mac}"));
         // and a tab that is not drawn yet shows the first one
-        st.open(&route::parse("/drive", "tab=samba").unwrap());
-        assert_eq!(st.tab[Module::Drive.idx()], 0);
+        st.open(&route::parse("/speed", "mode=lan").unwrap());
+        assert_eq!(st.tab[Module::Speed.idx()], 0);
     }
 
     /// Draws every page once without a window to make sure none of them panics.
