@@ -2,7 +2,7 @@
 //!
 //! Everything comes from the router agent (`server/api/drive.rs`, `disks.rs`); with sample data
 //! on, the same page draws the made-up answers of `drive_sample.rs` and changes nothing.
-use super::{body, drive_sample as sample, drive_transfer as transfer, messages};
+use super::{body, drive_sample as sample, drive_transfer as transfer, kit, messages};
 use crate::agent::Reply;
 use crate::i18n::{tr, trf};
 use crate::icons::{self, Icon};
@@ -10,10 +10,13 @@ use crate::theme::{fs, pal};
 use crate::widgets::*;
 use crate::widgets_controls::*;
 use crate::State;
-use egui::{vec2, Id, Sense, Ui};
+use egui::{vec2, Align, Frame, Id, Layout, Margin, Sense, Stroke, Ui};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::time::Duration;
+
+#[path = "drive_disks.rs"]
+mod disks;
 
 const NEVER: Duration = Duration::from_secs(3600);
 const POSTS: [&str; 9] = ["/api/files/mkdir", "/api/files/rename", "/api/files/move", "/api/files/delete", "/api/disks/sleep", "/api/disks/usage", "/api/disks/usage/stop", "/api/samba", "/api/disks/smart"];
@@ -82,24 +85,95 @@ fn ask(st: &mut State, path: &str, every: Duration) -> Result<Value, Option<Stri
     }
 }
 
-/// Draws "loading", the failure or the reason; `None` then.
-fn ready(ui: &mut Ui, answer: Result<Value, Option<String>>) -> Option<Value> {
-    let p = pal(ui);
+/// Draws "loading", or the card that says why there is nothing; `None` then. `title` heads that
+/// card and `facts` are what the router does tell.
+fn ready(ui: &mut Ui, answer: Result<Value, Option<String>>, title: &str, facts: &[(&str, String)]) -> Option<Value> {
     match answer {
         Ok(v) if v["available"] == false => {
-            empty_state(ui, Icon::Disk, &messages::error(word(&v, "reason")), None);
+            kit::unavailable(ui, Icon::Disk, title, &messages::error(word(&v, "reason")), facts);
             None
         }
         Ok(v) => Some(v),
         Err(Some(e)) => {
-            ui.label(raw(messages::error(&e), fs::BASE, p.bad));
+            kit::unavailable(ui, Icon::Disk, title, &messages::error(&e), facts);
             None
         }
         Err(None) => {
-            muted(ui, "Loading…");
+            card(ui, |ui| muted(ui, "Loading…"));
             None
         }
     }
+}
+
+/// A card whose rows go from edge to edge.
+fn panel<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let p = pal(ui);
+    Frame::new()
+        .fill(p.surface)
+        .stroke(Stroke::new(1.0, p.hairline))
+        .corner_radius(crate::theme::r::PANEL)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 0.0;
+            add(ui)
+        })
+        .inner
+}
+
+/// One row of a panel, with a line above it when it is not the first.
+fn panel_row(ui: &mut Ui, first: bool, add: impl FnOnce(&mut Ui)) {
+    if !first {
+        hline(ui);
+    }
+    Frame::new().inner_margin(Margin::symmetric(12, 10)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.spacing_mut().item_spacing.y = 3.0;
+        add(ui);
+    });
+}
+
+/// The answer's list, without drawing anything.
+fn quiet_list(st: &mut State, path: &str, key: &str) -> Vec<Value> {
+    ask(st, path, Duration::from_secs(30)).map(|v| list_of(&v, key).to_vec()).unwrap_or_default()
+}
+
+/// The disks and shared folders the router has, for the cards of what is missing.
+fn facts(st: &mut State) -> [(&'static str, String); 2] {
+    let disks = quiet_list(st, "/api/disks", "disks");
+    let roots = quiet_list(st, "/api/files/roots", "roots");
+    let names: Vec<&str> = roots.iter().map(|r| word(r, "name")).collect();
+    let folders = if names.is_empty() { tr("None") } else { names.join(", ") };
+    [("Disks", disks.len().to_string()), ("Shared folders", folders)]
+}
+
+/// The mount a shared folder is on: (disk, mount), the longest mount point that holds it.
+fn mount_under<'a>(disks: &'a [Value], path: &str) -> Option<(&'a Value, &'a Value)> {
+    disks
+        .iter()
+        .flat_map(|d| list_of(d, "mounts").iter().map(move |m| (d, m)))
+        .filter(|(_, m)| std::path::Path::new(path).starts_with(word(m, "point")))
+        .max_by_key(|(_, m)| word(m, "point").len())
+}
+
+/// Used bytes, all bytes and the part used of one mount.
+fn used_of(mount: &Value) -> Option<(u64, u64, f32)> {
+    let (total, free) = (mount["total"].as_u64().filter(|t| *t > 0)?, mount["free"].as_u64()?);
+    let used = total.saturating_sub(free);
+    Some((used, total, used as f32 / total as f32))
+}
+
+/// How much is used, the percent at the right, and the bar.
+fn usage_bar(ui: &mut Ui, mount: &Value) {
+    let p = pal(ui);
+    let Some((used, total, part)) = used_of(mount) else { return };
+    let color = if part > 0.9 { p.warn } else { p.blue };
+    ui.horizontal(|ui| {
+        ui.label(raw(trf("{} of {} used", &[&size_text(Some(used)), &size_text(Some(total))]), fs::SM, p.ink));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.label(raw(format!("{:.1}%", part * 100.0), fs::SM, color));
+        });
+    });
+    progress(ui, part, color, 4.0);
 }
 
 fn word<'a>(v: &'a Value, k: &str) -> &'a str {
@@ -184,30 +258,84 @@ pub fn show(ui: &mut Ui, st: &mut State) {
         }
         match tab {
             1 => files(ui, st),
-            2 => wake(ui, st),
-            3 => smart(ui, st),
+            2 => disks::wake(ui, st),
+            3 => disks::smart(ui, st),
             4 => samba(ui, st),
-            _ => usage(ui, st),
+            _ => disks::usage(ui, st),
         }
     });
     dialogs(ui.ctx(), st);
 }
 
-/// The shared folders and a choice between them; the chosen one.
+/// Picks another shared folder.
+fn choose_root(st: &mut State, i: usize) {
+    if st.drive.root != i {
+        st.drive.root = i;
+        st.drive.dir.clear();
+        st.drive.scan_dir.clear();
+        st.drive.picked.clear();
+    }
+}
+
+/// The shared folders as cards with the space of their disks; the chosen one.
 fn roots(ui: &mut Ui, st: &mut State) -> Option<Value> {
     let answer = ask(st, "/api/files/roots", Duration::from_secs(30));
-    let v = ready(ui, answer)?;
-    let list = list_of(&v, "roots");
+    let known = if matches!(&answer, Ok(v) if v["available"] != false) { Vec::new() } else { facts(st).into_iter().take(1).collect() };
+    let v = ready(ui, answer, "No shared folders yet", &known)?;
+    let list = list_of(&v, "roots").to_vec();
     st.drive.root = st.drive.root.min(list.len().saturating_sub(1));
-    if list.len() > 1 {
-        let names: Vec<&str> = list.iter().map(|r| word(r, "name")).collect();
-        if seg_raw(ui, &mut st.drive.root, &names) {
-            st.drive.dir.clear();
-            st.drive.scan_dir.clear();
-            st.drive.picked.clear();
-        }
+    let disks = quiet_list(st, "/api/disks", "disks");
+    let gap = 12.0;
+    let columns = if ui.available_width() >= 640.0 { list.len().clamp(1, 3) } else { 1 };
+    let width = (ui.available_width() - gap * (columns - 1) as f32) / columns as f32;
+    for (row, chunk) in list.chunks(columns).enumerate() {
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            for (i, root) in chunk.iter().enumerate() {
+                let at = row * columns + i;
+                ui.allocate_ui_with_layout(vec2(width, 0.0), Layout::top_down(Align::Min), |ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    if root_card(ui, root, &disks, at == st.drive.root) {
+                        choose_root(st, at);
+                    }
+                });
+            }
+        });
     }
+    ui.add_space(4.0);
     list.get(st.drive.root).cloned()
+}
+
+/// One shared folder: its name, its path, and how full its disk is. True when clicked.
+fn root_card(ui: &mut Ui, root: &Value, disks: &[Value], chosen: bool) -> bool {
+    let p = pal(ui);
+    let frame = Frame::new()
+        .fill(p.surface)
+        .stroke(Stroke::new(1.0, if chosen { p.blue } else { p.hairline }))
+        .corner_radius(crate::theme::r::PANEL)
+        .inner_margin(Margin::symmetric(16, 10));
+    let shown = frame.show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.set_min_height(40.0);
+        ui.horizontal(|ui| {
+            let (r, _) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::hover());
+            icons::draw(ui.painter(), Icon::Folder, r.shrink(4.0), if chosen { p.blue } else { p.ink3 });
+            let bar = if ui.available_width() > 320.0 { 200.0 } else { 0.0 };
+            ui.vertical(|ui| {
+                ui.set_width((ui.available_width() - bar - 8.0).max(60.0));
+                ui.spacing_mut().item_spacing.y = 2.0;
+                ui.add(egui::Label::new(raw(word(root, "name"), fs::BASE, if chosen { p.blue } else { p.ink }).strong()).truncate().selectable(false));
+                ui.add(egui::Label::new(raw(word(root, "path"), fs::XS, p.ink3)).truncate().selectable(false));
+            });
+            if let Some((_, mount)) = mount_under(disks, word(root, "path")).filter(|_| bar > 0.0) {
+                ui.vertical(|ui| usage_bar(ui, mount));
+            }
+        });
+    });
+    let resp = ui.interact(shown.response.rect, ui.scope_id().with(("root", word(root, "name"))), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, word(root, "name")));
+    focus_ring(ui, shown.response.rect, f32::from(crate::theme::r::PANEL), &resp);
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
 
 /// The way to a folder; clicking a part goes back to it.
@@ -231,129 +359,91 @@ fn crumbs(ui: &mut Ui, root: &str, dir: &mut Vec<String>) -> bool {
     cut.is_some()
 }
 
-fn usage(ui: &mut Ui, st: &mut State) {
-    let p = pal(ui);
-    let disks = ask(st, "/api/disks", Duration::from_secs(30));
-    title(ui, "Disks");
-    ui.add_space(6.0);
-    if let Some(v) = ready(ui, disks) {
-        ui.horizontal_wrapped(|ui| {
-            for d in list_of(&v, "disks") {
-                ui.vertical(|ui| {
-                    ui.set_width(280.0);
-                    card(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(raw(word(d, "name"), fs::BASE, p.ink).strong());
-                            let kind = if d["rotational"] == true { "Hard disk" } else { "SSD" };
-                            ui.label(rt(kind, fs::SM, p.ink3));
-                            match word(d, "state") {
-                                "standby" => badge(ui, "Spun down", p.ink2, p.track),
-                                "active" => badge(ui, "Spinning", p.ok, p.track),
-                                _ => {}
-                            }
-                        });
-                        ui.label(raw(word(d, "model"), fs::SM, p.ink2));
-                        ui.label(raw(size_text(d["size"].as_u64()), fs::SM, p.ink3));
-                        for m in list_of(d, "mounts") {
-                            let (total, free) = (m["total"].as_u64(), m["free"].as_u64());
-                            ui.label(raw(word(m, "point"), fs::SM, p.ink));
-                            if let (Some(t), Some(f)) = (total.filter(|t| *t > 0), free) {
-                                let used = t.saturating_sub(f);
-                                progress(ui, used as f32 / t as f32, if used * 10 > t * 9 { p.warn } else { p.blue }, 6.0);
-                                ui.label(raw(trf("{} of {} used", &[&size_text(Some(used)), &size_text(total)]), fs::XS, p.ink3));
-                            }
-                        }
-                    });
-                });
-            }
-        });
-    }
-    ui.add_space(16.0);
-    title(ui, "Folder sizes");
-    ui.add_space(6.0);
-    let Some(root) = roots(ui, st) else { return };
-    let name = word(&root, "name").to_string();
-    crumbs(ui, &name, &mut st.drive.scan_dir);
-    let path = st.drive.scan_dir.join("/");
-    let scan = ask(st, &format!("/api/disks/usage?root={}&path={}", encode(&name), encode(&path)), Duration::from_secs(2));
-    let Some(v) = ready(ui, scan) else { return };
-    ui.horizontal(|ui| {
-        if v["running"] == true {
-            muted(ui, &trf("Scanning… {} entries", &[&v["files"].as_u64().unwrap_or(0).to_string()]));
-            if button(ui, "Stop", false).clicked() {
-                send(st, "/api/disks/usage/stop", json!({}), None);
-            }
-        } else if ui.add_enabled_ui(v["busy"] != true, |ui| button(ui, "Scan", true)).inner.clicked() {
-            if v["spinning"] == true {
-                st.drive.ask = Some(Ask::Scan);
-            } else {
-                send(st, "/api/disks/usage", json!({"root": name, "path": path}), None);
-            }
-        }
-    });
-    let result = &v["result"];
-    if result.is_null() {
-        muted(ui, "Not scanned yet.");
-        return;
-    }
-    let total = result["total"].as_u64().unwrap_or(0).max(1);
-    let partial = if result["partial"] == true { tr("incomplete") } else { String::new() };
-    ui.label(raw(format!("{} · {} {partial}", size_text(result["total"].as_u64()), date(result["at"].as_i64().unwrap_or(0))), fs::SM, p.ink3));
-    for e in list_of(result, "entries") {
-        let bytes = e["bytes"].as_u64().unwrap_or(0);
-        ui.horizontal(|ui| {
-            let folder = e["dir"] == true;
-            let label = egui::Label::new(raw(word(e, "name"), fs::BASE, if folder { p.blue } else { p.ink })).truncate();
-            let left = egui::Layout::left_to_right(egui::Align::Center);
-            let pressed = ui.allocate_ui_with_layout(vec2(220.0, 18.0), left, |ui| {
-                ui.set_min_width(220.0);
-                ui.add(label.sense(Sense::click())).clicked()
-            });
-            if pressed.inner && folder {
-                st.drive.scan_dir.push(word(e, "name").to_string());
-            }
-            ui.allocate_ui_with_layout(vec2(80.0, 18.0), left, |ui| {
-                ui.set_min_width(80.0);
-                ui.label(raw(size_text(Some(bytes)), fs::SM, p.ink2));
-            });
-            ui.allocate_ui(vec2(220.0, 8.0), |ui| progress(ui, bytes as f32 / total as f32, p.blue, 6.0));
-        });
-    }
-}
-
 fn list_path(st: &State, root: &str) -> String {
     let v = &st.drive;
     format!("/api/files/list?root={}&path={}&hidden={}&r={}", encode(root), encode(&v.dir.join("/")), u8::from(v.hidden), v.round)
 }
 
 fn files(ui: &mut Ui, st: &mut State) {
-    let p = pal(ui);
     let Some(root) = roots(ui, st) else { return };
     let name = word(&root, "name").to_string();
-    if crumbs(ui, &name, &mut st.drive.dir) {
-        st.drive.picked.clear();
-    }
     let answer = ask(st, &list_path(st, &name), NEVER);
-    let listed = ready(ui, answer);
+    if matches!(&answer, Ok(v) if v["available"] == false) || matches!(&answer, Err(Some(_))) {
+        crumbs(ui, &name, &mut st.drive.dir);
+        ready(ui, answer, "This folder cannot be listed", &[]);
+        return;
+    }
+    let listed = answer.ok();
     let writable = listed.as_ref().is_some_and(|v| v["readOnly"] != true);
-    let dir = st.drive.dir.join("/");
-    ui.horizontal_wrapped(|ui| {
-        search_field(ui, &mut st.drive.search, "Filter by file name", 220.0);
-        if button(ui, "Refresh", false).clicked() {
-            st.drive.round += 1;
-        }
-        checkbox(ui, &mut st.drive.hidden, "Show hidden files");
-        seg(ui, &mut st.drive.sort, &["Name", "Size", "Modified"], false);
-        ui.add_enabled_ui(writable, |ui| {
-            if button(ui, "New folder", false).clicked() {
-                st.drive.text.clear();
-                st.drive.ask = Some(Ask::NewFolder);
-            }
-            if st.web && button(ui, "Upload", true).clicked() {
-                transfer::pick_and_upload(&mut st.drive.transfers, &name, &dir);
-            }
-        });
+    let count = listed.as_ref().map(|v| list_of(v, "entries").len());
+    panel(ui, |ui| {
+        panel_row(ui, true, |ui| toolbar(ui, st, &name, count, writable));
+        files_body(ui, st, &name, listed, writable);
     });
+}
+
+/// The way, the count, and what can be done with the folder: at the right edge where there is room.
+fn toolbar(ui: &mut Ui, st: &mut State, name: &str, count: Option<usize>, writable: bool) {
+    let p = pal(ui);
+    let wide = ui.available_width() >= 900.0;
+    let dir = st.drive.dir.join("/");
+    let part = |ui: &mut Ui, st: &mut State, k: usize| match k {
+        0 => {
+            search_field(ui, &mut st.drive.search, "Filter by file name", 220.0);
+        }
+        1 => {
+            checkbox(ui, &mut st.drive.hidden, "Show hidden files");
+        }
+        2 => {
+            seg(ui, &mut st.drive.sort, &["Name", "Size", "Modified"], false);
+        }
+        3 => {
+            if icon_action(ui, Icon::Refresh, Variant::Secondary, "Refresh").clicked() {
+                st.drive.round += 1;
+            }
+        }
+        4 => {
+            ui.add_enabled_ui(writable, |ui| {
+                if button(ui, "New folder", false).clicked() {
+                    st.drive.text.clear();
+                    st.drive.ask = Some(Ask::NewFolder);
+                }
+            });
+        }
+        _ => {
+            if st.web {
+                ui.add_enabled_ui(writable, |ui| {
+                    if button(ui, "Upload", true).clicked() {
+                        transfer::pick_and_upload(&mut st.drive.transfers, name, &dir);
+                    }
+                });
+            }
+        }
+    };
+    let way = |ui: &mut Ui, st: &mut State| {
+        if crumbs(ui, name, &mut st.drive.dir) {
+            st.drive.picked.clear();
+        }
+        if let Some(n) = count {
+            ui.label(raw(trf("Items: {}", &[&n.to_string()]), fs::SM, p.ink3));
+        }
+    };
+    if wide {
+        ui.horizontal(|ui| {
+            way(ui, st);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| (0..6).rev().for_each(|k| part(ui, st, k)));
+        });
+    } else {
+        ui.horizontal(|ui| way(ui, st));
+        ui.horizontal_wrapped(|ui| (0..6).for_each(|k| part(ui, st, k)));
+    }
+}
+
+/// Under the toolbar: uploading from a computer, the selection, and the entries.
+fn files_body(ui: &mut Ui, st: &mut State, name: &str, listed: Option<Value>, writable: bool) {
+    let p = pal(ui);
+    let name = name.to_string();
+    let dir = st.drive.dir.join("/");
     // a computer has paths: typed here, or files dropped on the window
     if !st.web && writable {
         #[cfg(not(target_arch = "wasm32"))]
@@ -361,34 +451,43 @@ fn files(ui: &mut Ui, st: &mut State) {
         #[cfg(target_arch = "wasm32")]
         let dropped: Vec<std::path::PathBuf> = Vec::new();
         let mut send_these = dropped;
-        ui.horizontal(|ui| {
-            text_input(ui, &mut st.drive.local, "Path of a file on this computer, or drop files here", 420.0, false);
-            if button(ui, "Upload", true).clicked() && !st.drive.local.trim().is_empty() {
-                send_these.push(st.drive.local.trim().into());
-                st.drive.local.clear();
-            }
+        panel_row(ui, false, |ui| {
+            ui.horizontal(|ui| {
+                text_input(ui, &mut st.drive.local, "Path of a file on this computer, or drop files here", 420.0, false);
+                if button(ui, "Upload", true).clicked() && !st.drive.local.trim().is_empty() {
+                    send_these.push(st.drive.local.trim().into());
+                    st.drive.local.clear();
+                }
+            });
         });
         if !send_these.is_empty() && !st.sample {
             st.drive.transfers.upload(&st.agent_url, &st.agent_pass, &name, &dir, send_these);
         }
     }
     if let Some(busy) = st.drive.transfers.busy() {
-        muted(ui, &busy);
+        panel_row(ui, false, |ui| muted(ui, &busy));
         ui.ctx().request_repaint_after(Duration::from_millis(500));
     }
-    let Some(v) = listed else { return };
+    let Some(v) = listed else {
+        panel_row(ui, false, |ui| muted(ui, "Loading…"));
+        return;
+    };
     if v["readOnly"] == true {
-        ui.label(rt("Read-only folder", fs::SM, p.warn));
+        panel_row(ui, false, |ui| {
+            ui.label(rt("Read-only folder", fs::SM, p.warn));
+        });
     }
     if v["partial"] == true {
-        ui.label(rt("The folder is very large, only a part of it is shown.", fs::SM, p.warn));
+        panel_row(ui, false, |ui| {
+            ui.label(rt("The folder is very large, only a part of it is shown.", fs::SM, p.warn));
+        });
     }
     let entries = list_of(&v, "entries");
     // what is not listed (hidden again, gone) must not be deleted or moved unseen
     st.drive.picked.retain(|n| entries.iter().any(|e| word(e, "name") == n));
     let picked: Vec<String> = entries.iter().map(|e| word(e, "name").to_string()).filter(|n| st.drive.picked.contains(n)).collect();
     if !picked.is_empty() {
-        ui.horizontal_wrapped(|ui| {
+        panel_row(ui, false, |ui| { ui.horizontal_wrapped(|ui| {
             ui.label(rt(trf("{} selected", &[&picked.len().to_string()]), fs::SM, p.ink2));
             let file = picked.len() == 1 && entries.iter().any(|e| word(e, "name") == picked[0] && e["kind"] == "file");
             if ui.add_enabled_ui(entries.iter().any(|e| e["kind"] == "file" && st.drive.picked.contains(word(e, "name"))), |ui| button(ui, "Download", false)).inner.clicked() && !st.sample {
@@ -426,8 +525,9 @@ fn files(ui: &mut Ui, st: &mut State) {
             if button(ui, "Clear selection", false).clicked() {
                 st.drive.picked.clear();
             }
-        });
+        }); });
     }
+    hline(ui);
     let needle = st.drive.search.to_lowercase();
     let mut shown: Vec<&Value> = entries.iter().filter(|e| word(e, "name").to_lowercase().contains(&needle)).collect();
     let by = st.drive.sort;
@@ -443,7 +543,7 @@ fn files(ui: &mut Ui, st: &mut State) {
         empty_state(ui, Icon::Folder, if needle.is_empty() { "This folder is empty" } else { "No files here match this keyword" }, None);
         return;
     }
-    let widths = [28.0, (ui.available_width() - 320.0).max(160.0), 90.0, 150.0];
+    let widths = [28.0, (ui.available_width() - 292.0).max(160.0), 90.0, 150.0];
     table_header(ui, &[("", widths[0]), ("Name", widths[1]), ("Size", widths[2]), ("Modified", widths[3])]);
     for e in shown {
         let entry = word(e, "name").to_string();
@@ -480,153 +580,80 @@ fn files(ui: &mut Ui, st: &mut State) {
     }
 }
 
-const IDLE: [u64; 7] = [5, 10, 15, 20, 30, 60, 120];
-
-fn wake(ui: &mut Ui, st: &mut State) {
-    let p = pal(ui);
-    title(ui, "Hard disk auto sleep");
-    ui.add_space(6.0);
-    let answer = ask(st, "/api/disks/sleep", Duration::from_secs(30));
-    if let Some(v) = ready(ui, answer) {
-        let now = v["idleMinutes"].as_u64().unwrap_or(10);
-        let mut form = st.drive.sleep.unwrap_or((v["enabled"] == true, IDLE.iter().position(|m| *m >= now).unwrap_or(1)));
-        let before = form;
-        card(ui, |ui| {
-            toggle(ui, &mut form.0, "Sleep when idle");
-            let labels: Vec<String> = IDLE.iter().map(|m| trf("{} min", &[&m.to_string()])).collect();
-            let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
-            ui.horizontal(|ui| {
-                muted(ui, "Idle time before sleep");
-                select(ui, "idle", &mut form.1, &labels, 120.0);
-            });
-            muted(ui, if v["running"] == true { "The service hd-idle is running." } else { "The service hd-idle is not running." });
-            if button(ui, "Save", true).clicked() {
-                send(st, "/api/disks/sleep", json!({"enabled": form.0, "idleMinutes": IDLE[form.1]}), None);
-                st.drive.sleep = None;
-            }
-        });
-        if form != before {
-            st.drive.sleep = Some(form);
-        }
-    }
-    ui.add_space(16.0);
-    title(ui, "Wake log");
-    let answer = ask(st, "/api/disks/wake", Duration::from_secs(10));
-    let Some(v) = ready(ui, answer) else { return };
-    let now = v["now"].as_u64().unwrap_or(0);
-    for d in list_of(&v, "disks") {
-        ui.add_space(6.0);
-        ui.label(raw(word(d, "disk"), fs::BASE, p.ink).strong());
-        if let Some(at) = d["lastIo"].as_u64() {
-            muted(ui, &trf("Last read or write {}", &[&ago(now.saturating_sub(at))]));
-        }
-        if list_of(d, "events").is_empty() {
-            muted(ui, "No wake-ups since start");
-        }
-        for e in list_of(d, "events") {
-            let holders: Vec<&str> = list_of(e, "holders").iter().filter_map(Value::as_str).collect();
-            let mut line = trf("{} read, {} written", &[&size_text(e["readBytes"].as_u64()), &size_text(e["writeBytes"].as_u64())]);
-            if !holders.is_empty() {
-                line = format!("{line} · {}", trf("Used by {}", &[&holders.join(", ")]));
-            }
-            if e["guessed"] == true {
-                line = format!("{line} · {}", tr("estimated"));
-            }
-            if e["ours"] == true {
-                line = format!("{line} · {}", tr("folder size scan"));
-            }
-            ui.horizontal_wrapped(|ui| {
-                ui.label(raw(date(e["at"].as_i64().unwrap_or(0)), fs::SM, p.ink2));
-                ui.label(raw(line, fs::SM, p.ink));
-            });
-        }
-    }
-}
-
-fn smart(ui: &mut Ui, st: &mut State) {
-    let p = pal(ui);
-    let answer = ask(st, "/api/disks", Duration::from_secs(30));
-    let Some(v) = ready(ui, answer) else { return };
-    let names: Vec<&str> = list_of(&v, "disks").iter().map(|d| word(d, "name")).collect();
-    st.drive.disk = st.drive.disk.min(names.len().saturating_sub(1));
-    seg_raw(ui, &mut st.drive.disk, &names);
-    let Some(disk) = names.get(st.drive.disk) else { return };
-    let answer = ask(st, &format!("/api/disks/smart?disk={}", encode(disk)), Duration::from_secs(60));
-    let Some(v) = ready(ui, answer) else { return };
-    ui.add_space(8.0);
-    if let Some(note) = smart_note(word(&v, "state")) {
-        ui.label(rt(note, fs::BASE, p.ink2));
-    }
-    if let Some(at) = v["readAt"].as_i64() {
-        muted(ui, &trf("Read at {}", &[&date(at)]));
-    }
-    if list_of(&v, "attrs").is_empty() {
-        return;
-    }
-    let widths = [(ui.available_width() - 360.0).clamp(180.0, 360.0), 70.0, 70.0, 70.0, 130.0];
-    table_header(ui, &[("Attribute", widths[0]), ("Value", widths[1]), ("Worst", widths[2]), ("Threshold", widths[3]), ("Raw", widths[4])]);
-    for (i, a) in list_of(&v, "attrs").iter().enumerate() {
-        let color = if a["failed"] == true { p.bad } else { p.ink };
-        table_row(ui, i, &widths, |ui, c| {
-            let key = ["name", "value", "worst", "thresh", "raw"][c];
-            let text = a[key].as_str().unwrap_or("—");
-            ui.label(raw(text, fs::SM, color));
-        });
-    }
-}
-
 fn samba(ui: &mut Ui, st: &mut State) {
     let p = pal(ui);
     let answer = ask(st, "/api/samba", Duration::from_secs(10));
-    let Some(v) = ready(ui, answer) else { return };
-    ui.horizontal(|ui| {
-        title(ui, "Network shares");
-        if button(ui, "Add share", true).clicked() {
-            st.drive.share = Share::default();
-            st.drive.ask = Some(Ask::Share);
+    let there = matches!(&answer, Ok(v) if v["available"] != false);
+    let mut add = false;
+    kit::section_head(ui, "Network shares", "", |ui| {
+        if there {
+            add = button(ui, "Add share", true).clicked();
         }
     });
-    let shares = list_of(&v, "shares");
-    if shares.is_empty() {
-        muted(ui, "Nothing is shared yet.");
+    if add {
+        st.drive.share = Share::default();
+        st.drive.ask = Some(Ask::Share);
     }
-    for s in shares {
-        card(ui, |ui| {
+    let known = if there { Vec::new() } else { facts(st).to_vec() };
+    let Some(v) = ready(ui, answer, "Network shares are not available", &known) else { return };
+    let shares = list_of(&v, "shares");
+    let connected = v["sessions"].as_array().map_or_else(|| "—".into(), |s| s.len().to_string());
+    ui.label(raw(trf("{} shared folders / {} connected", &[&shares.len().to_string(), &connected]), fs::BASE, p.ink));
+    ui.add_space(4.0);
+    if shares.is_empty() {
+        card(ui, |ui| empty_state(ui, Icon::Folder, "Nothing is shared yet.", None));
+    } else {
+        panel(ui, |ui| {
+            for (i, s) in shares.iter().enumerate() {
+                panel_row(ui, i == 0, |ui| share_row(ui, st, s));
+            }
+        });
+    }
+    ui.add_space(16.0);
+    kit::section_head(ui, "Connected now", "", |_| {});
+    panel(ui, |ui| {
+        if v["sessions"].is_null() {
+            panel_row(ui, true, |ui| muted(ui, "—"));
+        } else if list_of(&v, "sessions").is_empty() {
+            panel_row(ui, true, |ui| muted(ui, "Nobody is connected."));
+        }
+        for (i, s) in list_of(&v, "sessions").iter().enumerate() {
+            panel_row(ui, i == 0, |ui| {
+                ui.label(raw(word(s, "ip"), fs::BASE, p.ink));
+                ui.label(raw(trf("Connections: {}", &[&s["connections"].as_u64().unwrap_or(0).to_string()]), fs::SM, p.ink3).monospace());
+            });
+        }
+    });
+}
+
+/// Name and kind of access above the path; edit and delete at the right.
+fn share_row(ui: &mut Ui, st: &mut State, s: &Value) {
+    let p = pal(ui);
+    ui.horizontal(|ui| {
+        ui.vertical(|ui| {
+            ui.set_width((ui.available_width() - 150.0).max(120.0));
             ui.horizontal_wrapped(|ui| {
                 ui.label(raw(word(s, "name"), fs::BASE, p.ink).strong());
-                ui.label(raw(word(s, "path"), fs::SM, p.ink2));
                 let access = if s["readOnly"] == true { "Read-only" } else { "Read and write" };
                 badge(ui, access, p.ink2, p.track);
                 if s["guest"] == true {
                     badge(ui, "Guests", p.warn, p.track);
                 }
-                // an empty label would break the line in a wrapped row
-                if !word(s, "users").is_empty() {
-                    ui.label(raw(word(s, "users"), fs::SM, p.ink3));
-                }
-                if button(ui, "Edit", false).clicked() {
-                    st.drive.share = Share { id: word(s, "id").into(), name: word(s, "name").into(), path: word(s, "path").into(), users: word(s, "users").into(), read_only: s["readOnly"] == true, guest: s["guest"] == true };
-                    st.drive.ask = Some(Ask::Share);
-                }
-                if button_as(ui, "Delete", Variant::Danger).clicked() {
-                    st.drive.ask = Some(Ask::Unshare(word(s, "id").into(), word(s, "name").into()));
-                }
             });
+            let users = word(s, "users");
+            let path = if users.is_empty() { word(s, "path").to_string() } else { format!("{} ({users})", word(s, "path")) };
+            ui.add(egui::Label::new(raw(path, fs::SM, p.ink3).monospace()).truncate());
         });
-    }
-    ui.add_space(16.0);
-    title(ui, "Connected now");
-    if v["sessions"].is_null() {
-        muted(ui, "—");
-    } else if list_of(&v, "sessions").is_empty() {
-        muted(ui, "Nobody is connected.");
-    }
-    for s in list_of(&v, "sessions") {
-        ui.horizontal(|ui| {
-            ui.label(raw(word(s, "ip"), fs::BASE, p.ink));
-            ui.label(raw(trf("Connections: {}", &[&s["connections"].as_u64().unwrap_or(0).to_string()]), fs::SM, p.ink3));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if button_as(ui, "Delete", Variant::Danger).clicked() {
+                st.drive.ask = Some(Ask::Unshare(word(s, "id").into(), word(s, "name").into()));
+            }
+            if button(ui, "Edit", false).clicked() {
+                st.drive.share = Share { id: word(s, "id").into(), name: word(s, "name").into(), path: word(s, "path").into(), users: word(s, "users").into(), read_only: s["readOnly"] == true, guest: s["guest"] == true };
+                st.drive.ask = Some(Ask::Share);
+            }
         });
-    }
+    });
 }
 
 /// The new names of a batch: replace a part, or put something in front or behind.
@@ -686,7 +713,7 @@ fn dialogs(ctx: &egui::Context, st: &mut State) {
         Ask::Preview(path) => {
             let answer = ask(st, &format!("/api/files/text?root={}&path={}", encode(&root), encode(&path)), NEVER);
             let (_, close) = modal(ctx, id, 640.0, "Preview", |ui| {
-                if let Some(v) = ready(ui, answer) {
+                if let Some(v) = ready(ui, answer, "No preview", &[]) {
                     ui.label(raw(word(&v, "text"), fs::SM, p.ink).monospace());
                     if v["truncated"] == true {
                         muted(ui, "Only the beginning of the file is shown.");

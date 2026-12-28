@@ -16,7 +16,7 @@ pub fn answer(path: &str) -> Value {
         "/api/disks/usage" => json!({"running": false, "busy": false, "spinning": false, "result": {"total": 610_000_000_000u64, "partial": false, "at": T, "entries": [
             {"name": "Movies", "bytes": 420_000_000_000u64, "dir": true}, {"name": "Photos", "bytes": 180_000_000_000u64, "dir": true}, {"name": "holiday.mp4", "bytes": 1_400_000_000u64, "dir": false}]}}),
         "/api/disks/sleep" => json!({"available": true, "enabled": true, "idleMinutes": 20, "running": true}),
-        "/api/disks/wake" => json!({"now": T + 600, "disks": [{"disk": "sda", "lastIo": T, "events": [{"at": T, "readBytes": 2_400_000, "writeBytes": 0, "holders": ["smbd"]}]}]}),
+        "/api/disks/wake" => json!({"now": T + 600, "disks": [{"disk": "sda", "lastIo": T, "events": [{"at": T, "reads": 120, "writes": 0, "readBytes": 2_400_000, "writeBytes": 0, "holders": ["smbd"]}]}]}),
         "/api/disks/smart" => json!({"state": "active", "readAt": T, "attrs": [
             {"name": "Reallocated_Sector_Ct", "value": "100", "worst": "100", "thresh": "010", "raw": "0"},
             {"name": "Temperature_Celsius", "value": "064", "worst": "052", "thresh": "000", "raw": "36"}]}),
