@@ -507,11 +507,16 @@ fn containers_come_from_the_agent_when_there_is_one() {
     };
     wait(&mut screen, &mut sim, &mut st, "demo-web");
     let restarts = || log.lock().unwrap().iter().filter(|l| l.starts_with("docker restart")).count();
+    // the table has icons only; the details write the buttons out
+    st.docker.open("demo-web");
+    screen.settle(&mut sim, &mut st);
     screen.click(&mut sim, &mut st, "Restart");
     screen.settle(&mut sim, &mut st);
     assert_eq!(restarts(), 0, "one press does nothing");
+    // the dialog is closed: the row keeps the waiting button, written out
+    screen.click(&mut sim, &mut st, "Close");
+    screen.settle(&mut sim, &mut st);
     screen.click(&mut sim, &mut st, "Confirm restart");
-    wait(&mut screen, &mut sim, &mut st, "Restart");
     for _ in 0..500 {
         if restarts() == 1 {
             return;
