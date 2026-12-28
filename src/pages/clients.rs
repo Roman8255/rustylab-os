@@ -154,12 +154,15 @@ fn signal(ui: &mut Ui, dbm: i64) {
     ui.label(raw(format!("{dbm} dBm"), 12.5, color));
 }
 
-/// Lines of one cell, together in the middle of the row.
-fn lines(ui: &mut Ui, right: bool, add: impl FnOnce(&mut Ui)) {
+/// One or two lines of a cell, together in the middle of the row.
+fn lines(ui: &mut Ui, count: usize, right: bool, add: impl FnOnce(&mut Ui)) {
     let align = if right { Align::Max } else { Align::Min };
     let width = ui.available_width();
-    ui.allocate_ui_with_layout(vec2(width, 32.0), Layout::top_down(align), |ui| {
+    let height = if count > 1 { 31.0 } else { 16.0 };
+    ui.allocate_ui_with_layout(vec2(width, height), Layout::top_down(align), |ui| {
         ui.spacing_mut().item_spacing.y = 1.0;
+        // rows inside are as tall as their text, not as a button
+        ui.spacing_mut().interact_size.y = 14.0;
         add(ui);
     });
 }
@@ -331,26 +334,28 @@ fn list(ui: &mut Ui, sim: &mut Sim, st: &mut State, all: &[Value], status: &Valu
                     let (r, _) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::hover());
                     icons::device_glyph(ui.painter(), r, super::router::glyph_of(text(c, "name")), ui.visuals().dark_mode);
                     ui.add_space(6.0);
-                    lines(ui, false, |ui| {
+                    let under = subtitle(c);
+                    lines(ui, if under.is_empty() { 1 } else { 2 }, false, |ui| {
                         ui.horizontal(|ui| {
                             let name = fit(ui, text(c, "name"), 13.0, ui.available_width() - if paused { 70.0 } else { 16.0 });
                             ui.label(raw(name, 13.0, if online { p.ink } else { p.ink3 }).strong());
                             dot(ui, if online { p.ok } else { p.offline });
                             if paused { badge(ui, "Paused", p.bad, p.bad_soft); }
                         });
-                        let under = subtitle(c);
                         if !under.is_empty() { one_line(ui, under, 11.0, p.ink3); }
                     });
                 }
-                Col::Ip => lines(ui, false, |ui| {
+                Col::Ip => lines(ui, if c["static_ip"].is_string() { 2 } else { 1 }, false, |ui| {
                     one_line(ui, Some(text(c, "ip")).filter(|s| !s.is_empty()).unwrap_or("—"), 12.5, p.blue);
                     if c["static_ip"].is_string() { ui.label(rt("Static IP", 11.0, p.ink3)); }
                 }),
-                Col::Uplink => lines(ui, false, |ui| {
+                Col::Uplink => {
                     let (top, under) = uplink(c);
-                    one_line(ui, top, 12.5, p.ink);
-                    if !under.is_empty() { one_line(ui, under, 11.0, p.ink3); }
-                }),
+                    lines(ui, if under.is_empty() { 1 } else { 2 }, false, |ui| {
+                        one_line(ui, top, 12.5, p.ink);
+                        if !under.is_empty() { one_line(ui, under, 11.0, p.ink3); }
+                    });
+                }
                 Col::Signal => match c["wifi"]["signal_dbm"].as_i64() {
                     Some(dbm) => signal(ui, dbm),
                     None => one_line(ui, "—", 12.5, p.ink3),
@@ -358,13 +363,13 @@ fn list(ui: &mut Ui, sim: &mut Sim, st: &mut State, all: &[Value], status: &Valu
                 Col::Rate => match rates(c) {
                     Some((u, d)) => {
                         if let Some(n) = device { sparkline(ui, sim, n); }
-                        lines(ui, false, |ui| { rl(ui, format!("↑ {}", fmt_rate(u)), 12.0, p.up); rl(ui, format!("↓ {}", fmt_rate(d)), 12.0, p.down); });
+                        lines(ui, 2, false, |ui| { rl(ui, format!("↑ {}", fmt_rate(u)), 12.0, p.up); rl(ui, format!("↓ {}", fmt_rate(d)), 12.0, p.down); });
                     }
                     None => one_line(ui, "—", 12.5, p.ink3),
                 },
                 Col::Mac => one_line(ui, mac, 12.0, p.ink2),
-                Col::Total => lines(ui, true, |ui| one_line(ui, c["total_gb"].as_f64().map_or_else(|| "—".into(), |g| fmt_gb(g as f32)), 12.5, p.ink)),
-                Col::Status => lines(ui, true, |ui| {
+                Col::Total => lines(ui, 1, true, |ui| one_line(ui, c["total_gb"].as_f64().map_or_else(|| "—".into(), |g| fmt_gb(g as f32)), 12.5, p.ink)),
+                Col::Status => lines(ui, 1, true, |ui| {
                     if online { badge(ui, "Online", p.ok, p.ok_soft) } else { badge(ui, "Offline", p.ink3, p.subtle) }
                 }),
             });

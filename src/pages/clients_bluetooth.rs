@@ -40,13 +40,13 @@ pub(super) fn show(ui: &mut Ui) {
                     let (r, _) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::hover());
                     icons::device_glyph(ui.painter(), r, kind, ui.visuals().dark_mode);
                     ui.add_space(6.0);
-                    lines(ui, false, |ui| {
+                    lines(ui, 2, false, |ui| {
                         ui.label(rt(name, 13.0, p.ink).strong());
                         one_line(ui, mac, 11.0, p.ink3);
                     });
                 }
                 1 => signal(ui, dbm),
-                _ => lines(ui, true, |ui| {
+                _ => lines(ui, 2, true, |ui| {
                     ui.label(raw(format!("{battery}%"), 12.5, if battery > 50 { p.ink } else { p.warn }));
                     ui.allocate_ui(vec2(80.0, 4.0), |ui| progress(ui, f32::from(battery) / 100.0, if battery > 50 { p.ok } else { p.warn }, 4.0));
                 }),
