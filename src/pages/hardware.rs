@@ -137,7 +137,7 @@ pub fn show(ui: &mut Ui, sim: &mut Sim, st: &mut State, tab: usize) {
             radio_tab(ui, sim, st, &data, &mut act);
         }
     });
-    dialogs(ui, st, &mut act);
+    dialogs(ui, st);
     if let Some(act) = act {
         run(sim, st, act);
     }
@@ -188,6 +188,9 @@ fn socket(ui: &mut Ui, port: &Value, chosen: bool) -> bool {
     let name = word(port, "name");
     let label = if port["wan"] == true && name != "wan" { format!("{name} · WAN") } else { name.to_string() };
     painter.text(pos2(r.center().x, r.bottom() - 10.0), egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(11.5), p.ink);
+    if errors(port).is_some_and(|n| n > 0) {
+        painter.circle_filled(pos2(r.right() - 9.0, r.top() + 9.0), 3.0, p.bad);
+    }
     focus_ring(ui, r, 8.0, &resp);
     resp.clicked()
 }
@@ -474,7 +477,7 @@ fn spectrum(ui: &mut Ui, r: &Value, neighbours: &[Value]) {
 
 // ---- actions
 
-fn dialogs(ui: &mut Ui, st: &mut State, act: &mut Option<Act>) {
+fn dialogs(ui: &mut Ui, st: &mut State) {
     let (title, text, yes) = match &st.hardware.ask {
         Some(Ask::Fan("auto", _)) => ("Change the fan", tr("Give the fan back to the machine?"), "Automatic"),
         Some(Ask::Fan("full", _)) => ("Change the fan", tr("Run the fan at full speed?"), "Full speed"),
@@ -488,16 +491,12 @@ fn dialogs(ui: &mut Ui, st: &mut State, act: &mut Option<Act>) {
     let Some(answer) = answer else { return };
     let Some(ask) = st.hardware.ask.take() else { return };
     if answer {
-        // said yes: `run` sends it
-        *act = Some(Act::Ask(ask));
-        st.hardware.ask = None;
-        send(st, act.take());
+        send(st, ask);
     }
 }
 
 /// Sends what the user said yes to.
-fn send(st: &mut State, act: Option<Act>) {
-    let Some(Act::Ask(ask)) = act else { return };
+fn send(st: &mut State, ask: Ask) {
     if st.sample {
         st.hardware.sample.apply(&ask);
         return;
