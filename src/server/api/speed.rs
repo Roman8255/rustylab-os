@@ -21,6 +21,8 @@ use std::sync::Arc;
 
 const FILE: &str = "etc/rustylab/speed-history.jsonl";
 const KEPT: usize = 100;
+/// Points of a chart kept with a result.
+const TREND: usize = 48;
 /// Most sent for one download request: it is held in the router's memory.
 const DOWN_MAX: usize = 4 << 20;
 
@@ -66,8 +68,11 @@ fn add(sh: &Shared, mode: &str, target: &str, v: &Value) -> Result<(), String> {
     let at = proxy::now();
     let id = all.iter().filter_map(|e| e["id"].as_u64()).max().unwrap_or(0).max(at * 1000) + 1;
     let target: String = target.chars().filter(|c| !c.is_control()).take(80).collect();
+    // the course of the test, for the chart of the result
+    let trend = |k: &str| v[k].as_array().into_iter().flatten().filter_map(Value::as_f64).take(TREND).map(|n| (n * 10.0).round() / 10.0).collect::<Vec<_>>();
     all.push(json!({"id": id, "at": at, "mode": mode, "target": target, "down": down, "up": up,
-        "latency": number("latency", 60_000.0), "jitter": number("jitter", 60_000.0)}));
+        "latency": number("latency", 60_000.0), "jitter": number("jitter", 60_000.0),
+        "trend_down": trend("trend_down"), "trend_up": trend("trend_up")}));
     save(sh, &all);
     Ok(())
 }
@@ -139,10 +144,12 @@ fn run(sh: &Shared, core: &Mihomo, group: &str, node: &str, via: &str) -> Result
     show(Part::Latency, None);
     let latency = core.delay(node, proxy::TEST_URL).map_err(str::to_string)?;
     let mut seen = None;
+    let mut trend = [Vec::new(), Vec::new()];
     let mut measure = |part| {
         show(part, None);
         speedtest::measure_via(&url, part, plan, Some(via), &mut |e| {
             if let speedtest::Event::Progress(part, live) = e {
+                trend[usize::from(part == Part::Upload)].extend(live);
                 show(part, live);
                 if seen != Some(false) {
                     seen = routed(core, &server, group).or(seen);
@@ -156,7 +163,7 @@ fn run(sh: &Shared, core: &Mihomo, group: &str, node: &str, via: &str) -> Result
         return Err(NOT_ROUTED.into());
     }
     let down = down?;
-    Ok(json!({"down": down, "up": up.ok(), "latency": latency, "jitter": null}))
+    Ok(json!({"down": down, "up": up.ok(), "latency": latency, "jitter": null, "trend_down": trend[0], "trend_up": trend[1]}))
 }
 
 fn start(sh: &Arc<Shared>, node: &str) -> Result<(), String> {
