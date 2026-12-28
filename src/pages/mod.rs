@@ -21,6 +21,7 @@ mod router_devices;
 mod router_stats;
 pub mod router_hw;
 pub mod settings;
+pub mod settings_net;
 pub mod speed;
 pub mod timeline;
 pub mod topology;

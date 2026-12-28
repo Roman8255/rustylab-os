@@ -276,6 +276,8 @@ pub fn start(host: Host, password: String, listen: &str) -> Result<(SocketAddr, 
     background(move || api::watch_devices(&devices))?;
     let journal = sh.clone();
     background(move || api::journal::watch(&journal))?;
+    let events = sh.clone();
+    background(move || api::events::watch(&events))?;
     let measuring = sh.clone();
     background(move || measuring.measure_on())?;
     let shared = sh.clone();
