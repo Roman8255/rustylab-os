@@ -26,6 +26,8 @@ md-5 = "0.10"
 base64 = "0.22"
 num-bigint = "0.4"
 getrandom = "0.4"
+# the time of day on this computer, for the charts
+libc = "0.2"
 
 # the window app in a browser (`scripts/build-web.sh`)
 [target.'cfg(target_arch = "wasm32")'.dependencies]
