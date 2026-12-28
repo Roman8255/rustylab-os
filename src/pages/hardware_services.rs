@@ -70,27 +70,37 @@ pub(super) fn card(ui: &mut Ui, view: &mut View, services: Option<&Value>, act: 
             Some(v) => {
                 for s in list(v, "services") {
                     ui.add_space(6.0);
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(egui::RichText::new(word(s, "name")).size(13.0).color(p.ink).strong());
-                        let host = s["host"].as_str().or_else(|| s["mac"].as_str().filter(|m| !m.is_empty())).map_or_else(|| crate::i18n::tr("Gateway"), String::from);
-                        ui.label(raw(format!("{host} · {}:{} {}", word(s, "protocol"), s["port"].as_u64().map_or_else(|| NONE.into(), |p| p.to_string()), word(s, "path")), 12.5, p.ink2));
-                        if let Some(url) = url(s) {
-                            if link(ui, "Open").clicked() {
-                                ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+                    hline(ui);
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        // name over what and where, the actions at the right edge
+                        ui.allocate_ui_with_layout(egui::vec2((ui.available_width() - 190.0).max(120.0), 34.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                            ui.spacing_mut().item_spacing.y = 2.0;
+                            ui.add(egui::Label::new(egui::RichText::new(word(s, "name")).size(13.0).color(p.ink).strong()).truncate());
+                            let host = s["host"].as_str().or_else(|| s["mac"].as_str().filter(|m| !m.is_empty())).map_or_else(|| crate::i18n::tr("Gateway"), String::from);
+                            let port = s["port"].as_u64().map_or_else(|| NONE.into(), |p| p.to_string());
+                            let line = format!("{} / {port}{} · {host}", word(s, "protocol").to_uppercase(), word(s, "path"));
+                            ui.add(egui::Label::new(raw(line, 11.0, p.ink3)).truncate());
+                            if !word(s, "note").is_empty() {
+                                ui.add(egui::Label::new(raw(word(s, "note"), 11.0, p.ink3)).truncate());
                             }
-                        }
-                        if link(ui, "Edit").clicked() {
-                            view.services.open = Some(Form::of(s));
-                        }
-                        if link(ui, "Delete").clicked() {
-                            if let Some(id) = s["id"].as_u64() {
-                                *act = Some(Act::Ask(Ask::Delete(id, word(s, "name").into())));
+                        });
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if link(ui, "Delete").clicked() {
+                                if let Some(id) = s["id"].as_u64() {
+                                    *act = Some(Act::Ask(Ask::Delete(id, word(s, "name").into())));
+                                }
                             }
-                        }
+                            if link(ui, "Edit").clicked() {
+                                view.services.open = Some(Form::of(s));
+                            }
+                            if let Some(url) = url(s) {
+                                if link(ui, "Open").clicked() {
+                                    ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+                                }
+                            }
+                        });
                     });
-                    if !word(s, "note").is_empty() {
-                        ui.label(raw(word(s, "note"), 12.0, p.ink3));
-                    }
                 }
             }
         }

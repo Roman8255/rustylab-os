@@ -183,6 +183,17 @@ fn missing(sim: &Sim, st: &State, data: &Data) -> &'static str {
     }
 }
 
+/// another one.
+fn section<R>(ui: &mut Ui, line: bool, add: impl FnOnce(&mut Ui) -> R) -> R {
+    if line {
+        hline(ui);
+        ui.add_space(12.0);
+    }
+    let r = add(ui);
+    ui.add_space(8.0);
+    r
+}
+
 /// Two columns side by side, one under the other where the page is narrow.
 fn two(ui: &mut Ui, st: &mut State, left: impl FnOnce(&mut Ui, &mut State), right: impl FnOnce(&mut Ui, &mut State)) {
     let gap = 14.0;
@@ -260,7 +271,7 @@ fn trend(ui: &mut Ui, history: Option<&Value>, wan: bool) {
 
 fn cooling(ui: &mut Ui, st: &mut State, status: &Value, sim: &Sim, act: &mut Option<Act>) {
     let (fan, cpu) = (&status["fan"], &status["cpu"]);
-    card(ui, |ui| {
+    section(ui, true, |ui| {
         title(ui, "Cooling & fan");
         ui.add_space(4.0);
         let fitted = fan["available"] == true;
@@ -376,6 +387,15 @@ mod tests {
     fn what_was_not_measured_is_a_dash() {
         let port = json!({"name": "lan1"});
         assert_eq!(whole(&port["rpm"], "rpm"), "—");
+    }
+
+    #[test]
+    fn with_the_agent_the_page_stays_open_before_the_first_reading_of_the_ports() {
+        let mut st = State::default();
+        st.agent.connect("http://127.0.0.1:1", "pw");
+        st.go(crate::Module::Hardware, 0);
+        crate::pages::router::leave_empty_page(&Sim::empty(), &mut st);
+        assert_eq!(st.module, crate::Module::Hardware);
     }
 
     #[test]
