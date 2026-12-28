@@ -536,7 +536,11 @@ fn cell_right(ui: &Ui, rect: Rect, text: &str, size: f32, color: Color32) {
 fn state_badge(ui: &mut Ui, run: Run) {
     let p = pal(ui);
     let (fg, bg) = state_colors(&p, run);
-    badge(ui, state_text(run), fg, bg);
+    // painted, so that a taller row does not stretch it as it would `widgets::badge`
+    let text = tr(state_text(run));
+    let (r, _) = ui.allocate_exact_size(vec2(text_width(ui, &text, 11.0) + 12.0, 19.0), Sense::hover());
+    ui.painter().rect_filled(r, 6.0, bg);
+    ui.painter().text(r.center(), Align2::CENTER_CENTER, text, FontId::proportional(11.0), fg);
 }
 
 /// The network the ports are on, when there is no list of them.
@@ -557,7 +561,10 @@ fn name_cell(ui: &Ui, rect: Rect, r: &Row) {
     let text = Rect::from_min_max(pos2(tile.right() + 12.0, rect.top()), rect.max);
     let mid = rect.center().y;
     cell(ui, Rect::from_min_max(pos2(text.left(), mid - 18.0), pos2(text.right(), mid)), &r.name, 13.5, p.ink);
-    let image = fit(ui, &r.image, 11.0, text.width() - 8.0);
+    // a fixed-width face: count how many letters fit
+    let letter = ui.painter().layout_no_wrap("0".into(), FontId::monospace(11.0), p.ink3).size().x.max(1.0);
+    let room = ((text.width() - 8.0) / letter) as usize;
+    let image = if r.image.chars().count() <= room { r.image.clone() } else { r.image.chars().take(room.saturating_sub(1)).chain(['…']).collect() };
     ui.painter().text(pos2(text.left(), mid + 9.0), Align2::LEFT_CENTER, image, FontId::monospace(11.0), p.ink3);
 }
 
@@ -631,7 +638,7 @@ fn list(ui: &mut Ui, st: &mut State, source: Source, rows: &[&Row], pressed: &mu
         }
         let [name, state, cpu, mem, ports, up, buttons] = split(rect);
         name_cell(ui, name, r);
-        let mut child = ui.new_child(UiBuilder::new().id_salt(("docker_state", &r.name)).max_rect(Rect::from_center_size(state.center(), vec2(state.width(), 20.0))).layout(Layout::left_to_right(Align::Min)));
+        let mut child = ui.new_child(UiBuilder::new().id_salt(("docker_state", &r.name)).max_rect(Rect::from_center_size(state.center(), vec2(state.width(), 19.0))).layout(Layout::left_to_right(Align::Min)));
         state_badge(&mut child, r.run);
         let live = r.run == Run::Running;
         cell_right(ui, cpu, &cpu_text(r.cpu.filter(|_| live)), 12.5, p.ink);
@@ -650,14 +657,15 @@ fn details(ui: &mut Ui, sim: &Sim, st: &mut State, source: Source, r: &Row, pres
     let p = pal(ui);
     let screen = ui.ctx().content_rect().size();
     let phone = screen.x < 600.0;
-    let width = if phone { screen.x - 24.0 } else { (screen.x - 80.0).min(760.0) };
-    let height = if phone { screen.y - 40.0 } else { (screen.y - 80.0).min(660.0) };
+    let width = if phone { screen.x - 48.0 } else { (screen.x - 112.0).min(760.0) };
+    let height = if phone { screen.y - 64.0 } else { (screen.y - 112.0).min(660.0) };
     let caddy = r.name.to_lowercase().contains("caddy");
     if st.docker.tab > 2 && !caddy {
         st.docker.tab = 0;
     }
     let mut close = false;
-    let modal = egui::Modal::new(egui::Id::unique("docker_details")).show(ui.ctx(), |ui| {
+    let frame = egui::Frame::popup(&ui.ctx().global_style()).inner_margin(egui::Margin::same(16));
+    let modal = egui::Modal::new(egui::Id::unique("docker_details")).frame(frame).show(ui.ctx(), |ui| {
         ui.set_width(width);
         ui.set_height(height);
         ui.horizontal(|ui| {
@@ -834,7 +842,10 @@ fn config(ui: &mut Ui, st: &mut State, source: Source, r: &Row) {
     let word = |k: &str| dash(v[k].as_str().unwrap_or(""));
     let row = |ui: &mut Ui, label: &str, value: String| {
         ui.horizontal(|ui| {
-            ui.add_sized(vec2(150.0, 18.0), egui::Label::new(rt(label, 12.5, p.ink3)).truncate());
+            ui.allocate_ui_with_layout(vec2(150.0, 18.0), Layout::left_to_right(Align::Center), |ui| {
+                ui.set_min_width(150.0);
+                ui.add(egui::Label::new(rt(label, 12.5, p.ink3)).truncate());
+            });
             ui.add(egui::Label::new(raw(value, 12.5, p.ink)).wrap());
         });
     };
