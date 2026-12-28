@@ -348,3 +348,22 @@ fn a_stuck_change_is_not_written_again_and_can_be_dismissed() {
     assert!(status(&h).unwrap().manual);
     dismiss(&h, &p.id).unwrap();
 }
+
+/// Nikki's file lies outside `/etc/config` and gets the same care.
+#[test]
+fn nikkis_file_is_applied_and_taken_back_like_the_others() {
+    let (h, f) = router("mixin");
+    put(&h.root, "etc/nikki/mixin.yaml", "old mixin\n");
+    let change = Edit { file: MIXIN.into(), before: "old mixin\n".into(), after: "new mixin\n".into() };
+    let pending = apply(&h, &[change], &["nikki"]).unwrap();
+    assert_eq!(std::fs::read_to_string(h.root.join("etc/nikki/mixin.yaml")).unwrap(), "new mixin\n");
+    assert_eq!(count(&f, "/etc/init.d/nikki restart"), 1);
+    // not a uci file: nothing is asked about unsaved changes of it
+    assert_eq!(count(&f, "uci changes"), 0);
+    // the guard takes it back when nobody keeps it
+    uptime(&h, 1100);
+    recover(&h).unwrap();
+    assert_eq!(current(&h, MIXIN).unwrap(), "old mixin\n");
+    assert!(status(&h).is_none(), "{pending:?}");
+    assert_eq!(count(&f, "/etc/init.d/nikki restart"), 2);
+}

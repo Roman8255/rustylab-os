@@ -1,9 +1,13 @@
-//! the groups and their nodes come from `/etc/rustylab/autopilot.json`:
+//! groups and their nodes come from `/etc/rustylab/autopilot.json`:
 //!
 //! ```json
 //! {"lanes": [{"group": "Proxy", "nodes": ["first choice", "second choice"]}],
 //!  "max_ms": 1500, "every_s": 60, "cooldown_s": 900, "test_url": "https://..."}
 //! ```
+//!
+//! `"hosts": [{"group", "protocols": [...]}]` is the same for one exit with several protocols:
+//! its selector is switched between them, before the lanes that choose between exits are looked
+//! at. Bandwidth probes are opt-in, see `autopilot_warm.rs`.
 //!
 //! Without that file nothing is probed or switched. It starts by only watching.
 //!
@@ -11,6 +15,7 @@
 //! * `POST /api/autopilot/mode` `{"mode": "observe|managed|paused", "token"}` (token for
 //!   `managed`), `/probe` `{}`, `/lock` `{"group","locked"}`
 
+use super::autopilot_warm::{self as warm, Warm};
 use super::proxy::{self, Mihomo, TEST_URL};
 use super::{lock, proxy_traffic, Answer};
 use crate::server::http::Reply;
@@ -38,14 +43,16 @@ pub struct Config {
     pub every_s: u64,
     pub cooldown_s: u64,
     pub test_url: String,
+    pub warm: Option<warm::Config>,
 }
 
 pub fn parse_config(text: &str) -> Option<Config> {
     let v: Value = serde_json::from_str(text).ok()?;
-    let lanes: Vec<(String, Vec<String>)> = v["lanes"].as_array()?.iter().take(LANES)
-        .filter_map(|l| {
+    let list = |k: &str, of: &'static str| v[k].as_array().into_iter().flatten().map(move |l| (l, of));
+    let lanes: Vec<(String, Vec<String>)> = list("hosts", "protocols").chain(list("lanes", "nodes")).take(LANES)
+        .filter_map(|(l, of)| {
             let group = l["group"].as_str().filter(|g| !g.is_empty())?.to_string();
-            let nodes = l["nodes"].as_array().into_iter().flatten().filter_map(Value::as_str).take(NODES).map(String::from).collect();
+            let nodes = l[of].as_array().into_iter().flatten().filter_map(Value::as_str).take(NODES).map(String::from).collect();
             Some((group, nodes))
         })
         .collect();
@@ -57,6 +64,7 @@ pub fn parse_config(text: &str) -> Option<Config> {
         every_s: number("every_s", 60, 15, 3600),
         cooldown_s: number("cooldown_s", 900, 0, 86_400),
         test_url,
+        warm: warm::parse(&v["warm"]),
     })
 }
 
@@ -130,6 +138,7 @@ pub struct Engine {
     probe_now: bool,
     /// Grows with every change by the user; a check that started before it switches nothing.
     round: u64,
+    pub warm: Warm,
 }
 
 impl Engine {
@@ -226,6 +235,7 @@ impl Engine {
         let Ok(text) = host.try_read_bounded(&format!("/{STATE}"), FILE_BYTES) else { return };
         let Ok(v) = serde_json::from_str::<Value>(&text) else { return };
         self.mode = v["mode"].as_str().and_then(Mode::of).unwrap_or_default();
+        self.warm.restore(&v["warm"]);
         for (group, l) in v["lanes"].as_object().into_iter().flatten().take(LANES) {
             let lane = self.lanes.entry(group.clone()).or_default();
             lane.locked = l["locked"] == true;
@@ -236,7 +246,7 @@ impl Engine {
 
     fn save(&self, host: &Host) {
         let lanes: serde_json::Map<String, Value> = self.lanes.iter().map(|(g, l)| (g.clone(), json!({"locked": l.locked, "overridden": l.overridden}))).collect();
-        proxy_traffic::write(host, STATE, &json!({"mode": self.mode.word(), "lanes": lanes, "events": self.events}).to_string());
+        proxy_traffic::write(host, STATE, &json!({"mode": self.mode.word(), "lanes": lanes, "events": self.events, "warm": self.warm.stored()}).to_string());
     }
 }
 
@@ -297,7 +307,16 @@ pub(super) fn tick(sh: &Arc<Shared>, now: u64) {
                 }
             }
         }
+        measure(sh, &cfg, &nodes, now);
         let mut e = lock(&sh.api.proxy.autopilot);
+        if let Some(w) = &cfg.warm {
+            // what answers but gives too little counts as too slow
+            for (n, d) in delays.iter_mut() {
+                if e.warm.slow(n, w, now) {
+                    *d = (*d).max(cfg.max_ms.saturating_add(1));
+                }
+            }
+        }
         // the user, or another check, changed something while the probes ran
         if e.round != round {
             return;
@@ -318,6 +337,29 @@ pub(super) fn tick(sh: &Arc<Shared>, now: u64) {
     }
 }
 
+/// Bandwidth probes of the nodes that are due, while no speed test runs.
+fn measure(sh: &Shared, cfg: &Config, nodes: &[String], now: u64) {
+    let Some(w) = &cfg.warm else { return };
+    for node in nodes {
+        let Some(port) = w.ports.get(node) else { continue };
+        if sh.speed.lock().unwrap_or_else(|e| e.into_inner()).running.is_some() {
+            return;
+        }
+        {
+            let mut e = lock(&sh.api.proxy.autopilot);
+            if !e.warm.reserve(node, w, now) {
+                continue;
+            }
+            // on disk before the bytes are used
+            e.save(&sh.host);
+        }
+        let (used, sample) = warm::probe(sh, &w.url, *port);
+        let mut e = lock(&sh.api.proxy.autopilot);
+        e.warm.result(node, used, sample, w, now);
+        e.save(&sh.host);
+    }
+}
+
 fn snapshot(sh: &Shared) -> Value {
     let cfg = config(&sh.host);
     let mut e = lock(&sh.api.proxy.autopilot);
@@ -335,7 +377,10 @@ fn snapshot(sh: &Shared) -> Value {
         ev
     }).collect();
     json!({"available": true, "configured": cfg.is_some(), "mode": e.mode.word(), "lanes": lanes, "events": events,
-        "checked_s": (e.checked > 0).then(|| now.saturating_sub(e.checked))})
+        "checked_s": (e.checked > 0).then(|| now.saturating_sub(e.checked)),
+        "warm": cfg.as_ref().and_then(|c| c.warm.as_ref()).map(|w| json!({"used": e.warm.used, "budget": w.budget,
+            "nodes": w.ports.keys().map(|n| { let s = e.warm.nodes.get(n).cloned().unwrap_or_default();
+                json!({"name": n, "ttfb_ms": s.ttfb_ms, "mbps": s.mbps, "slow": e.warm.slow(n, w, now)}) }).collect::<Vec<_>>()}))})
 }
 
 pub(super) fn get(sh: &Shared, path: &str) -> Option<Answer> {
