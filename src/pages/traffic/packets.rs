@@ -1,5 +1,5 @@
 //! The "Packets" tab: list, detail tree and hex view.
-use super::{follow, source_bar, txt, Selected, TrafficState, ROW_H};
+use super::{follow, source_bar, txt, Selected, Source, TrafficState, BIG_STORE, ROW_H};
 use crate::i18n::{tr, trf};
 use crate::theme::{pal, Pal};
 use crate::traffic::filter::{narrowed, Filter};
@@ -9,11 +9,13 @@ use crate::widgets::*;
 use crate::State;
 use egui::{pos2, vec2, Align, Align2, Color32, FontId, Frame, Key, Layout, Margin, Modifiers, Rect, ScrollArea, Sense, TextEdit, Ui};
 
+const TYPING_PAUSE: std::time::Duration = std::time::Duration::from_millis(400);
+
 impl TrafficState {
     /// Re-reads the filter text and brings `shown` up to date. Returns how many
     /// rows left the top of the list because the store dropped their packets.
     fn refresh_shown(&mut self) -> usize {
-        if self.filter_text != self.applied_text {
+        if self.filter_text != self.applied_text && !self.still_typing() {
             self.applied_text = self.filter_text.clone();
             match Filter::parse(&self.filter_text) {
                 Ok(f) => {
@@ -38,6 +40,21 @@ impl TrafficState {
         }
         self.scanned = packets.back().map_or(self.scanned, |p| p.seq + 1);
         gone
+    }
+
+    /// Matching a field filter against a very long list takes a moment: there it waits for
+    /// a pause in the typing instead of stalling every letter.
+    fn still_typing(&mut self) -> bool {
+        if self.store.packets().len() <= BIG_STORE {
+            return false;
+        }
+        match &self.typed {
+            Some((text, at)) if *text == self.filter_text => at.elapsed() < TYPING_PAUSE,
+            _ => {
+                self.typed = Some((self.filter_text.clone(), crate::clock::Instant::now()));
+                true
+            }
+        }
     }
 
     pub(super) fn packet(&self, seq: u64) -> Option<&Packet> {
@@ -95,38 +112,62 @@ pub(super) fn packets(ui: &mut Ui, st: &mut State) {
         let web = st.web;
         let t = &mut st.traffic;
         let gone = t.refresh_shown();
+        if t.filter_text != t.applied_text {
+            ui.ctx().request_repaint_after(TYPING_PAUSE);
+        }
         t.arrow_keys(ui);
+        ui.add_space(4.0);
+        counters(ui, t, p);
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
             // fields as tall as the button beside them
             ui.spacing_mut().interact_size.y = 32.0;
-            ui.add(TextEdit::singleline(&mut t.filter_text).hint_text(tr("Display filter, e.g. dns or port 443")).desired_width((ui.available_width() - 420.0).clamp(220.0, 460.0)).align(egui::Align2::LEFT_CENTER));
+            ui.add(TextEdit::singleline(&mut t.filter_text).hint_text(tr("Display filter, e.g. dns or port 443")).desired_width((ui.available_width() - 40.0).clamp(220.0, 640.0)).align(egui::Align2::LEFT_CENTER));
             // a browser chooses itself where a download goes
             if !web {
                 ui.add(TextEdit::singleline(&mut t.save_path).hint_text(tr("Save to file, e.g. ~/capture.pcap")).desired_width(220.0).align(egui::Align2::LEFT_CENTER));
             }
             if button(ui, "Save as .pcap", false).clicked() {
-                t.save_file();
+                t.save_file(false);
             }
         });
         ui.horizontal_wrapped(|ui| {
-            ui.label(txt(trf("{} of {} packets", &[&t.shown.len().to_string(), &t.store.packets().len().to_string()]), 12.0, p.ink3));
-            if t.store.dropped() > 0 {
-                ui.label(txt(trf("{} older packets dropped", &[&t.store.dropped().to_string()]), 12.0, p.ink3));
+            for (label, term) in CHIPS {
+                if chip(ui, label, t.filter_text.trim() == term, p) {
+                    t.filter_text = term.to_string();
+                }
             }
-            if let Some(e) = &t.filter_error {
-                ui.label(txt(trf("Filter not applied: {}", &[&tr(e)]), 12.0, p.bad));
-            }
-            if let Some(n) = &t.note {
-                ui.label(txt(n.text.clone(), 12.0, if n.bad { p.bad } else { p.ok }));
+            ui.add_space(8.0);
+            if link(ui, "Filter help").clicked() {
+                t.filter_help = !t.filter_help;
             }
             if (t.selected.is_some() || !t.at_end) && !t.shown.is_empty() && link(ui, "Jump to newest").clicked() {
                 t.selected = None;
                 t.mark = None;
                 t.jump = true;
             }
-            if link(ui, "Filter help").clicked() {
-                t.filter_help = !t.filter_help;
+            ui.add_space(8.0);
+            ui.spacing_mut().interact_size.y = 32.0;
+            // a browser chooses itself where a download goes
+            if !web {
+                ui.add(TextEdit::singleline(&mut t.save_path).hint_text(tr("Save to file, e.g. ~/capture.pcap")).desired_width(240.0).align(egui::Align2::LEFT_CENTER));
+            }
+            if button(ui, "Save as .pcap", false).clicked() {
+                t.save_file(false);
+            }
+            if !t.filter_text.trim().is_empty() && button(ui, "Save shown as .pcap", false).clicked() {
+                t.save_file(true);
+            }
+            if button(ui, "Export shown (CSV)", false).clicked() {
+                t.export_packets();
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            if let Some(e) = &t.filter_error {
+                ui.label(txt(trf("Filter not applied: {}", &[&tr(e)]), 12.0, p.bad));
+            }
+            if let Some(n) = &t.note {
+                ui.label(txt(n.text.clone(), 12.0, if n.bad { p.bad } else { p.ok }));
             }
         });
         if t.filter_help {
@@ -141,6 +182,43 @@ pub(super) fn packets(ui: &mut Ui, st: &mut State) {
         if t.selected.is_some() {
             hline(ui);
             details(ui, t);
+        }
+    });
+}
+
+/// Ready-made filters: the label and what it puts into the filter field.
+const CHIPS: [(&str, &str); 7] = [("All", ""), ("DNS", "dns"), ("TLS", "tls"), ("HTTP", "http"), ("QUIC", "quic"), ("ARP", "arp"), ("Problems", "problem")];
+
+fn chip(ui: &mut egui::Ui, label: &str, on: bool, p: &'static Pal) -> bool {
+    let (fg, bg) = if on { (p.blue, p.blue_soft) } else { (p.ink2, p.track) };
+    let text = egui::RichText::new(tr(label)).size(12.0).color(fg);
+    let b = egui::Button::new(text).fill(bg).stroke(egui::Stroke::NONE).corner_radius(egui::CornerRadius::same(12)).min_size(vec2(0.0, 24.0));
+    ui.add(b).on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+}
+
+/// How much there is, and what is missing.
+fn counters(ui: &mut Ui, t: &TrafficState, p: &'static Pal) {
+    let kept = t.store.packets().len();
+    let mut items = vec![
+        ("Packets", kept.to_string(), p.ink),
+        ("Shown", t.shown.len().to_string(), p.ink),
+        ("Traffic", super::fmt_bytes(t.store.wire_bytes()), p.ink),
+        ("Memory", super::fmt_bytes(t.store.memory() as u64), p.ink),
+    ];
+    if t.store.dropped() > 0 {
+        items.push(("Old packets dropped", t.store.dropped().to_string(), p.warn));
+    }
+    if t.refused > 0 && t.source != Source::File {
+        items.push(("Not taken in", t.refused.to_string(), p.bad));
+    }
+    ui.horizontal_wrapped(|ui| {
+        for (name, value, color) in items {
+            Frame::new().fill(p.surface).stroke(egui::Stroke::new(1.0, p.hairline)).corner_radius(egui::CornerRadius::same(10)).inner_margin(Margin::symmetric(12, 6)).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(txt(tr(name), 11.5, p.ink3));
+                    ui.label(txt(value, 14.0, color).strong());
+                });
+            });
         }
     });
 }
@@ -193,6 +271,31 @@ fn proto_color(p: &Pal, proto: Proto) -> Color32 {
     }
 }
 
+fn with_port(address: String, port: Option<u16>) -> String {
+    match port {
+        Some(n) if address.contains(':') && address.parse::<std::net::Ipv6Addr>().is_ok() => format!("[{address}]:{n}"),
+        Some(n) => format!("{address}:{n}"),
+        None => address,
+    }
+}
+
+/// Everything known about one packet, as text for the clipboard.
+fn as_text(pk: &Packet, layers: &[Layer]) -> String {
+    let mut out = format!("#{} {} -> {} {} {} B\n{}\n", pk.seq, pk.d.src(), pk.d.dst(), pk.d.proto.label(), pk.raw.orig_len, pk.d.info);
+    for l in layers {
+        out.push_str(&format!("\n{}\n", l.name));
+        for f in &l.fields {
+            out.push_str(&format!("  {}: {}\n", f.name, f.value));
+        }
+    }
+    out.push('\n');
+    for (i, line) in pk.raw.data.chunks(16).enumerate() {
+        let (bytes, ascii) = hex_cells(line, 16);
+        out.push_str(&format!("{:04x}  {bytes} {ascii}\n", i * 16));
+    }
+    out
+}
+
 fn table(ui: &mut Ui, t: &mut TrafficState, gone: usize, height: f32, p: &'static Pal) {
     let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::hover());
     let names = ["No.", "Time", "Source", "Destination", "Protocol", "Length", "Info"].map(tr);
@@ -240,10 +343,17 @@ fn table(ui: &mut Ui, t: &mut TrafficState, gone: usize, height: f32, p: &'stati
                 ui.painter().rect_filled(rect, 5.0, if on { p.selected } else { p.hover });
             } else if pk.d.problem {
                 ui.painter().rect_filled(rect, 5.0, p.bad_soft);
+            } else if i % 2 == 1 {
+                ui.painter().rect_filled(rect, 5.0, p.hover.gamma_multiply(0.5));
             }
+            let widths = columns(rect.width());
+            let left = rect.left() + widths.iter().take(4).sum::<f32>();
+            let color = proto_color(p, pk.d.proto);
+            let pill = Rect::from_min_size(pos2(left, rect.top() + 2.0), vec2(widths[4] - 12.0, rect.height() - 4.0));
+            ui.painter().rect_filled(pill, 8.0, color.gamma_multiply(0.13));
             let info = if pk.d.problem { p.bad } else { p.ink2 };
             let time = format!("{:.6}", pk.raw.ts_us.saturating_sub(start) as f64 / 1e6);
-            let (no, src, dst, len) = (pk.seq.to_string(), pk.d.src(), pk.d.dst(), pk.raw.orig_len.to_string());
+            let (no, src, dst, len) = (pk.seq.to_string(), with_port(pk.d.src(), pk.d.src_port), with_port(pk.d.dst(), pk.d.dst_port), pk.raw.orig_len.to_string());
             row_texts(ui, rect, [(&no, p.ink3), (&time, p.ink2), (&src, p.ink), (&dst, p.ink), (pk.d.proto.label(), proto_color(p, pk.d.proto)), (&len, p.ink2), (&pk.d.info, info)], 12.5);
             if resp.clicked() {
                 clicked = Some((on, pk.seq));
@@ -275,6 +385,10 @@ fn details(ui: &mut Ui, t: &mut TrafficState) {
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             close = link(ui, "Close").clicked();
+            ui.add_space(8.0);
+            if link(ui, "Copy").clicked() {
+                ui.ctx().copy_text(as_text(pk, &sel.layers));
+            }
             if follow::ends(pk).is_some() {
                 ui.add_space(8.0);
                 open_stream = link(ui, "Follow stream").clicked();
@@ -412,6 +526,26 @@ mod tests {
         let selected = t.packet(1).map(Selected::new).expect("first packet");
         assert_eq!(selected.layers.first().map(|l| l.name), Some("Ethernet"));
         assert_eq!(selected.layers, crate::traffic::dissect::layers(&selected.packet.raw.data));
+    }
+
+    #[test]
+    fn a_packet_copies_as_text_and_ports_read_well() {
+        let mut t = TrafficState::default();
+        for raw in crate::traffic::sample::packets(1_000_000_000, 1_001_000_000) {
+            t.push(raw);
+        }
+        let s = t.packet(1).map(Selected::new).expect("first packet");
+        let text = as_text(&s.packet, &s.layers);
+        assert!(text.contains("Ethernet") && text.contains("0000  "), "{text}");
+        assert_eq!(with_port("192.0.2.1".into(), Some(80)), "192.0.2.1:80");
+        assert_eq!(with_port("2001:db8::1".into(), Some(80)), "[2001:db8::1]:80");
+        assert_eq!(with_port("02:00:00:00:00:01".into(), None), "02:00:00:00:00:01");
+        for (_, term) in CHIPS {
+            assert!(Filter::parse(term).is_ok());
+        }
+        assert!(Filter::parse("problem").is_ok_and(|f| t.store.packets().iter().all(|p| f.matches(p) == p.d.problem)));
+        let csv = crate::traffic::insight::packets_csv(t.store.packets().iter());
+        assert_eq!(csv.lines().count(), t.store.packets().len() + 1);
     }
 
     #[test]

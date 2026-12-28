@@ -104,11 +104,29 @@ fn cost(raw: &RawPacket, d: &Decoded) -> usize {
     [d.src_mac.capacity(), d.dst_mac.capacity(), d.info.capacity(), name].into_iter().fold(raw.data.capacity(), usize::saturating_add)
 }
 
+/// When the oldest packets make room for new ones; `MAX` means never.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limits {
+    pub packets: usize,
+    /// Memory of the kept packets, see [`Store::memory`].
+    pub memory: usize,
+    /// Against the time of the newest packet.
+    pub age_us: u64,
+}
+
+impl Limits {
+    pub const NONE: Limits = Limits { packets: usize::MAX, memory: usize::MAX, age_us: u64::MAX };
+}
+
 pub struct Store {
     packets: VecDeque<Packet>,
     next_seq: u64,
     max_packets: usize,
     max_bytes: usize,
+    max_memory: usize,
+    max_age_us: u64,
+    /// Bytes on the wire of the kept packets.
+    wire: u64,
     /// The sum of [`cost`] over the kept packets.
     bytes: usize,
     dropped: u64,
@@ -139,6 +157,9 @@ impl Store {
             next_seq: 1,
             max_packets,
             max_bytes,
+            max_memory: usize::MAX,
+            max_age_us: u64::MAX,
+            wire: 0,
             bytes: 0,
             dropped: 0,
             names: Names::new(),
@@ -189,14 +210,41 @@ impl Store {
             }
         }
         self.bytes = self.bytes.saturating_add(cost(&raw, &d));
+        self.wire = self.wire.saturating_add(u64::from(raw.orig_len));
         self.packets.push_back(Packet { seq, raw, d });
-        while self.packets.len() > self.max_packets || self.bytes > self.max_bytes {
-            let Some(old) = self.packets.pop_front() else { break };
-            self.bytes = self.bytes.saturating_sub(cost(&old.raw, &old.d));
-            self.dropped += 1;
-        }
+        self.trim();
         seq
     }
+    fn trim(&mut self) {
+        let newest = self.packets.back().map_or(0, |p| p.raw.ts_us);
+        while let Some(first) = self.packets.front() {
+            let over = self.packets.len() > self.max_packets
+                || self.bytes > self.max_bytes
+                || self.memory() > self.max_memory
+                || newest.saturating_sub(first.raw.ts_us) > self.max_age_us;
+            if !over {
+                break;
+            }
+            let Some(old) = self.packets.pop_front() else { break };
+            self.bytes = self.bytes.saturating_sub(cost(&old.raw, &old.d));
+            self.wire = self.wire.saturating_sub(u64::from(old.raw.orig_len));
+            self.dropped += 1;
+        }
+    }
+    /// Replaces the limits; what is over them goes at once. `clear` keeps them.
+    pub fn set_limits(&mut self, l: Limits) {
+        let now = (self.max_packets, self.max_bytes, self.max_memory, self.max_age_us);
+        if now != (l.packets, usize::MAX, l.memory, l.age_us) {
+            (self.max_packets, self.max_bytes, self.max_memory, self.max_age_us) = (l.packets, usize::MAX, l.memory, l.age_us);
+            self.trim();
+        }
+    }
+    /// What the kept packets take: their bytes, decoded text and records.
+    pub fn memory(&self) -> usize {
+        self.bytes.saturating_add(self.packets.len().saturating_mul(std::mem::size_of::<Packet>()))
+    }
+    /// Bytes on the wire of the kept packets.
+    pub fn wire_bytes(&self) -> u64 { self.wire }
     fn at_home(&self, ip: IpAddr) -> bool {
         is_home(ip, &self.lan6) || prefix(ip).is_some_and(|p| self.home.contains(&p))
     }
@@ -209,6 +257,7 @@ impl Store {
     pub fn clear(&mut self) {
         self.packets.clear();
         self.bytes = 0;
+        self.wire = 0;
         self.dropped = 0;
         self.names.clear();
         self.flow_names.clear();
@@ -393,6 +442,28 @@ mod tests {
         let mut none = Store::new(0, 0);
         none.insert(raw(60), Decoded::default());
         assert!(none.packets().is_empty() && none.get(1).is_none());
+    }
+
+    #[test]
+    fn chosen_limits_trim_at_once_and_none_keeps_everything() {
+        let mut s = Store::new(2, 1000);
+        s.set_limits(Limits::NONE);
+        for i in 0..6000u64 {
+            s.insert(RawPacket { ts_us: i * 1_000_000, orig_len: 100, data: vec![0; 10] }, Decoded::default());
+        }
+        assert_eq!((s.packets().len(), s.dropped(), s.wire_bytes()), (6000, 0, 600_000));
+        s.set_limits(Limits { age_us: 100_000_000, ..Limits::NONE });
+        assert_eq!((s.packets().len(), s.dropped()), (101, 5899));
+        s.set_limits(Limits { packets: 10, ..Limits::NONE });
+        assert_eq!((s.packets().len(), s.wire_bytes()), (10, 1000));
+        let room = s.memory() / 2;
+        s.set_limits(Limits { memory: room, ..Limits::NONE });
+        assert_eq!(s.packets().len(), 5);
+        s.clear();
+        for _ in 0..50 {
+            s.insert(raw(60), Decoded::default());
+        }
+        assert!(s.memory() <= room, "clear keeps the limits");
     }
 
     #[test]

@@ -11,9 +11,9 @@ use crate::sim::Sim;
 use crate::theme::pal;
 use crate::traffic::capture::Preset;
 use crate::traffic::filter::Filter;
-use crate::traffic::flows::{self, DeviceActivity, Store};
+use crate::traffic::flows::{self, DeviceActivity, Limits, Store};
 use crate::traffic::remote::{Remote, RemoteCmd, RemoteMsg};
-use crate::traffic::{conntrack, dissect, pcap, sample, Flow, Layer, Packet, RawPacket};
+use crate::traffic::{conntrack, dissect, pcap, sample, Flow, Layer, Packet, Proto, RawPacket};
 use crate::widgets::*;
 use crate::State;
 use connections::connections;
@@ -29,14 +29,16 @@ native! {
 
 /// How much sample traffic is already there when the page is first opened.
 const SAMPLE_BACKLOG_US: u64 = 30_000_000;
-/// Most packets taken from one pcap file (the store keeps no more than this).
-const FILE_PACKETS: usize = 5000;
 /// Larger files are refused: the whole file is read into memory.
 const FILE_BYTES: u64 = 64 << 20;
 const ROW_H: f32 = 22.0;
-/// Limits of what waits while the app is paused: as much as the store itself keeps.
-const HELD_PACKETS: usize = 5000;
-const HELD_BYTES: usize = 8 << 20;
+/// Memory the kept and waiting packets may take before the page takes no more. Nothing is
+/// removed to get under it; a browser tab has far less room than a program.
+const CEILING: usize = if cfg!(target_arch = "wasm32") { 768 << 20 } else { 2 << 30 };
+/// Above this many packets the connections are worked out at most once a second.
+const BIG_STORE: usize = 20_000;
+/// What "when to drop old packets" offers; the names are saved in the settings.
+pub(crate) const KEEP: [(&str, &str); 4] = [("never", "Never"), ("packets", "After a number of packets"), ("mb", "Above a size in MB"), ("minutes", "After a number of minutes")];
 /// The name a browser saves the packets under, as the agent's own download is called.
 #[cfg(target_arch = "wasm32")]
 const DOWNLOAD: &str = "rustylab.pcap";
@@ -89,6 +91,15 @@ pub struct TrafficState {
     /// The agent's packets that arrived while paused, oldest first.
     held: VecDeque<RawPacket>,
     held_bytes: usize,
+    /// When to drop old packets: index into `KEEP` and its number.
+    pub(crate) keep_kind: usize,
+    pub(crate) keep_value: u64,
+    /// The number as it is being typed; applied with Enter or when the field is left.
+    keep_text: Option<String>,
+    /// Packets not taken in because the memory limit was reached.
+    refused: u64,
+    /// Lower than `CEILING` in tests only; 0 means `CEILING`.
+    ceiling: usize,
     /// Agent packets that are gone: dropped there or here before they could be shown.
     lost: u64,
     /// Index into `PRESETS`.
@@ -101,6 +112,8 @@ pub struct TrafficState {
     note: Option<Note>,
     filter_text: String,
     applied_text: String,
+    /// What was last seen in the field of a long list, and when it changed.
+    typed: Option<(String, crate::clock::Instant)>,
     filter: Filter,
     filter_error: Option<String>,
     /// The filter examples are shown.
@@ -144,6 +157,8 @@ struct FlowCache {
     key: (u64, usize, u64, Vec<Ipv6Addr>),
     flows: Vec<Flow>,
     devices: Vec<DeviceActivity>,
+    protocols: Vec<(Proto, u64, u64)>,
+    at: crate::clock::Instant,
 }
 
 /// The kernel's connection table of the connected router, if it sends one.
@@ -172,7 +187,7 @@ fn parse_file(data: &[u8]) -> Result<Vec<RawPacket>, String> {
     if data.len() as u64 > FILE_BYTES {
         return Err(tr("The file is larger than 64 MB."));
     }
-    pcap::from_bytes(data, FILE_PACKETS).map_err(|e| tr(&e))
+    pcap::from_bytes(data, usize::MAX).map_err(|e| tr(&e))
 }
 
 native! {
@@ -204,6 +219,7 @@ impl TrafficState {
         self.held.clear();
         self.held_bytes = 0;
         self.lost = 0;
+        self.refused = 0;
         self.shown.clear();
         self.scanned = 0;
         self.selected = None;
@@ -236,16 +252,68 @@ impl TrafficState {
         }
     }
 
+    /// When old packets go. An opened file is always kept whole.
+    fn limits(&self) -> Limits {
+        let n = usize::try_from(self.keep_value).unwrap_or(usize::MAX);
+        match KEEP.get(self.keep_kind).map(|k| k.0) {
+            _ if self.source == Source::File || n == 0 => Limits::NONE,
+            Some("packets") => Limits { packets: n, ..Limits::NONE },
+            Some("mb") => Limits { memory: n.saturating_mul(1 << 20), ..Limits::NONE },
+            Some("minutes") => Limits { age_us: self.keep_value.saturating_mul(60_000_000), ..Limits::NONE },
+            _ => Limits::NONE,
+        }
+    }
+
+    /// A starting number for a newly chosen kind of limit: the usual one, but never less than
+    /// what is there now, so that choosing alone removes nothing.
+    fn fitting_keep(&self, kind: usize) -> u64 {
+        let packets = self.store.packets();
+        match KEEP.get(kind).map(|k| k.0) {
+            Some("packets") => 100_000.max(packets.len() as u64),
+            Some("mb") => 500.max((self.store.memory() as u64).div_ceil(1 << 20)),
+            Some("minutes") => {
+                let oldest = packets.iter().map(|p| p.raw.ts_us).min().unwrap_or(0);
+                let newest = packets.iter().map(|p| p.raw.ts_us).max().unwrap_or(0);
+                30.max((newest - oldest).div_ceil(60_000_000))
+            }
+            _ => 0,
+        }
+    }
+
+    fn held_memory(&self) -> usize {
+        self.held_bytes + self.held.len() * std::mem::size_of::<RawPacket>()
+    }
+
+    fn ceiling(&self) -> usize {
+        if self.ceiling == 0 { CEILING } else { self.ceiling }
+    }
+
+    /// No room for more packets.
+    pub(crate) fn full(&self) -> bool {
+        self.store.memory().saturating_add(self.held_memory()) >= self.ceiling()
+    }
+
     fn push(&mut self, raw: RawPacket) {
+        self.store.set_limits(self.limits());
+        if self.full() {
+            self.refused += 1;
+            return;
+        }
         self.start_us.get_or_insert(raw.ts_us);
         self.store.push(raw);
     }
 
-    /// Keeps a packet for later; the oldest ones make room and are counted as lost.
+    /// Keeps a packet for later. Under a chosen limit the oldest ones make room and are
+    /// counted as lost.
     fn hold(&mut self, raw: RawPacket) {
+        if self.full() {
+            self.refused += 1;
+            return;
+        }
         self.held_bytes += raw.data.len();
         self.held.push_back(raw);
-        while self.held.len() > HELD_PACKETS || self.held_bytes > HELD_BYTES {
+        let l = self.limits();
+        while self.held.len() > l.packets || self.held_memory() > l.memory {
             let Some(old) = self.held.pop_front() else { break };
             self.held_bytes -= old.data.len();
             self.lost += 1;
@@ -266,7 +334,8 @@ impl TrafficState {
             let result = data.map_err(|e| tr(&e)).and_then(|d| parse_file(&d));
             self.opened(name, result);
         }
-        if self.source == Source::Sample {
+        self.store.set_limits(self.limits());
+        if self.source == Source::Sample && !self.full() {
             let now = (sim.time.max(0.0) * 1e6) as u64;
             let oldest = now.saturating_sub(SAMPLE_BACKLOG_US);
             let from = match self.sample_until {
@@ -321,6 +390,11 @@ impl TrafficState {
                 }
             }
         }
+        // Better to stop than to throw away what was asked to be kept.
+        if self.full() && self.link.running {
+            self.link.running = false;
+            self.command(RemoteCmd::Stop);
+        }
     }
 
     /// A file handed over by a drop or the browser's dialog. What is shown stays when it
@@ -373,7 +447,7 @@ impl TrafficState {
                     self.push(raw);
                 }
                 let kept = self.store.packets().len();
-                let text = if n >= FILE_PACKETS || kept < n {
+                let text = if kept < n {
                     trf("Only {} packets of the file are kept.", &[&kept.to_string()])
                 } else {
                     trf("Opened {} packets.", &[&n.to_string()])
@@ -389,14 +463,51 @@ impl TrafficState {
         }
     }
 
+    /// All kept packets, or those the filter shows.
+    fn to_save(&self, shown: bool) -> Vec<&Packet> {
+        if shown {
+            self.shown.iter().filter_map(|&seq| self.packet(seq)).collect()
+        } else {
+            self.store.packets().iter().collect()
+        }
+    }
+
+    /// The shown packets as a table. A computer writes it beside the typed path, as `.csv`.
+    fn export_packets(&mut self) {
+        let list = self.to_save(true);
+        if list.is_empty() {
+            self.note = Some(Note { text: tr("There are no packets to save."), bad: true });
+            return;
+        }
+        let csv = crate::traffic::insight::packets_csv(list.into_iter());
+        #[cfg(target_arch = "wasm32")]
+        let note = match crate::webapp::files::download("packets.csv", "text/csv;charset=utf-8", csv.as_bytes()) {
+            Ok(()) => Note { text: trf("Exported to {}", &["packets.csv"]), bad: false },
+            Err(e) => Note { text: trf("Could not save: {}", &[&tr(&e)]), bad: true },
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let note = if self.save_path.trim().is_empty() {
+            Note { text: tr("Type where to save the file first."), bad: true }
+        } else {
+            let path = expand_home(self.save_path.trim()).with_extension("csv");
+            let shown = path.display().to_string();
+            match crate::traffic::insight::write_new(&path, &csv) {
+                Ok(()) => Note { text: trf("Exported to {}", &[&shown]), bad: false },
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Note { text: tr("That file already exists. Choose another name."), bad: true },
+                Err(e) => Note { text: trf("Could not save: {}", &[&e.to_string()]), bad: true },
+            }
+        };
+        self.note = Some(note);
+    }
+
     /// Downloads the kept packets.
     #[cfg(target_arch = "wasm32")]
-    fn save_file(&mut self) {
-        let n = self.store.packets().len();
+    fn save_file(&mut self, shown: bool) {
+        let n = self.to_save(shown).len();
         self.note = Some(if n == 0 {
             Note { text: tr("There are no packets to save."), bad: true }
         } else {
-            let bytes = pcap::to_bytes(self.store.packets().iter().map(|p| &p.raw));
+            let bytes = pcap::to_bytes(self.to_save(shown).into_iter().map(|p| &p.raw));
             match crate::webapp::files::download(DOWNLOAD, "application/vnd.tcpdump.pcap", &bytes) {
                 Ok(()) => Note { text: trf("Downloading {} packets as {}", &[&n.to_string(), DOWNLOAD]), bad: false },
                 Err(e) => Note { text: trf("Could not save: {}", &[&tr(&e)]), bad: true },
@@ -406,15 +517,15 @@ impl TrafficState {
 
     /// Writes the kept packets; an existing file is never overwritten.
     #[cfg(not(target_arch = "wasm32"))]
-    fn save_file(&mut self) {
+    fn save_file(&mut self, shown: bool) {
         let path = self.save_path.trim().to_string();
-        let n = self.store.packets().len();
+        let n = self.to_save(shown).len();
         self.note = Some(if path.is_empty() {
             Note { text: tr("Type where to save the file first."), bad: true }
         } else if n == 0 {
             Note { text: tr("There are no packets to save."), bad: true }
         } else {
-            let bytes = pcap::to_bytes(self.store.packets().iter().map(|p| &p.raw));
+            let bytes = pcap::to_bytes(self.to_save(shown).into_iter().map(|p| &p.raw));
             let written = std::fs::OpenOptions::new().write(true).create_new(true).open(expand_home(&path)).and_then(|mut f| f.write_all(&bytes));
             match written {
                 Ok(()) => Note { text: trf("Saved {} packets to {}", &[&n.to_string(), &path]), bad: false },
@@ -478,13 +589,16 @@ impl TrafficState {
             Some(t) => (sim.real.as_ref().map_or(0, |r| r.snap.uptime_s), t.len(), u64::MAX, lan6.clone()),
             None => (self.store.next_seq(), self.store.packets().len(), self.store.packets().front().map_or(0, |p| p.seq), lan6.clone()),
         };
-        if self.flow_cache.as_ref().is_none_or(|c| c.key != key) {
+        // going through a very long list with every new packet would stall the window
+        let big = self.store.packets().len() > BIG_STORE;
+        if self.flow_cache.as_ref().is_none_or(|c| c.key != key && (!big || c.at.elapsed().as_secs() >= 1)) {
             let flows = match table {
                 Some(t) => conntrack::parse_with(t, &|ip| flows::is_home(ip, &lan6)),
                 None => self.store.flows(),
             };
             let devices = flows::by_device(&flows);
-            self.flow_cache = Some(FlowCache { key, flows, devices });
+            let protocols = self.store.protocols();
+            self.flow_cache = Some(FlowCache { key, flows, devices, protocols, at: crate::clock::Instant::now() });
         }
         table.is_some()
     }
@@ -618,6 +732,9 @@ fn source_bar(ui: &mut Ui, st: &mut State) {
         }
     });
     ui.add_space(6.0);
+    if t.source != Source::File {
+        keep_bar(ui, t);
+    }
     match t.source {
         Source::Sample => muted(ui, "Invented traffic of the sample home. Nothing here comes from your network."),
         Source::Agent => agent_bar(ui, t, &router_url, web),
@@ -670,12 +787,12 @@ fn agent_bar(ui: &mut Ui, t: &mut TrafficState, router_url: &str, web: bool) {
         }
         }
         let on = t.link.remote.is_some();
-        let running = t.link.running;
-        if ui.add_enabled_ui(on && !running, |ui| button(ui, "Start", on && !running)).inner.clicked() {
+        if t.link.running {
+            if button(ui, "Stop", false).clicked() {
+                t.command(RemoteCmd::Stop);
+            }
+        } else if ui.add_enabled_ui(on && !t.full(), |ui| button(ui, "Start", on)).inner.clicked() {
             t.start_capture();
-        }
-        if ui.add_enabled_ui(on && running, |ui| button(ui, "Stop", false)).inner.clicked() {
-            t.command(RemoteCmd::Stop);
         }
         if button(ui, "Clear", false).clicked() {
             t.command(RemoteCmd::Clear);
@@ -714,6 +831,40 @@ fn agent_bar(ui: &mut Ui, t: &mut TrafficState, router_url: &str, web: bool) {
         ui.label(txt(trf("Packets missing because the buffer was full: {}", &[&t.lost.to_string()]), 12.5, p.warn));
     }
     muted(ui, "Captures contain other people's traffic. Tell the people who use your network.");
+}
+
+/// "When to drop old packets": a choice and its number.
+fn keep_bar(ui: &mut Ui, t: &mut TrafficState) {
+    let p = pal(ui);
+    ui.horizontal_wrapped(|ui| {
+        // the label level with the choice beside it
+        ui.spacing_mut().interact_size.y = 34.0;
+        ui.label(txt(tr("Drop old packets"), 12.5, p.ink2));
+        let before = t.keep_kind;
+        seg(ui, &mut t.keep_kind, &KEEP.map(|k| k.1), false);
+        if t.keep_kind != before {
+            t.keep_value = t.fitting_keep(t.keep_kind);
+            t.keep_text = None;
+        }
+        if t.keep_kind != 0 {
+            let mut text = t.keep_text.clone().unwrap_or_else(|| t.keep_value.to_string());
+            let field = ui.add(TextEdit::singleline(&mut text).char_limit(9).desired_width(90.0).align(egui::Align2::LEFT_CENTER));
+            if field.has_focus() {
+                t.keep_text = Some(text.clone());
+            }
+            // only a finished number: "5" on the way to "50000" must not throw packets away
+            if field.lost_focus() {
+                if let Some(n) = text.trim().parse::<u64>().ok().filter(|n| *n > 0) {
+                    t.keep_value = n;
+                }
+                t.keep_text = None;
+            }
+        }
+    });
+    if t.full() {
+        let mb = (t.ceiling() >> 20).to_string();
+        ui.label(txt(trf("The memory limit of {} MB is reached: nothing more is taken in and nothing was removed. Save the packets and press Clear, or choose when to drop old ones.", &[&mb]), 12.5, p.bad));
+    }
 }
 
 fn preset_bar(ui: &mut Ui, t: &mut TrafficState) {
@@ -959,7 +1110,7 @@ mod tests {
         t.open_file("/nonexistent/x.pcap");
         assert!(t.note.as_ref().is_some_and(|n| n.bad));
         t.note = None;
-        t.save_file();
+        t.save_file(false);
         assert!(t.note.as_ref().is_some_and(|n| n.bad));
     }
 
@@ -977,25 +1128,61 @@ mod tests {
     }
 
     #[test]
-    fn packets_wait_while_paused_and_overflow_is_counted() {
+    fn packets_wait_while_paused_and_none_are_dropped_unless_asked() {
         let sim = Sim::new();
         let mut t = TrafficState::default();
         t.set_source(Source::Agent);
-        for i in 0..HELD_PACKETS as u64 + 3 {
-            t.hold(RawPacket { ts_us: i, orig_len: 60, data: vec![0; 60] });
+        let raw = |i: u64| RawPacket { ts_us: i, orig_len: 60, data: vec![0; 60] };
+        for i in 0..6000 {
+            t.hold(raw(i));
         }
         t.poll(&sim, false, false);
-        assert_eq!((t.held.len(), t.lost, t.store.packets().len()), (HELD_PACKETS, 3, 0));
+        assert_eq!((t.held.len(), t.lost, t.store.packets().len()), (6000, 0, 0));
         t.poll(&sim, true, false);
-        assert_eq!((t.held.len(), t.held_bytes, t.store.packets().len()), (0, 0, HELD_PACKETS));
-        assert_eq!(t.store.packets().front().map(|p| p.raw.ts_us), Some(3));
-        // the byte limit works too
-        for _ in 0..40 {
-            t.hold(RawPacket { ts_us: 0, orig_len: 0, data: vec![0; HELD_BYTES / 16] });
+        assert_eq!((t.held.len(), t.held_bytes, t.store.packets().len(), t.store.dropped()), (0, 0, 6000, 0));
+        // a chosen limit trims what is kept and what waits
+        (t.keep_kind, t.keep_value) = (1, 100);
+        t.poll(&sim, true, false);
+        assert_eq!((t.store.packets().len(), t.store.dropped()), (100, 5900));
+        for i in 0..103 {
+            t.hold(raw(i));
         }
-        assert_eq!((t.held.len(), t.lost), (16, 27));
+        assert_eq!((t.held.len(), t.lost), (100, 3));
         t.reset();
         assert_eq!((t.held.len(), t.lost), (0, 0));
+    }
+
+    #[test]
+    fn at_the_memory_limit_nothing_is_removed_and_nothing_more_taken() {
+        let mut t = TrafficState { ceiling: 40_000, ..Default::default() };
+        for raw in sample::packets(1_000_000_000, 1_060_000_000) {
+            t.push(raw);
+        }
+        assert!(t.full() && t.refused > 0 && t.store.dropped() == 0);
+        assert_eq!(t.store.packets().front().map(|p| p.seq), Some(1));
+        t.reset();
+        assert!(!t.full() && t.refused == 0);
+    }
+
+    #[test]
+    fn choosing_a_kind_of_limit_removes_nothing() {
+        let mut t = TrafficState::default();
+        for i in 0..150_000u64 {
+            // two hours of small frames
+            t.push(RawPacket { ts_us: i * 48_000, orig_len: 60, data: vec![0; 60] });
+        }
+        for kind in 0..KEEP.len() {
+            (t.keep_kind, t.keep_value) = (kind, t.fitting_keep(kind));
+            t.store.set_limits(t.limits());
+            assert_eq!((t.store.packets().len(), t.store.dropped()), (150_000, 0), "{}", KEEP[kind].0);
+        }
+    }
+
+    #[test]
+    fn an_opened_file_is_kept_whole_whatever_the_limit() {
+        let mut t = TrafficState { keep_kind: 1, keep_value: 10, ..Default::default() };
+        t.opened("x.pcap".into(), Ok(vec![some_packet().packet.raw; 6000]));
+        assert_eq!(t.store.packets().len(), 6000);
     }
 
     #[test]

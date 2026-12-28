@@ -238,7 +238,7 @@ pub(super) fn export_connections(ui: &mut Ui, t: &mut TrafficState, web: bool) {
 pub(super) fn statistics(ui: &mut Ui, sim: &Sim, st: &mut State) {
     let p = pal(ui);
     let kernel = st.traffic.update_flows(sim);
-    let protocols = st.traffic.store.protocols();
+    let protocols = st.traffic.flow_cache.as_ref().map_or_else(Vec::new, |c| c.protocols.clone());
     body(ui, |ui| {
         ui.label(rt("What the traffic is made of", 18.0, p.ink).strong());
         origin(ui, st.traffic.source, kernel);

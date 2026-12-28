@@ -26,7 +26,9 @@ pub fn answer_time(packets: &VecDeque<Packet>, of: &Packet) -> Option<u64> {
     let here = ((of.d.src_ip, of.d.src_port), (of.d.dst_ip, of.d.dst_port));
     let back = (here.1, here.0);
     let (mut query, mut answer) = (None, None);
-    for p in packets {
+    // Packets are kept in the order they came: only those around this one are looked at.
+    let first = packets.partition_point(|p| p.raw.ts_us.saturating_add(WINDOW_US) < of.raw.ts_us);
+    for p in packets.iter().skip(first).take_while(|p| p.raw.ts_us <= of.raw.ts_us.saturating_add(WINDOW_US)) {
         let ends = ((p.d.src_ip, p.d.src_port), (p.d.dst_ip, p.d.dst_port));
         if p.d.proto != Proto::Dns || (ends != here && ends != back) || p.raw.ts_us.abs_diff(of.raw.ts_us) > WINDOW_US {
             continue;

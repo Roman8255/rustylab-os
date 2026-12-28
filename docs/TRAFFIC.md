@@ -6,7 +6,7 @@
 
 | Tab | Content |
 |---|---|
-| Packets | Live packet list, display filter, detail tree per protocol layer, hex view. Arrow keys move the selection. Rows that report a problem (reset, error answer, refusal) are tinted red. Right-click a field to filter by it; "Filter help" lists examples. A selected DNS question or answer shows the answer time, unless either was seen twice or is missing. Open `.pcap` and `.pcapng` (also by dropping a file on the window), save `.pcap`. |
+| Packets | Counters, ready-made filters (also "problem"), CSV of the shown packets, a packet copied as text. Live packet list, display filter, detail tree per protocol layer, hex view. Arrow keys move the selection. Rows that report a problem (reset, error answer, refusal) are tinted red. Right-click a field to filter by it; "Filter help" lists examples. A selected DNS question or answer shows the answer time, unless either was seen twice or is missing. Open `.pcap` and `.pcapng` (also by dropping a file on the window), save `.pcap`. |
 | Connections | Which device talks to which host right now, grouped by device. |
 | "Follow stream" (in Packets and Connections) | One TCP connection put back together, opened from a selected packet or from a row in Connections; it takes the place of that tab. |
 | Statistics | Protocol shares, top devices, most visited names. |
@@ -76,12 +76,16 @@ source, but not with the kernel's connection table, which has no packets.
 ## Safety and limits
 
 * Capture is off until started by hand, lives only in memory, and stops by itself after
-  10 minutes. Kept: at most 5000 packets / 8 MB of frames and the text decoded from
-  them (addresses, names, the summary line). Names learnt from DNS answers are kept once, at
-  most 4096, not with each packet. Before the text was counted, with the store full the agent used about 8 MB of memory, about 16 MB after the whole list, the pcap and many packet
-  details had been asked for (measured on macOS with sample traffic, not on a router).
-* While the window app is paused the agent's packets wait in a buffer of the same size; what
-  does not fit, there or on the agent, is counted and shown.
+  10 minutes.
+* The window app and the browser console drop nothing unless asked. "Drop old packets" sets a
+  number of packets, a size in MB or an age in minutes; it is remembered. An opened file is
+  always kept whole. At 2 GB (768 MB in a browser) no more packets are taken in and the capture
+  is stopped; nothing is removed.
+* The agent's buffer is bounded: a sixteenth of the router's free memory, 8 to 64 MB of frames
+  and text, and at most one packet per KB of that. It only has to hold what has not been fetched
+  yet. Names learnt from DNS answers are kept once, at most 4096, not with each packet.
+* While the window app is paused the agent's packets wait and count against the same limits.
+  What the agent drops before it is fetched is counted and shown.
 * Ending a capture asks `tcpdump` to stop (SIGTERM), so that it can say how many packets the
   kernel dropped because it was too slow; after 1.5 seconds it is killed. The count is separate
   from `dropped`, which are older packets that made room for new ones.

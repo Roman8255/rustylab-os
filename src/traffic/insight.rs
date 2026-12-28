@@ -533,6 +533,22 @@ fn number(n: Option<u64>) -> String {
     n.map_or_else(String::new, |n| n.to_string())
 }
 
+/// The packet list: one row per packet.
+pub fn packets_csv<'a>(packets: impl Iterator<Item = &'a super::Packet>) -> String {
+    let mut out = String::new();
+    csv_row(&mut out, &["no", "time_utc", "time_us", "source", "source_port", "destination", "destination_port", "source_mac", "destination_mac", "protocol", "length", "captured", "server_name", "info"]);
+    for p in packets {
+        let d = &p.d;
+        let port = |n: Option<u16>| n.map_or_else(String::new, |n| n.to_string());
+        csv_row(&mut out, &[
+            &p.seq.to_string(), &utc(p.raw.ts_us), &(p.raw.ts_us % 1_000_000).to_string(), &d.src(), &port(d.src_port), &d.dst(), &port(d.dst_port),
+            &d.src_mac, &d.dst_mac, d.proto.label(), &p.raw.orig_len.to_string(), &p.raw.data.len().to_string(),
+            d.server_name.as_deref().unwrap_or(""), &d.info,
+        ]);
+    }
+    out
+}
+
 pub fn connections_csv(flows: &[Flow]) -> String {
     let mut out = String::new();
     csv_row(&mut out, &["device", "device_port", "remote", "remote_port", "name", "transport", "protocol", "up_bytes", "down_bytes", "packets", "state"]);

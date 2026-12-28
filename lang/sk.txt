@@ -762,6 +762,25 @@ Link dropped => Linka vypadla
 Link drops: {} => Výpadky linky: {}
 Latest reading => Posledné meranie
 Link was down for at most {}, until {} ago => Linka bola dole najviac {}, naposledy pred {}
+# --- Traffic: keeping packets ---
+Drop old packets => Zahadzovať staré pakety
+Never => Nikdy
+After a number of packets => Po počte paketov
+Above a size in MB => Nad veľkosť v MB
+After a number of minutes => Po počte minút
+The memory limit of {} MB is reached: nothing more is taken in and nothing was removed. Save the packets and press Clear, or choose when to drop old ones. => Dosiahol sa limit pamäte {} MB: ďalšie pakety sa neprijímajú a nič sa neodstránilo. Uložte pakety a stlačte Vymazať, alebo zvoľte, kedy zahadzovať staré.
+Shown => Zobrazené
+Traffic => Prevádzka
+Old packets dropped => Zahodené staré pakety
+Not taken in => Neprijaté
+Problems => Problémy
+DNS => DNS
+TLS => TLS
+HTTP => HTTP
+QUIC => QUIC
+ARP => ARP
+Save shown as .pcap => Uložiť zobrazené ako .pcap
+Export shown (CSV) => Exportovať zobrazené (CSV)
 the agent is too old for this page => agent je na túto stránku príliš starý
 # containers
 Memory {} => Pamäť {}
