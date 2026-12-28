@@ -1629,3 +1629,6 @@ All logs => Všechny záznamy
 No open alerts => Žádná otevřená upozornění
 asleep => spí
 24h via proxy core => 24 h přes proxy jádro
+Ports: {} => Porty: {}
+Security & controls => Zabezpečení a řízení
+Services & system => Služby a systém
