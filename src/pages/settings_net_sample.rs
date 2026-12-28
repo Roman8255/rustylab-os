@@ -5,8 +5,8 @@ use serde_json::{json, Value};
 pub fn answer(path: &str) -> Value {
     let now = super::unix_seconds();
     match path {
-        "/api/network" => json!({"interfaces": {"interfaces": [{"name": "wan", "proto": "pppoe", "up": true, "uptime_s": 352_800,
-            "ipv4": ["203.0.113.24/32"], "ipv6": ["2001:db8:40::1/60"], "gateway": "203.0.113.1", "dns": ["192.0.2.53"]}]}}),
+        "/api/network" => json!({"available": true, "interfaces": [{"name": "wan", "proto": "pppoe", "up": true, "uptime_s": 352_800,
+            "ipv4": ["203.0.113.24/32"], "ipv6": ["2001:db8:40::1/60"], "gateway": "203.0.113.1", "dns": ["192.0.2.53"]}]}),
         "/api/gateway/wan-events" => json!({"events": [{"t": now - 7_200, "kind": "ipv4", "detail": "203.0.113.24"},
             {"t": now - 7_205, "kind": "redial", "detail": ""}, {"t": now - 180_000, "kind": "up", "detail": ""}, {"t": now - 180_090, "kind": "down", "detail": ""}]}),
         "/api/gateway/ledger" => json!({"sources": {"config": true, "leases": true, "neighbors": true},

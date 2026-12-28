@@ -449,7 +449,7 @@ Good {} => Dobré {}
 Fair {} => Průměrné {}
 Poor {} => Slabé {}
 {}: {} sampled / 21 wireless => {}: {} změřeno / 21 bezdrátových
-{} clients => {} klientů
+{} clients => Klienti: {}
 # --- Štítky na prehľade ---
 ports => porty
 AP => AP
