@@ -71,7 +71,7 @@ pub fn show(ui: &mut Ui, sim: &mut Sim, st: &mut State, tab: usize) {
                 muted(ui, "Only Selector groups can be switched by hand.");
             }
             _ => {
-                ui.add(egui::TextEdit::singleline(&mut st.conn_query).hint_text(crate::i18n::tr("Filter connections")).desired_width(260.0));
+                crate::widgets_controls::search_field(ui, &mut st.conn_query, "Filter connections", 260.0);
                 ui.add_space(8.0);
                 let q = st.conn_query.to_lowercase();
                 egui::Grid::new("conns").num_columns(5).min_col_width(120.0).spacing([20.0, 8.0]).show(ui, |ui| {

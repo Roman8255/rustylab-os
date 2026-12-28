@@ -18,7 +18,7 @@ TRIES = 3
 HEADER = "# --- New texts (machine translated, please check) ---"
 
 # Functions that translate the first fixed text they get. An optional first argument is the `ui`.
-CALLS = re.compile(r'(?<![.\w])(?:rt|tr|trf|title|muted|kv|button|link|badge)\(\s*(?:&?\w+,\s*)?"((?:[^"\\]|\\.)*)"', re.S)
+CALLS = re.compile(r'(?<![.\w])(?:rt|tr|trf|title|muted|kv|button|button_as|link|badge|search_field|text_input|toggle|checkbox|empty_state|kv_copy)\(\s*(?:&?\w+,\s*)?"((?:[^"\\]|\\.)*)"', re.S)
 # Sample values and names that stay as they are in every language.
 KEEP = {"174 GB", "Tailscale", "Up 42d 1h", "/mnt"}
 ESCAPE = re.compile(r'\\(?:u\{([0-9a-fA-F_]+)\}|x([0-9a-fA-F]{2})|\n\s*|(.))', re.S)

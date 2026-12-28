@@ -2,6 +2,7 @@ use super::body;
 use crate::sim::*;
 use crate::theme::{self, pal};
 use crate::widgets::*;
+use crate::widgets_controls::checkbox;
 use crate::State;
 use egui::{Align, Layout, Ui};
 
@@ -105,7 +106,7 @@ fn router_card(ui: &mut Ui, st: &mut State) {
     }
     ui.add_space(4.0);
     if st.keychain && !auto && kind != Some(Kind::Upnp) {
-        ui.checkbox(&mut st.remember, crate::i18n::tr("Remember password"));
+        checkbox(ui, &mut st.remember, "Remember password");
     }
     muted(ui, if st.keychain && st.remember {
         "The password is kept in the macOS Keychain, and the router is connected again at start."
@@ -182,9 +183,9 @@ pub fn show(ui: &mut Ui, _sim: &mut Sim, st: &mut State) {
                 ui.add(egui::TextEdit::singleline(&mut st.gw_name).hint_text(egui::RichText::new(own).color(p.ink3)).desired_width(220.0));
             });
             ui.add_space(4.0);
-            ui.checkbox(&mut st.live, crate::i18n::tr("Live refresh"));
+            checkbox(ui, &mut st.live, "Live refresh");
             if !st.web {
-                ui.checkbox(&mut st.sample, crate::i18n::tr("Show sample data"));
+                checkbox(ui, &mut st.sample, "Show sample data");
                 muted(ui, "A made-up home for looking around. When off, only your router's data is shown.");
             }
         });
@@ -206,7 +207,7 @@ pub fn show(ui: &mut Ui, _sim: &mut Sim, st: &mut State) {
             title(ui, "Notifications");
             ui.add_space(6.0);
             for (i, n) in ["New device joins the network", "Internet drops or comes back", "Container stops unexpectedly"].iter().enumerate() {
-                ui.checkbox(&mut st.notify[i], crate::i18n::tr(n));
+                checkbox(ui, &mut st.notify[i], n);
             }
         });
         // the tokens are only made-up ones

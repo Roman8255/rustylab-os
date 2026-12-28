@@ -188,7 +188,7 @@ fn export_row(ui: &mut Ui, state: &mut InsightUi, buttons: &[&str], web: bool) -
     let mut pressed = None;
     ui.horizontal_wrapped(|ui| {
         if !web {
-            ui.add(egui::TextEdit::singleline(&mut state.csv_path).hint_text(tr("Export to file, e.g. ~/traffic.csv")).desired_width(280.0).min_size(vec2(0.0, 32.0)));
+            ui.add(egui::TextEdit::singleline(&mut state.csv_path).hint_text(tr("Export to file, e.g. ~/traffic.csv")).desired_width(280.0).min_size(vec2(0.0, crate::theme::CTRL_H)));
         }
         for (i, label) in buttons.iter().enumerate() {
             if button(ui, label, false).clicked() {

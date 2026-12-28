@@ -75,45 +75,13 @@ pub fn run_action(sim: &mut Sim, st: &mut State, idx: usize, now: f64) {
 /// Asks before a disruptive action. The page behind cannot be used meanwhile; Esc cancels, and
 /// Enter presses the button that has the focus, which is "Cancel" at first.
 pub fn confirm_dialog(ctx: &egui::Context, sim: &mut Sim, st: &mut State) {
-    let id = Id::unique("confirm");
-    let Some(action) = st.confirm else {
-        // The dialog is gone: the control that opened it gets the focus back. Not sooner, egui
-        // still blocks the page in the frame after the dialog.
-        if let Some(Some(old)) = ctx.data_mut(|d| d.remove_temp::<Option<Id>>(id)) {
-            ctx.memory_mut(|m| m.request_focus(old));
-        }
-        return;
-    };
-    let p = crate::theme::pal_for(ctx.global_style().visuals.dark_mode);
-    let (name, text, _, _) = ACTIONS[action];
-    // what had the focus before, kept while the dialog is open
-    let before: Option<Option<Id>> = ctx.data(|d| d.get_temp(id));
-    let frame = egui::Frame::popup(&ctx.global_style()).inner_margin(egui::Margin::same(18));
-    let modal = egui::Modal::new(id).frame(frame).show(ctx, |ui| {
-        ui.set_width(360.0);
-        ui.label(rt(name, 15.0, p.ink).strong());
-        ui.add_space(4.0);
-        ui.label(rt(text, 13.0, p.ink2));
-        ui.add_space(12.0);
-        ui.horizontal(|ui| {
-            let yes = button(ui, "Confirm", true).clicked();
-            let cancel = button(ui, "Cancel", false);
-            if before.is_none() {
-                let focused = ctx.memory(|m| m.focused());
-                ctx.data_mut(|d| d.insert_temp(id, focused));
-                cancel.request_focus();
-            }
-            (yes, cancel.clicked())
-        })
-        .inner
-    });
-    let (yes, no) = modal.inner;
+    let (name, text) = st.confirm.map_or(("", ""), |a| (ACTIONS[a].0, ACTIONS[a].1));
+    let answer = crate::widgets_controls::confirm(ctx, Id::unique("confirm"), st.confirm.is_some(), name, text, "Confirm", false);
+    let (Some(action), Some(yes)) = (st.confirm, answer) else { return };
     if yes {
         run_action(sim, st, action, ctx.input(|i| i.time));
     }
-    if yes || no || modal.should_close() {
-        st.confirm = None;
-    }
+    st.confirm = None;
 }
 
 pub fn show(ui: &mut Ui, sim: &mut Sim, st: &mut State) {
