@@ -48,17 +48,7 @@ pub fn show(ui: &mut Ui, sim: &mut Sim, st: &mut State) {
             arrow_text(ui, u, d, 13.5);
         });
         ui.add_space(14.0);
-        title(ui, "Events");
-        ui.add_space(6.0);
-        for e in &sim.events {
-            ui.horizontal(|ui| {
-                ui.set_min_height(28.0);
-                ui.add_sized([54.0, 18.0], egui::Label::new(rt(format!("{:02}:{:02}", e.at / 60, e.at % 60), 12.5, p.ink3)));
-                dot(ui, [p.blue, p.ok, p.warn, p.bad][e.tone as usize % 4]);
-                ui.label(rt(e.text, 13.0, p.ink));
-            });
-            hline(ui);
-        }
+        super::events::log(ui, st);
     });
 }
 
@@ -110,6 +100,15 @@ pub fn real(ui: &mut Ui, sim: &Sim, st: &mut State) {
         if let Some((_, live)) = &st.rt {
             super::router::problem(ui, live);
         }
+        history(ui, sim, st);
+        ui.add_space(14.0);
+        super::events::log(ui, st);
+    });
+}
+
+/// The day's traffic and outages.
+fn history(ui: &mut Ui, sim: &Sim, st: &mut State) {
+        let p = pal(ui);
         ui.add_space(12.0);
         let Some(h) = sim.real.as_ref().and_then(|r| r.snap.history.as_ref()).filter(|h| measured(h)) else {
             muted(ui, "The router has not told any history yet.");
@@ -197,7 +196,6 @@ pub fn real(ui: &mut Ui, sim: &Sim, st: &mut State) {
         }
         ui.add_space(6.0);
         muted(ui, &trf("Each bar is {}; a shorter drop may not show.", &[&span(u64::from(h.step_s))]));
-    });
 }
 
 #[cfg(test)]
