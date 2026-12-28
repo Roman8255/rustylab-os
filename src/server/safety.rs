@@ -54,9 +54,11 @@ const LOCK_WAIT: Duration = Duration::from_secs(2);
 const RELOAD_TIME: Duration = Duration::from_secs(60);
 
 /// The files below `/etc/config` a change may touch.
-pub const FILES: &[&str] = &["network", "wireless", "dhcp", "firewall", "system", "sqm", "upnpd", "samba4", "ddns"];
+pub const FILES: &[&str] = &["network", "wireless", "dhcp", "firewall", "system", "sqm", "upnpd", "samba4", "ddns", MIXIN];
+/// Nikki's own settings: not a `uci` file, it lies outside `/etc/config`.
+pub const MIXIN: &str = "nikki-mixin";
 /// The init scripts a change may reload.
-pub const SERVICES: &[&str] = &["network", "dnsmasq", "odhcpd", "firewall", "system", "sqm", "miniupnpd", "samba4", "ddns"];
+pub const SERVICES: &[&str] = &["network", "dnsmasq", "odhcpd", "firewall", "system", "sqm", "miniupnpd", "samba4", "ddns", "nikki"];
 
 /// One file of a change: what it holds now, and what it shall hold.
 pub struct Edit {
@@ -216,6 +218,9 @@ fn journal_path(host: &Host) -> PathBuf {
 }
 
 fn config_path(host: &Host, name: &str) -> PathBuf {
+    if name == MIXIN {
+        return host.root.join("etc/nikki/mixin.yaml");
+    }
     host.root.join("etc/config").join(name)
 }
 
@@ -298,6 +303,11 @@ fn random_id() -> Result<String, Error> {
     Ok(b.iter().map(|x| format!("{x:02x}")).collect())
 }
 
+/// What a file holds now, for an [`Edit`] that is not made with [`stage_uci`].
+pub fn current(host: &Host, name: &str) -> Result<String, Error> {
+    read_config(host, name).map(|(text, _)| text)
+}
+
 fn read_config(host: &Host, name: &str) -> Result<(String, u32), Error> {
     let path = config_path(host, name);
     let bad = || Error::Other(format!("/etc/config/{name} is not a usable configuration file"));
@@ -314,7 +324,7 @@ fn read_config(host: &Host, name: &str) -> Result<(String, u32), Error> {
 
 fn reload(host: &Host, services: &[String]) -> Result<(), Error> {
     for s in services {
-        let verb = if ["dnsmasq", "odhcpd", "sqm", "miniupnpd"].contains(&s.as_str()) { "restart" } else { "reload" };
+        let verb = if ["dnsmasq", "odhcpd", "sqm", "miniupnpd", "nikki"].contains(&s.as_str()) { "restart" } else { "reload" };
         host.runner.run_limited(&format!("/etc/init.d/{s}"), &[verb], RELOAD_TIME, 1 << 20).map_err(|_| Error::Other(format!("the service {s} did not restart")))?;
     }
     Ok(())
@@ -423,7 +433,7 @@ pub fn apply(host: &Host, edits: &[Edit], services: &[&str]) -> Result<Pending, 
     let mut files = Vec::new();
     for e in edits {
         // half-made changes of someone else would be committed along with ours, or undone
-        if !host.runner.run("uci", &["changes", &e.file]).map_err(Error::Other)?.trim().is_empty() {
+        if e.file != MIXIN && !host.runner.run("uci", &["changes", &e.file]).map_err(Error::Other)?.trim().is_empty() {
             return bad(format!("there are unsaved changes of {}", e.file));
         }
         let (live, mode) = read_config(host, &e.file)?;
