@@ -35,7 +35,7 @@ pub(super) fn chart(ui: &mut Ui, live: &Live, height: f32) {
     let top = live.hist.iter().flat_map(|(u, d)| [*u, *d]).flatten().fold(1.0f32, f32::max);
     let (mid, half) = (r.center().y, r.height() / 2.0);
     let painter = ui.painter();
-    painter.line_segment([pos2(r.left(), mid), pos2(r.right(), mid)], Stroke::new(1.0_f32, p.hairline));
+    crate::widgets::chart_grid(&painter, ui, r);
     let step = r.width() / HISTORY as f32;
     let x_of = |slot: usize| r.right() - step * (slot as f32 + 0.5);
     let (samples, pauses) = places(live.when.iter());

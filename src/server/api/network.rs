@@ -22,7 +22,7 @@ pub(super) struct State {
     ports: Cache<Value>,
     /// Byte counters of the reading before, for the speed of each port.
     counted: Mutex<Option<(Instant, HashMap<String, Counters>)>>,
-    wireless: Cache<Value>,
+    pub(super) wireless: Cache<Value>,
     pub(super) firewall: Cache<Value>,
     /// The window app's reading, when its counters were read, and whether one is under way.
     hardware: Mutex<Option<(Instant, Instant, Value)>>,
@@ -42,6 +42,11 @@ pub(super) fn get(sh: &Arc<Shared>, path: &str) -> Option<Answer> {
         _ => return None,
     };
     Some(Ok(Reply::json(v)))
+}
+
+/// The Wi-Fi as `/api/wireless` answers it, for the list of devices.
+pub(super) fn wireless_value(sh: &Shared) -> Value {
+    sh.api.network.wireless.get(|| wireless(&sh.host))
 }
 
 fn list<'a>(v: &'a Value, key: &str) -> &'a [Value] {
@@ -86,6 +91,13 @@ fn interface(i: &Value) -> Value {
 }
 
 // ---- ports
+
+/// The sockets among the devices of `/api/ports`; empty when they cannot be told.
+pub(super) fn physical_ports(sh: &Shared) -> Value {
+    let kept = &sh.api.network;
+    let all = kept.ports.get(|| ports(&sh.host, &mut lock(&kept.counted)));
+    list(&all, "ports").iter().filter(|p| p["physical"] == true).cloned().collect()
+}
 
 fn ports(h: &Host, before: &mut Option<(Instant, HashMap<String, Counters>)>) -> Value {
     let v = match ubus(h, "network.device", "status", None, ASK, "This device does not run OpenWrt's network service.") {

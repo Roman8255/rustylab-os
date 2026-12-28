@@ -8,6 +8,7 @@ mod sim;
 mod theme;
 mod watch;
 mod widgets;
+mod widgets_controls;
 
 use egui::{pos2, vec2, Align2, Color32, FontId, Rect, Sense, Stroke, UiBuilder};
 use icons::Icon;
@@ -49,11 +50,12 @@ impl Module {
             Module::Timeline => &["Time machine"],
             Module::Proxy => &["Global flow", "Routing policy", "Live connections"],
             Module::Policy => &["Zone matrix", "Policy table", "Device limits"],
-            Module::Speed => &["Instant test"],
+            Module::Speed => &["Internet", "LAN", "Proxy"],
             Module::Docker => &["Containers"],
-            Module::Drive => &["Shared storage"],
+            Module::Drive => &["Overview & space", "File manager", "Sleep & wake", "SMART health", "Network shares"],
             Module::Console => &["Console"],
-            Module::Settings => &["Gateway settings"],
+            // the further ones are in the page's own side list, the top bar shows one
+            Module::Settings => &["Gateway settings", "Firewall", "Broadband WAN", "LAN & DHCP", "Custom DNS", "Port forwarding", "Exposure & notifications", "VPN", "SQM traffic shaping", "Scheduled tasks", "AI & API", "System & firmware"],
         }
     }
     pub fn icon(self) -> Icon {
@@ -99,12 +101,34 @@ pub struct State {
     pub cl_filter: usize,
     pub cl_query: String,
     pub cl_sel: Option<usize>,
+    /// The device an address asked for, until the router has named it.
+    pub route_client: Option<String>,
+    /// Further requests to the router agent, see `agent.rs`.
+    pub agent: agent::Agent,
+    pub safety: pages::safety::SafetyState,
+    /// What the client and policy pages remember, see `pages/control.rs`.
+    pub control: pages::control::View,
+    pub ops: pages::ops::Ops,
+    pub events: pages::events::Events,
+    /// Where that agent is for the window app, e.g. `http://192.168.1.1:4180`; empty: none.
+    /// The password is kept only while the app runs.
+    pub agent_url: String,
+    pub agent_pass: String,
+    /// The device the policy or timeline page is about (`?mac=`).
+    pub route_mac: Option<String>,
     pub proxy_chart: usize,
-    pub dk_sel: usize,
-    pub dr_path: Vec<&'static str>,
+    pub docker: pages::docker::View,
+    pub proxy: pages::proxy::View,
+    pub drive: pages::drive::View,
+    pub topology: pages::topology_flow::View,
+    pub net: pages::settings_net::View,
+    pub hardware: pages::hardware::View,
+    pub floorplan: pages::floorplan::View,
     pub speed: SpeedPhase,
     pub speed_where: usize,
     pub speed_start: bool,
+    /// LAN and proxy test, history and the picture of a result.
+    pub speed_page: pages::speed::View,
     /// Keep the router's password in the system's safe, and connect with it at the start.
     pub remember: bool,
     /// The router was connected and the user did not disconnect.
@@ -163,8 +187,8 @@ impl Default for State {
         State {
             module: Module::Overview, tab: [0; 13], dark: false, theme_pref: 1, live: true,
             search_open: false, search: String::new(), search_sel: 0, settings_focus: None, lang: 0, ov_wan: 0, ov_band: 0, cl_filter: 0, cl_query: String::new(),
-            cl_sel: None, proxy_chart: 0, dk_sel: 0, dr_path: vec![], speed: SpeedPhase::Idle, speed_where: 0,
-            speed_start: false, speed_trace: Default::default(), remember: true, reconnect: false, keychain: false, speed_note: None, toast: None, confirm: None, tl_pos: 1.0,
+            cl_sel: None, route_client: None, route_mac: None, agent: Default::default(), safety: Default::default(), ops: Default::default(), events: Default::default(), control: Default::default(), agent_url: String::new(), agent_pass: String::new(), proxy_chart: 0, docker: Default::default(), proxy: Default::default(), floorplan: Default::default(), hardware: Default::default(), net: Default::default(), drive: Default::default(), topology: Default::default(), speed: SpeedPhase::Idle, speed_where: 0,
+            speed_start: false, speed_page: Default::default(), speed_trace: Default::default(), remember: true, reconnect: false, keychain: false, speed_note: None, toast: None, confirm: None, tl_pos: 1.0,
             zone: [[true, true, true, true], [false, true, true, true], [false, false, true, true], [false, false, false, true]],
             notify: [true, true, false], gw_name: String::new(), hostname: String::new(),
             tokens: vec![("Dashboard widget".into(), "read-only · 30 days".into()), ("Automation script".into(), "read + control · 7 days".into())],
@@ -181,6 +205,30 @@ impl State {
         self.module = m;
         self.tab[m.idx()] = tab;
     }
+    /// The address of what is shown (`route.rs`).
+    pub fn route(&self, devices: &[sim::Device]) -> route::Route {
+        let client = (self.module == Module::Clients).then(|| self.cl_sel.and_then(|i| devices.get(i)).map(|d| d.mac.to_ascii_uppercase()).or_else(|| self.route_client.clone())).flatten();
+        let mac = matches!(self.module, Module::Policy | Module::Timeline).then(|| self.route_mac.clone()).flatten();
+        route::Route { page: self.module.idx(), tab: self.tab[self.module.idx()], client, mac }
+    }
+    /// Shows what an address names. A tab the window app has not drawn yet gives the first one.
+    pub fn open(&mut self, to: &route::Route) {
+        let Some(&module) = Module::ALL.get(to.page) else { return };
+        self.go(module, if to.tab < module.tabs().len() { to.tab } else { 0 });
+        self.cl_sel = None;
+        self.route_client = to.client.clone();
+        self.route_mac = to.mac.clone();
+        self.search_open = false;
+    }
+    /// The device asked for by address is opened once it is known; leaving the page forgets it.
+    pub fn find_route_client(&mut self, devices: &[sim::Device]) {
+        if self.module != Module::Clients { self.route_client = None; }
+        let Some(mac) = &self.route_client else { return };
+        if let Some(i) = devices.iter().position(|d| d.mac.eq_ignore_ascii_case(mac)) {
+            self.cl_sel = Some(i);
+            self.route_client = None;
+        }
+    }
     /// Name shown for the gateway: the user's, else the router's own.
     pub fn title(&self) -> &str {
         Some(self.gw_name.trim()).filter(|n| !n.is_empty()).unwrap_or(self.own_name())
@@ -194,6 +242,7 @@ impl State {
     pub fn apply_env(&mut self, args: &[String], env: impl Fn(&str) -> Option<String>) {
         for (name, to) in [
             ("RUSTYLAB_OPENWRT_URL", &mut self.ow_url), ("RUSTYLAB_OPENWRT_USER", &mut self.ow_user), ("RUSTYLAB_OPENWRT_PASS", &mut self.ow_pass), ("RUSTYLAB_OPENWRT_WAN", &mut self.ow_dev),
+            ("RUSTYLAB_AGENT_URL", &mut self.agent_url), ("RUSTYLAB_AGENT_PASS", &mut self.agent_pass),
             ("RUSTYLAB_ROUTER_HOST", &mut self.rt_host), ("RUSTYLAB_ROUTER_USER", &mut self.rt_user), ("RUSTYLAB_ROUTER_PASS", &mut self.rt_pass),
         ] {
             if let Some(v) = env(name) { *to = v; }
@@ -254,7 +303,10 @@ impl State {
                 if let Some(v) = live { self.trace_speed(part, v); }
                 self.speed = SpeedPhase::Running { router, part, live };
             }
-            speedtest::Event::Done(Ok(report)) => self.speed = SpeedPhase::Done { place: router.then(|| self.title().into()), report },
+            speedtest::Event::Done(Ok(report)) => {
+                pages::speed::record(self, router, &report);
+                self.speed = SpeedPhase::Done { place: router.then(|| self.title().into()), report };
+            }
             speedtest::Event::Done(Err(e)) if router && self.speed_where == 0 => {
                 self.speed_note = Some(e);
                 return true;
@@ -309,6 +361,8 @@ struct App {
     frame: u32,
     shot: Option<std::path::PathBuf>,
     shot_requested: bool,
+    /// The agent's latest speed history and when it came.
+    past: (serde_json::Value, clock::Instant),
     worker: Option<openwrt::Worker>,
     /// The clock of the router agent, when it tells it.
     router_clock: clock::Elsewhere,
@@ -323,6 +377,8 @@ struct App {
     /// `None`: nothing is remembered (screenshots, tests).
     store: Option<settings::Store>,
     memory: keychain::Memory,
+    #[cfg(target_arch = "wasm32")]
+    address: webapp::address::Address,
 }
 
 impl App {
@@ -336,6 +392,9 @@ impl App {
         store.begin(&st);
         theme::apply_choice(&cc.egui_ctx, st.theme_pref);
         i18n::set(st.lang);
+        st.agent.connect_here();
+        let ctx = cc.egui_ctx.clone();
+        st.agent.set_wake(std::sync::Arc::new(move || ctx.request_repaint()));
         App { store: Some(store), ..App::with_state(st) }
     }
 
@@ -363,6 +422,8 @@ impl App {
         let given = ["RUSTYLAB_OPENWRT_URL", "RUSTYLAB_OPENWRT_PASS", "RUSTYLAB_ROUTER_HOST", "RUSTYLAB_ROUTER_PASS"].iter().any(|n| env(n).is_some())
             || args.iter().any(|a| a == "--router");
         let vault = if store.is_some() && !given { keychain::system() } else { None };
+        let wake = cc.egui_ctx.clone();
+        st.agent.set_wake(Arc::new(move || wake.request_repaint()));
         let ctx = cc.egui_ctx.clone();
         let memory = keychain::Memory::start(vault, &mut st, move || ctx.request_repaint());
         App { shot, store, memory, ..App::with_state(st) }
@@ -370,12 +431,14 @@ impl App {
 
     fn with_state(st: State) -> Self {
         App {
-            sample_sim: Sim::new(), sim: Sim::empty(), st, last: Instant::now(), frame: 0, shot: None, shot_requested: false, worker: None, router_clock: Default::default(),
+            sample_sim: Sim::new(), sim: Sim::empty(), st, past: (Default::default(), Instant::now()), last: Instant::now(), frame: 0, shot: None, shot_requested: false, worker: None, router_clock: Default::default(),
             memory: Default::default(), speed_rx: None, held: Held::default(), watch: Default::default(), store: None,
             #[cfg(not(target_arch = "wasm32"))]
             other: None,
             #[cfg(not(target_arch = "wasm32"))]
             detecting: None,
+            #[cfg(target_arch = "wasm32")]
+            address: Default::default(),
         }
     }
 
@@ -669,6 +732,24 @@ impl App {
         }
     }
 
+    /// The speed chart of the router starts with what its agent saw, also before we looked.
+    fn fill_history(&mut self) {
+        // a connector reads another router, whose history the agent does not have
+        if self.st.sample || !self.st.live || !matches!(self.st.rt, Some((None, _))) { return; }
+        let agent::Reply::Ready(v) = self.st.agent.get("/api/history/wan?secs=1200", std::time::Duration::from_secs(30)) else { return };
+        // an answer is taken in when it comes: its ages are counted from then
+        let fresh = *v != self.past.0;
+        if fresh { self.past = (v.clone(), clock::Instant::now()); }
+        let Some((_, live)) = &mut self.st.rt else { return };
+        let Some(real) = &mut self.sim.real else { return };
+        // again after the first poll, and when the router was connected anew
+        if !fresh && live.hist.len() >= connect::worker::HISTORY.min(self.past.0["points"].as_array().map_or(0, Vec::len)) { return; }
+        let since = self.past.1.elapsed().as_secs();
+        let past: Vec<_> = connect::worker::past(&self.past.0).into_iter().map(|(age, rate)| (age + since, rate)).collect();
+        live.backfill(&past, clock::SystemTime::now());
+        real.backfill(&past);
+    }
+
     fn tick(&mut self, ctx: &egui::Context) {
         // under "System" the theme can change at any time
         self.st.dark = ctx.theme() == egui::Theme::Dark;
@@ -688,6 +769,7 @@ impl App {
             self.other_link(ctx);
         }
         self.router_link(ctx);
+        self.fill_history();
         self.speed_test(ctx);
         // drains the agent link and feeds sample traffic even while another page is open
         let sample = self.st.sample;
@@ -701,29 +783,27 @@ impl App {
     fn top_bar(&mut self, ui: &mut egui::Ui) {
         let p = pal(ui);
         let full = ui.max_rect();
-        let h = 56.0;
-        let bar = Rect::from_min_size(full.min, vec2(full.width(), h));
-        ui.painter().line_segment([pos2(bar.left(), bar.bottom()), pos2(bar.right(), bar.bottom())], Stroke::new(1.0, p.hairline));
-        // logo
-        icons::logo(ui.painter(), Rect::from_center_size(pos2(bar.left() + 32.0, bar.center().y), vec2(30.0, 30.0)));
-        // tabs
+        let bar = Rect::from_min_size(full.min, vec2(full.width(), theme::TOP_H));
+        ui.painter().line_segment([pos2(bar.left(), bar.bottom() - 0.5), pos2(bar.right(), bar.bottom() - 0.5)], Stroke::new(1.0, p.hairline));
+        icons::logo(ui.painter(), Rect::from_center_size(pos2(bar.left() + theme::RAIL_W / 2.0, bar.center().y), vec2(23.0, 23.0)));
         let tabs = pages::router::tabs(&self.st, self.st.module);
         let mi = self.st.module.idx();
-        let area = Rect::from_min_size(pos2(bar.left() + 76.0, bar.top() + 8.0), vec2(420.0, 40.0));
-        ui.scope_builder(UiBuilder::new().max_rect(area), |ui| {
-            ui.set_height(40.0);
-            ui.horizontal_centered(|ui| {
-                let mut s = self.st.tab[mi];
-                widgets::tabs(ui, &mut s, tabs);
-                self.st.tab[mi] = s;
-            });
-        });
-        // centre title
-        ui.painter().text(pos2(bar.center().x, bar.center().y), Align2::CENTER_CENTER, pages::router::centre_title(&self.st), FontId::proportional(14.0), if self.st.sample { p.ink3 } else { p.ink2 });
+        let tabs_end = if self.st.module == Module::Settings {
+            // one tab, whatever section is open; it leads back to the first
+            let mut sel = 0;
+            let end = top_tabs(ui, bar, &mut sel, tabs);
+            if ui.input(|i| i.pointer.primary_clicked()) && ui.input(|i| i.pointer.interact_pos()).is_some_and(|at| bar.contains(at) && at.x >= bar.left() + theme::RAIL_W && at.x <= end) {
+                self.st.tab[mi] = 0;
+            }
+            end
+        } else {
+            top_tabs(ui, bar, &mut self.st.tab[mi], tabs)
+        };
         // right actions
-        let right = Rect::from_min_max(pos2(bar.right() - 330.0, bar.top() + 8.0), pos2(bar.right() - 14.0, bar.bottom() - 8.0));
-        ui.scope_builder(UiBuilder::new().max_rect(right), |ui| {
+        let right = Rect::from_min_max(pos2(tabs_end + 8.0, bar.top()), pos2(bar.right() - 12.0, bar.bottom()));
+        let right_start = ui.scope_builder(UiBuilder::new().max_rect(right), |ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
                 if icon_button(ui, Icon::Theme, false, "Switch light / dark").clicked() {
                     self.st.dark = !self.st.dark;
                     self.st.theme_pref = if self.st.dark { 2 } else { 1 };
@@ -736,34 +816,59 @@ impl App {
                 if icon_button(ui, Icon::Search, false, &format!("{} ({})", i18n::tr("Search"), search::shortcut_label(ui.ctx().os()))).clicked() {
                     self.st.search_open = true;
                 }
-                ui.add_space(8.0);
-                let t = self.sim.time;
-                // sample readings must not sit beside a connected router's data
-                if self.st.sample {
-                    ui.label(rt(format!("{:.0}°C  {:.1}W", self.sim.temp(t), self.sim.power(t)), 13.0, p.ink2));
-                }
-            });
-        });
+                self.readings(ui);
+                ui.min_rect().left()
+            })
+            .inner
+        })
+        .inner;
+        // the name stays in the middle, and gives way to long tabs in a narrow window
+        let p = pal(ui);
+        let galley = ui.painter().layout_no_wrap(pages::router::centre_title(&self.st), FontId::proportional(theme::fs::BASE), p.ink3);
+        let left = bar.center().x - galley.size().x / 2.0;
+        if left > tabs_end + 16.0 && left + galley.size().x < right_start - 16.0 {
+            ui.painter().galley(pos2(left, bar.center().y - galley.size().y / 2.0), galley, p.ink3);
+        }
+    }
+
+    /// Temperature and power, where they are known; a click opens the hardware page.
+    fn readings(&mut self, ui: &mut egui::Ui) {
+        // sample readings must not sit beside a connected router's data
+        let text = if self.st.sample {
+            let t = self.sim.time;
+            format!("{:.0}°C  {:.1}W", self.sim.temp(t), self.sim.power(t))
+        } else {
+            let Some(t) = self.sim.real.as_ref().and_then(|r| r.snap.temp_c) else { return };
+            format!("{t:.0}°C")
+        };
+        ui.add_space(6.0);
+        let p = pal(ui);
+        let can_open = pages::router::available(&self.sim, &self.st, Module::Hardware);
+        let r = ui.add(egui::Label::new(raw(text, theme::fs::SM, p.ink3)).sense(if can_open { Sense::click() } else { Sense::hover() }));
+        if can_open && r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            self.st.module = Module::Hardware;
+        }
     }
 
     fn rail(ui: &mut egui::Ui, sim: &Sim, st: &mut State) {
         let p = pal(ui);
         let r = ui.max_rect();
         let open = st.rail_open;
-        ui.painter().line_segment([pos2(r.right(), r.top()), pos2(r.right(), r.bottom())], Stroke::new(1.0, p.hairline));
+        ui.painter().line_segment([pos2(r.right() - 0.5, r.top()), pos2(r.right() - 0.5, r.bottom())], Stroke::new(1.0, p.hairline));
         let item_w = r.width() - 16.0;
         let wide = r.width() > 120.0;
         let mut y = r.top() + 10.0;
         let row = |ui: &mut egui::Ui, id: &str, icon: Icon, label: &str, on: bool, off: Option<&str>, y: f32| -> bool {
-            let rect = Rect::from_min_size(pos2(r.left() + 8.0, y), vec2(item_w, 38.0));
+            let rect = Rect::from_min_size(pos2(r.left() + 8.0, y), vec2(item_w, 34.0));
             let resp = ui.interact(rect, ui.scope_id().with(id), if off.is_some() { Sense::hover() } else { Sense::click() });
-            if off.is_none() && (on || resp.hovered()) {
-                ui.painter().rect_filled(rect, 11.0, if on { p.selected } else { p.hover });
+            let hovered = off.is_none() && resp.hovered();
+            if off.is_none() && (on || hovered) {
+                ui.painter().rect_filled(rect, f32::from(theme::r::SM), if on { p.selected } else { p.hover });
             }
-            let col = if off.is_some() { p.offline } else if on { p.blue } else { p.ink2 };
-            icons::draw(ui.painter(), icon, Rect::from_center_size(pos2(rect.left() + 21.0, rect.center().y), vec2(20.0, 20.0)), col);
+            let col = if off.is_some() { p.offline.gamma_multiply(0.6) } else if on { p.blue } else if hovered { p.ink } else { p.rail_ink };
+            icons::draw(ui.painter(), icon, Rect::from_center_size(pos2(rect.left() + 17.0, rect.center().y), vec2(18.0, 18.0)), col);
             if wide {
-                ui.painter().with_clip_rect(rect).text(pos2(rect.left() + 46.0, rect.center().y), Align2::LEFT_CENTER, i18n::tr(label), FontId::proportional(13.5), if off.is_some() { p.offline } else if on { p.blue } else { p.ink });
+                ui.painter().with_clip_rect(rect).text(pos2(rect.left() + 40.0, rect.center().y), Align2::LEFT_CENTER, i18n::tr(label), FontId::proportional(theme::fs::BASE), if off.is_some() { p.offline } else if on { p.blue } else { p.ink });
             }
             if let Some(why) = off {
                 let why = i18n::tr(why);
@@ -771,19 +876,19 @@ impl App {
                 return false;
             }
             let resp = if wide { resp } else { resp.on_hover_text(i18n::tr(label)) };
-            focus_ring(ui, rect.shrink(1.0), 11.0, &resp);
+            focus_ring(ui, rect.shrink(1.0), f32::from(theme::r::SM), &resp);
             resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
         };
         if row(ui, "rail_toggle", Icon::Menu, if open { "Collapse menu" } else { "Expand menu" }, false, None, y) {
             st.rail_open = !st.rail_open;
         }
-        y += 46.0;
+        y += 42.0;
         for (i, m) in Module::ALL.iter().enumerate() {
             if *m == Module::Settings { continue; }
             if i == 6 {
-                y += 4.0;
-                ui.painter().line_segment([pos2(r.left() + 16.0, y), pos2(r.right() - 16.0, y)], Stroke::new(1.0, p.hairline));
-                y += 8.0;
+                let half = if wide { r.width() / 2.0 - 16.0 } else { 10.0 };
+                ui.painter().line_segment([pos2(r.center().x - half, y + 2.0), pos2(r.center().x + half, y + 2.0)], Stroke::new(1.0, p.hairline));
+                y += 9.0;
             }
             let on = st.module == *m;
             // a page without data is grey and cannot be opened
@@ -794,7 +899,7 @@ impl App {
             y += 38.0;
         }
         let on = st.module == Module::Settings;
-        if row(ui, "settings_btn", Icon::Gear, "Gateway settings", on, None, r.bottom() - 54.0) {
+        if row(ui, "settings_btn", Icon::Gear, "Gateway settings", on, None, r.bottom() - 46.0) {
             st.module = Module::Settings;
         }
     }
@@ -814,6 +919,30 @@ impl App {
         }
         pages::console::confirm_dialog(ctx, &mut self.sim, &mut self.st);
     }
+}
+
+/// The page's tabs in the top bar, underlined on its lower edge. Returns where they end.
+fn top_tabs(ui: &mut egui::Ui, bar: Rect, sel: &mut usize, labels: &[&str]) -> f32 {
+    let p = pal(ui);
+    let mut x = bar.left() + theme::RAIL_W + 16.0;
+    for (i, l) in labels.iter().enumerate() {
+        let galley = ui.painter().layout_no_wrap(i18n::tr(l), FontId::proportional(theme::fs::BASE), Color32::PLACEHOLDER);
+        let rect = Rect::from_min_size(pos2(x, bar.top()), vec2(galley.size().x, bar.height()));
+        let resp = ui.interact(rect.expand2(vec2(6.0, 0.0)), ui.scope_id().with(("top-tab", i)), Sense::click());
+        let on = *sel == i;
+        let color = if on { p.blue } else if resp.hovered() { p.ink } else { p.ink2 };
+        ui.painter().galley(pos2(x, rect.center().y - galley.size().y / 2.0), galley, color);
+        if on {
+            ui.painter().rect_filled(Rect::from_min_max(pos2(rect.left(), rect.bottom() - 2.0), rect.right_bottom()), egui::CornerRadius { nw: 2, ne: 2, sw: 0, se: 0 }, p.blue);
+        }
+        focus_ring(ui, rect.shrink2(vec2(-4.0, 8.0)), f32::from(theme::r::XS), &resp);
+        if resp.clicked() {
+            *sel = i;
+        }
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+        x = rect.right() + 20.0;
+    }
+    x - 20.0
 }
 
 fn pal_for_ctx(ctx: &egui::Context) -> &'static theme::Pal {
@@ -836,22 +965,38 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = &ui.ctx().clone();
         self.frame += 1;
+        #[cfg(target_arch = "wasm32")]
+        if let Some(to) = self.address.read(ctx) { self.st.open(&to); }
         pages::router::leave_empty_page(&self.sim, &mut self.st);
         // with sample data on, everything drawn below sees only the made-up home
         let sample = self.st.sample;
         if sample {
             std::mem::swap(&mut self.sim, &mut self.sample_sim);
         }
-        let plain = egui::Frame::new().fill(pal_for_ctx(ctx).canvas);
-        egui::Panel::top("top").exact_size(56.0).frame(plain).show(ui, |ui| self.top_bar(ui));
-        let rail_w = ctx.animate_value_with_time(egui::Id::unique("rail_w"), if self.st.rail_open { 232.0 } else { 58.0 }, 0.14);
-        egui::Panel::left("rail").exact_size(rail_w).resizable(false).frame(plain).show(ui, |ui| Self::rail(ui, &self.sim, &mut self.st));
+        let p = pal_for_ctx(ctx);
+        let plain = egui::Frame::new().fill(p.canvas);
+        // the bar and the rail stand a shade above the page in the dark theme
+        let chrome = egui::Frame::new().fill(p.surface);
+        egui::Panel::top("top").exact_size(theme::TOP_H).frame(chrome).show_separator_line(false).show(ui, |ui| self.top_bar(ui));
+        let rail_w = ctx.animate_value_with_time(egui::Id::unique("rail_w"), if self.st.rail_open { theme::RAIL_WIDE } else { theme::RAIL_W }, 0.14);
+        egui::Panel::left("rail").exact_size(rail_w).resizable(false).show_separator_line(false).frame(chrome).show(ui, |ui| Self::rail(ui, &self.sim, &mut self.st));
+        #[cfg(not(target_arch = "wasm32"))]
+        self.st.agent.connect(&self.st.agent_url, &self.st.agent_pass);
+        // only the sample home has places to remember; a router's device stays an address
+        self.st.find_route_client(if sample { &self.sim.devices } else { &[] });
+        pages::control::status_bar(ui, &mut self.sim, &mut self.st);
         egui::CentralPanel::default().frame(plain).show(ui, |ui| {
             pages::show(ui, &mut self.sim, &mut self.st);
         });
         search::handle_shortcut(ctx, &mut self.st);
         search::show(ctx, &mut self.sim, &mut self.st);
         self.overlays(ctx);
+        pages::control::overlays(ctx, &mut self.sim, &mut self.st);
+        if !sample {
+            pages::safety::dialog(ctx, &mut self.st);
+        }
+        #[cfg(target_arch = "wasm32")]
+        self.address.write(&self.st.route(&self.sim.devices));
         if sample {
             std::mem::swap(&mut self.sim, &mut self.sample_sim);
             // nothing done on made-up devices may reach the router
@@ -901,6 +1046,13 @@ fn main() {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+/// `--size 1440x1300`: a taller window shows a whole page in one screenshot.
+fn window_size(given: Option<String>) -> [f32; 2] {
+    let size = given.and_then(|v| v.split_once('x').and_then(|(w, h)| Some([w.parse().ok()?, h.parse().ok()?])));
+    size.unwrap_or([1280.0, 820.0])
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--probe") {
@@ -928,7 +1080,7 @@ fn main() -> eframe::Result {
         if let Some(v) = flag(name) { std::env::set_var(var, v); }
     }
     let shot = args.iter().position(|a| a == "--screenshot").and_then(|i| args.get(i + 1)).map(std::path::PathBuf::from);
-    let mut vb = egui::ViewportBuilder::default().with_inner_size([1280.0, 820.0]).with_min_inner_size([980.0, 640.0]).with_title("RustyLab OS");
+    let mut vb = egui::ViewportBuilder::default().with_inner_size(window_size(flag("--size"))).with_min_inner_size([980.0, 640.0]).with_title("RustyLab OS");
     // dock, taskbar and title bar
     // macOS icons keep a transparent margin around the tile, others fill the square
     #[cfg(target_os = "macos")]
@@ -973,6 +1125,36 @@ mod tests {
         let st = run(&["app"]).ok().unwrap();
         assert!(st.module == Module::Overview && !st.dark);
         for bad in [&["--page", "nope"][..], &["--page"], &["--tab", "0"], &["--page", "topology", "--tab", "3"]] { assert!(run(bad).is_err()); }
+    }
+
+    /// The bar at the top and the address say the same, both ways.
+    #[test]
+    fn a_page_and_its_address_agree() {
+        let devices = Sim::new().devices;
+        let mac = devices[2].mac.to_ascii_uppercase();
+        let mut st = State::default();
+        for m in Module::ALL {
+            assert_eq!(route::PAGES[m.idx()].0, format!("{m:?}").to_lowercase(), "the two lists are in the same order");
+            assert!(m.tabs().len() <= route::PAGES[m.idx()].1.len(), "{m:?} has a tab without an address");
+            for tab in 0..m.tabs().len() {
+                st.go(m, tab);
+                let url = route::build(&st.route(&devices));
+                let mut other = State::default();
+                let (path, query) = url.split_once('?').unwrap_or((&url, ""));
+                other.open(&route::parse(path, query).unwrap());
+                assert_eq!((other.module, other.tab[m.idx()]), (m, tab), "{url}");
+            }
+        }
+        // a device named by an address is opened when the router has told about it
+        st.open(&route::parse("/clients", &format!("client={mac}")).unwrap());
+        st.find_route_client(&[]);
+        assert_eq!((st.cl_sel, route::build(&st.route(&[]))), (None, format!("/clients?client={mac}")));
+        st.find_route_client(&devices);
+        assert_eq!((st.cl_sel, st.route_client.as_deref()), (Some(2), None));
+        assert_eq!(route::build(&st.route(&devices)), format!("/clients?client={mac}"));
+        // and an address can name a tab
+        st.open(&route::parse("/speed", "mode=lan").unwrap());
+        assert_eq!(st.tab[Module::Speed.idx()], 1);
     }
 
     /// Draws every page once without a window to make sure none of them panics.
@@ -1079,6 +1261,11 @@ mod tests {
 
     /// Every text on the screen for one page.
     fn texts(sim: &mut Sim, st: &mut State) -> String {
+        texts_at(sim, st, 800.0)
+    }
+
+    /// The same in a window of this height: what is below its edge is not painted.
+    fn texts_at(sim: &mut Sim, st: &mut State, height: f32) -> String {
         fn walk(shape: &egui::Shape, out: &mut String) {
             match shape {
                 egui::Shape::Text(t) => { out.push_str(t.galley.text()); out.push('\n'); }
@@ -1088,7 +1275,7 @@ mod tests {
         }
         let ctx = egui::Context::default();
         theme::apply(&ctx, false);
-        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))), ..Default::default() };
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, height))), ..Default::default() };
         let mut out = String::new();
         // the second frame has the final layout
         for _ in 0..2 {
@@ -1164,7 +1351,7 @@ mod tests {
             st.go(Module::Hardware, tab);
             pages::router::leave_empty_page(&sim, &mut st);
             assert_eq!(st.module, Module::Hardware);
-            texts(&mut sim, &mut st)
+            texts_at(&mut sim, &mut st, 2400.0)
         };
         let (ports, radios) = (show(0), show(1));
         for want in ["ETH0 (WAN)", "ETH4", "Nothing connected", "2.5 Gbps", "100 Mbps, half duplex", "Mock x86 Gateway"] {
@@ -1193,7 +1380,7 @@ mod tests {
         let mut st = router(None, None);
         sim.real = Some(openwrt::Real::new(openwrt::Snapshot { hw: Some(hw), ..Default::default() }));
         st.go(Module::Hardware, 1);
-        let shown = texts(&mut sim, &mut st);
+        let shown = texts_at(&mut sim, &mut st, 2400.0);
         assert!(shown.contains("client of that network") && !shown.contains("1 clients") && !order(&shown), "{shown}");
     }
 
@@ -1273,6 +1460,14 @@ mod tests {
         st.go(Proxy, 0);
         pages::router::leave_empty_page(&sim, &mut st);
         assert_eq!(st.module, Overview);
+        // the proxy pages come from the agent
+        st.agent.connect("http://127.0.0.1:1", "");
+        for tab in 0..3 {
+            st.go(Proxy, tab);
+            pages::router::leave_empty_page(&sim, &mut st);
+            assert_eq!(st.module, Proxy);
+            assert!(!texts(&mut sim, &mut st).contains("Nothing to show here yet"));
+        }
     }
 
     /// Clicks the menu entry with this name and tells which page is open afterwards.
@@ -1297,6 +1492,33 @@ mod tests {
         frame(vec![press(true)]);
         frame(vec![press(false)]);
         st.module
+    }
+
+    #[test]
+    fn a_click_on_a_top_tab_changes_the_address() {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx, false);
+        let mut st = State { sample: true, ..State::default() };
+        st.go(Module::Clients, 0);
+        let mut frame = |st: &mut State, events| {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 800.0))), events, ..Default::default() };
+            crate::draw_frame(&ctx, input, |ui| {
+                let bar = Rect::from_min_size(ui.max_rect().min, vec2(ui.max_rect().width(), theme::TOP_H));
+                let mi = st.module.idx();
+                top_tabs(ui, bar, &mut st.tab[mi], st.module.tabs());
+            })
+        };
+        frame(&mut st, vec![]);
+        let shown = frame(&mut st, vec![]).shapes;
+        let pos = shown.iter().find_map(|c| match &c.shape {
+            egui::Shape::Text(t) if t.galley.text() == "Bluetooth" => Some(t.visual_bounding_rect().center()),
+            _ => None,
+        }).expect("second tab");
+        let press = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        frame(&mut st, vec![egui::Event::PointerMoved(pos)]);
+        frame(&mut st, vec![press(true)]);
+        frame(&mut st, vec![press(false)]);
+        assert_eq!(st.route(&[]).tab, 1);
     }
 
     #[test]

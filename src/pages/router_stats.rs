@@ -39,7 +39,7 @@ pub(super) fn latency(ui: &mut Ui, snap: Option<&Snapshot>) {
     ui.add_space(8.0);
     ui.label(rt("Latency", 13.0, p.ink2));
     for row in m.pings.chunks(3) {
-        ui.columns(3, |cols| {
+        ui.columns(row.len().max(2), |cols| {
             for (ui, ping) in cols.iter_mut().zip(row) {
                 ui.vertical_centered(|ui| {
                     let color = match ping.ms {

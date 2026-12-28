@@ -26,12 +26,14 @@ mod history;
 mod host;
 mod http;
 mod metrics;
+pub(crate) mod safety;
 mod status;
+mod wan;
 mod traffic_api;
 mod web;
 
 #[cfg(test)]
-mod testkit;
+pub(crate) mod testkit;
 #[cfg(test)]
 mod tests;
 
@@ -58,6 +60,7 @@ pub struct Shared {
     pub traffic: capture::Capture,
     api: api::State,
     history: Mutex<history::Log>,
+    wan: Mutex<wan::Wan>,
     /// Uptime at our start and the id of this start of the router, for the history.
     booted: (Option<f64>, String),
     guard: Mutex<Guard>,
@@ -72,7 +75,8 @@ impl Shared {
         let uptime = host.read("/proc/uptime").and_then(|t| t.split_whitespace().next()?.parse::<f64>().ok()).filter(|u| *u >= 0.0);
         let boot = host.read("/proc/sys/kernel/random/boot_id").unwrap_or_default().trim().to_string();
         let history = uptime.map(|now| history::load(&host, now, &boot)).unwrap_or_default();
-        Shared { speed, host, password, status: Mutex::default(), traffic, guard: Mutex::default(), api: Default::default(), history: Mutex::new(history), booted: (uptime, boot), began: Instant::now() }
+        let wan = uptime.map(|now| wan::Wan::load(&host, now, &boot)).unwrap_or_default();
+        Shared { wan: Mutex::new(wan), speed, host, password, status: Mutex::default(), traffic, guard: Mutex::default(), api: Default::default(), history: Mutex::new(history), booted: (uptime, boot), began: Instant::now() }
     }
 }
 
@@ -81,9 +85,13 @@ fn refuse(stream: &TcpStream, code: u16, error: &str, extra: &str) {
 }
 
 fn handle(stream: TcpStream, from: IpAddr, sh: Arc<Shared>) {
-    let Some(req) = read_request(&stream, http::READ_TIME) else { return respond(&stream, 400, "text/plain", b"bad request", "") };
+    let Some((mut req, mut rest)) = read_request(&stream, http::READ_TIME) else { return respond(&stream, 400, "text/plain", b"bad request", "") };
     if sh.password.is_empty() && !is_loopback_name(req.host.as_deref()) {
         return refuse(&stream, 403, "without a password only http://localhost and http://127.0.0.1 are answered", "");
+    }
+    // assistants come with a token of their own, which opens nothing else
+    if req.method == "POST" && req.path == "/mcp" {
+        return api::ai::mcp(&stream, &req, &sh, from);
     }
     let (verdict, slowed) = sh.guard.lock().unwrap().check(from, req.auth.as_deref(), &sh.password, Instant::now());
     if slowed {
@@ -91,14 +99,43 @@ fn handle(stream: TcpStream, from: IpAddr, sh: Arc<Shared>) {
     }
     match verdict {
         Verdict::Right => {}
-        Verdict::Wrong => return respond(&stream, 401, "text/plain", b"password required", "WWW-Authenticate: Basic realm=\"RustyLab OS\", charset=\"UTF-8\"\r\n"),
+        Verdict::Wrong => {
+            respond(&stream, 401, "text/plain", b"password required", "WWW-Authenticate: Basic realm=\"RustyLab OS\", charset=\"UTF-8\"\r\n");
+            // a long body that was not read would take the answer with it
+            if req.binary || req.len > 8192 {
+                http::swallow(&stream);
+            }
+            return;
+        }
         Verdict::Wait(s) => return refuse(&stream, 429, &format!("too many wrong passwords, try again in {s} s"), &format!("Retry-After: {s}\r\n")),
+    }
+    // long bodies only now, and only for the requests that have lists of names
+    let sink = req.method == "POST" && req.path.split('?').next() == Some(http::LAN_UP) && req.len > 8192 && req.len <= http::LAN_UP_MAX;
+    let read = if sink { req.binary || rest.discard(req.len) } else { req.binary || ((req.len <= 8192 || req.path.starts_with("/api/files/")) && rest.body(&mut req)) };
+    if !read {
+        refuse(&stream, 400, "bad request", "");
+        return http::swallow(&stream);
     }
     let (path, query) = req.path.split_once('?').unwrap_or((&req.path, ""));
     match (req.method.as_str(), path) {
+        ("GET" | "HEAD", "/api/files/raw") => api::download(&sh, &stream, query, req.range.as_deref(), req.method == "HEAD"),
+        ("POST", "/api/files/upload") => {
+            if !same_origin(req.origin.as_deref(), req.host.as_deref()) || !req.binary {
+                refuse(&stream, 403, "this request comes from another web page", "");
+                return http::swallow(&stream);
+            }
+            match api::upload(&sh, query, &mut rest.upload(req.len), req.len) {
+                Ok(()) => respond(&stream, 200, "application/json", br#"{"ok":true}"#, ""),
+                Err((code, e)) => {
+                    refuse(&stream, code, &e, "");
+                    http::swallow(&stream);
+                }
+            }
+        }
         ("GET", p) if console::file(&sh.host, p).is_some_and(|f| f.send(&stream, query)) => {}
         ("GET", "/api/snapshot") => respond(&stream, 200, "application/json", sh.snapshot_json(query != "conntrack=0").to_string().as_bytes(), ""),
         ("GET", "/api/status") => respond(&stream, 200, "application/json", sh.status_json().to_string().as_bytes(), ""),
+        ("GET", "/api/history/wan") => respond(&stream, 200, "application/json", sh.wan_json(query).to_string().as_bytes(), ""),
         ("GET", "/api/history") => respond(&stream, 200, "application/json", sh.history_json().to_string().as_bytes(), ""),
         ("GET", p) if p.starts_with("/api/traffic/") => match sh.traffic_get(p, query) {
             Ok(r) => respond(&stream, 200, r.ctype, &r.body, &r.extra),
@@ -119,19 +156,36 @@ fn handle(stream: TcpStream, from: IpAddr, sh: Arc<Shared>) {
             }
             let body: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
             let s = |k: &str| body.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+            // counted nowhere and nothing to read again: many of these come during one test
+            if p == http::LAN_UP {
+                return respond(&stream, 200, "application/json", br#"{"ok":true}"#, "");
+            }
+            // changes nothing on the router, and its answer is not just "ok"
+            if p == "/api/confirm" {
+                return match sh.api.tokens.issue(&s("op"), &s("target"), from, Instant::now()) {
+                    Ok(v) => respond(&stream, 200, "application/json", v.to_string().as_bytes(), ""),
+                    Err(e) => refuse(&stream, 400, &e, ""),
+                };
+            }
             let result = match p {
                 "/api/pause" => sh.host.set_paused(&s("mac"), body.get("pause").and_then(|v| v.as_bool()).unwrap_or(true)),
                 "/api/docker" => sh.host.docker(&s("name"), &s("action")).map(|()| None),
                 "/api/speedtest" => sh.start_speed_test().map(|()| None),
                 "/api/action" => sh.host.action(&s("name")).map(|()| None),
                 "/api/traffic" => sh.traffic_action(&body).map(|()| None),
-                p => api::post(&sh, p, &body).unwrap_or_else(|| Err("unknown request".into())).map(|()| None),
+                "/api/tokens" => api::ai::change(&sh, &body),
+                p => api::post(&sh, p, &body, from).unwrap_or_else(|| Err("unknown request".into())).map(|()| None),
             };
-            let (code, out) = match result {
+            let (code, mut out) = match result {
                 Ok(None) => (200, json!({"ok": true})),
                 Ok(Some(note)) => (200, json!({"ok": true, "note": note})),
                 Err(e) => (400, json!({"ok": false, "error": e})),
             };
+            // a change that waits to be kept is told with the answer of the request that made it
+            if let Some(pending) = safety::status(&sh.host).filter(|_| code == 200) {
+                out["pending"] = pending.json();
+            }
+            api::journal::audit(&sh, p, &body, from, code == 200);
             // also after a failure: part of it may have been done
             sh.api.changed();
             // Capture changes nothing on the router, so no costly re-read for it. A pause that
@@ -179,6 +233,7 @@ pub fn start(host: Host, password: String, listen: &str) -> Result<(SocketAddr, 
     let listener = TcpListener::bind(addr).map_err(|e| format!("cannot listen on {addr}: {e}"))?;
     let bound = listener.local_addr().map_err(|e| e.to_string())?;
     let sh = Arc::new(Shared::new(host, password, bound.port()));
+    api::hardware::load(&sh);
     sh.sample();
     sh.refresh(true);
     let sampler = sh.clone();
@@ -189,10 +244,43 @@ pub fn start(host: Host, password: String, listen: &str) -> Result<(SocketAddr, 
     })?;
     // apart from the sampler, so that a slow command leaves no hole in the speed chart
     let slow = sh.clone();
+    let recovering = sh.clone();
+    // apart from the others: a reload takes long. A second line behind the guard.
+    background(move || {
+        safety::resume(&recovering.host);
+        let mut said = String::new();
+        loop {
+            std::thread::sleep(Duration::from_secs(5));
+            let problem = match safety::recover(&recovering.host) {
+                Err(e) if !matches!(e, safety::Error::Busy | safety::Error::Manual | safety::Error::Drift) => e.to_string(),
+                _ => String::new(),
+            };
+            if problem != said && !problem.is_empty() {
+                host::log_line(&format!("network recovery: {problem}"));
+            }
+            said = problem;
+        }
+    })?;
     background(move || loop {
         std::thread::sleep(Duration::from_secs(5));
         slow.refresh(true);
     })?;
+    let disks = sh.clone();
+    background(move || api::watch_disks(&disks))?;
+    let containers = sh.clone();
+    background(move || api::docker::watch(&containers))?;
+    let ported = sh.clone();
+    background(move || api::hardware::watch(&ported))?;
+    let proxied = sh.clone();
+    background(move || api::proxy::watch(&proxied))?;
+    let piloted = sh.clone();
+    background(move || api::autopilot::watch(&piloted))?;
+    let devices = sh.clone();
+    background(move || api::watch_devices(&devices))?;
+    let journal = sh.clone();
+    background(move || api::journal::watch(&journal))?;
+    let events = sh.clone();
+    background(move || api::events::watch(&events))?;
     let measuring = sh.clone();
     background(move || measuring.measure_on())?;
     let shared = sh.clone();

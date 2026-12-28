@@ -4,7 +4,7 @@ use serde_json::Value;
 use std::collections::hash_map::RandomState;
 use std::collections::HashMap;
 use std::hash::BuildHasher;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::net::{IpAddr, TcpStream};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -30,6 +30,14 @@ const NOT_KEPT: &str = "no-store";
 /// For addresses that carry a version: another content has another address.
 const KEPT: &str = "private, max-age=31536000, immutable";
 const MAX_BODY: usize = 8192;
+/// Lists of file names are longer; read only after the password was checked (`server::mod`).
+pub(super) const MAX_LIST_BODY: usize = 256 << 10;
+/// An upload may take long, but never stand still.
+const UPLOAD_TIME: Duration = Duration::from_secs(6 * 3600);
+const UPLOAD_STALL: Duration = Duration::from_secs(30);
+/// The LAN speed test sends data only to be counted: read in pieces and thrown away.
+pub(super) const LAN_UP: &str = "/api/lan-speed/up";
+pub(super) const LAN_UP_MAX: u64 = 4 << 20;
 
 pub(super) struct Request {
     pub(super) method: String,
@@ -38,6 +46,13 @@ pub(super) struct Request {
     pub(super) host: Option<String>,
     pub(super) origin: Option<String>,
     pub(super) json: bool,
+    /// `Content-Type: application/octet-stream`, what an upload has to say. No web page of
+    /// another origin can send it without asking first.
+    pub(super) binary: bool,
+    pub(super) range: Option<String>,
+    /// `Content-Length`.
+    pub(super) len: u64,
+    /// Empty while the body is longer than `MAX_BODY`: see `Incoming`.
     pub(super) body: Vec<u8>,
 }
 
@@ -116,21 +131,64 @@ fn line(r: &mut impl BufRead, max: u64) -> Option<String> {
     l.ends_with('\n').then(|| l.trim_end().to_string())
 }
 
-pub(super) fn read_request(stream: &TcpStream, time: Duration) -> Option<Request> {
+/// What of a request is still on the wire.
+pub(super) struct Incoming<'a>(BufReader<Until<'a>>);
+
+impl Incoming<'_> {
+    /// Reads a long body that was not read with the head.
+    pub(super) fn body(&mut self, req: &mut Request) -> bool {
+        if req.len <= MAX_BODY as u64 {
+            return true;
+        }
+        if req.len > MAX_LIST_BODY as u64 {
+            return false;
+        }
+        req.body = vec![0; req.len as usize];
+        self.0.read_exact(&mut req.body).is_ok()
+    }
+
+    /// Reads `len` bytes and throws them away (the LAN speed test).
+    pub(super) fn discard(&mut self, len: u64) -> bool {
+        std::io::copy(&mut (&mut self.0 as &mut dyn Read).take(len), &mut std::io::sink()).is_ok_and(|got| got == len)
+    }
+
+    /// The body as a stream of at most `Content-Length` bytes, for an upload. The caller has to
+    /// compare the count: a connection that ends early looks like the end of the body.
+    pub(super) fn upload(&mut self, len: u64) -> std::io::Take<&mut dyn Read> {
+        let until = self.0.get_mut();
+        (until.end, until.stall) = (Instant::now() + UPLOAD_TIME, UPLOAD_STALL);
+        // never read with the head, see `read_request`
+        (&mut self.0 as &mut dyn Read).take(len)
+    }
+}
+
+/// Takes what a refused upload still sends, so that the answer is not lost with the connection.
+pub(super) fn swallow(stream: &TcpStream) {
+    let _ = stream.shutdown(std::net::Shutdown::Write);
+    let mut s = Until { stream, end: Instant::now() + READ_TIME, stall: Duration::from_secs(2) };
+    let _ = std::io::copy(&mut Read::take(&mut s, 64 << 20), &mut std::io::sink());
+}
+
+pub(super) fn read_request(stream: &TcpStream, time: Duration) -> Option<(Request, Incoming<'_>)> {
     let mut r = BufReader::new(Until { stream, end: Instant::now() + time, stall: time });
-    let first = line(&mut r, 4096)?;
+    // a deep folder's name is long once it is percent-encoded
+    let first = line(&mut r, 8192)?;
     let mut parts = first.split_whitespace();
     let (method, path) = (parts.next()?.to_string(), parts.next()?.to_string());
-    let (mut auth, mut host, mut origin, mut json, mut len) = (None, None, None, false, 0usize);
+    let (mut auth, mut host, mut origin, mut json, mut len) = (None, None, None, false, None);
+    let (mut binary, mut range) = (false, None);
     for _ in 0..64 {
         let h = line(&mut r, 8192)?;
         if h.is_empty() {
-            if len > MAX_BODY {
-                return None;
+            let len: u64 = len.unwrap_or(0);
+            let mut body = Vec::new();
+            if len <= MAX_BODY as u64 && !binary {
+                body = vec![0u8; len as usize];
+                r.read_exact(&mut body).ok()?;
             }
-            let mut body = vec![0u8; len];
-            r.read_exact(&mut body).ok()?;
-            return Some(Request { method, path, auth, host, origin, json, body });
+            // an upload stays on the wire, however short, until the password was checked
+            let req = Request { method, path, auth, host, origin, json, binary, range, len, body };
+            return Some((req, Incoming(r)));
         }
         let (k, v) = h.split_once(':')?;
         let v = v.trim();
@@ -140,8 +198,18 @@ pub(super) fn read_request(stream: &TcpStream, time: Duration) -> Option<Request
             "authorization" => auth = Some(v.to_string()),
             "host" => once(&mut host)?,
             "origin" => once(&mut origin)?,
-            "content-type" => json = v.to_lowercase().starts_with("application/json"),
-            "content-length" => len = v.parse().ok()?,
+            "content-type" => {
+                let v = v.to_lowercase();
+                (json, binary) = (v.starts_with("application/json"), v.starts_with("application/octet-stream"));
+            }
+            "content-length" => {
+                if len.replace(v.parse().ok()?).is_some() {
+                    return None;
+                }
+            }
+            // not spoken here, and guessing where such a body ends would be worse
+            "transfer-encoding" => return None,
+            "range" => range = Some(v.to_string()),
             _ => {}
         }
     }
@@ -170,7 +238,7 @@ fn head(code: u16, ctype: &str, len: usize, extra: &str) -> String {
 }
 
 fn head_with(code: u16, ctype: &str, len: u64, extra: &str, cache: &str, scripts: &str) -> String {
-    let reason = match code { 200 => "OK", 400 => "Bad Request", 401 => "Unauthorized", 403 => "Forbidden", 404 => "Not Found", 415 => "Unsupported Media Type", 429 => "Too Many Requests", 500 => "Internal Server Error", 503 => "Service Unavailable", _ => "Error" };
+    let reason = match code { 200 => "OK", 202 => "Accepted", 206 => "Partial Content", 409 => "Conflict", 413 => "Content Too Large", 416 => "Range Not Satisfiable", 400 => "Bad Request", 401 => "Unauthorized", 403 => "Forbidden", 404 => "Not Found", 415 => "Unsupported Media Type", 429 => "Too Many Requests", 500 => "Internal Server Error", 503 => "Service Unavailable", _ => "Error" };
     format!(
         "HTTP/1.1 {code} {reason}\r\nContent-Type: {ctype}\r\nContent-Length: {len}\r\nCache-Control: {cache}\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nContent-Security-Policy: default-src 'self'; style-src 'self' 'unsafe-inline'; script-src {scripts}; img-src 'self' data:\r\nConnection: close\r\n{extra}\r\n"
     )
@@ -188,6 +256,52 @@ pub(super) fn respond_file(stream: &TcpStream, ctype: &str, file: std::fs::File,
     let head = head_with(200, ctype, len, extra, if keep { KEPT } else { NOT_KEPT }, SCRIPTS_AND_WASM);
     // a file that is being replaced ends the connection early, which the browser notices
     let _ = s.write_all(head.as_bytes()).and_then(|()| std::io::copy(&mut file.take(len), &mut s));
+}
+
+/// One part of a file: `bytes=a-b`, `bytes=a-` or `bytes=-n` of `len` bytes, as (first, count).
+/// `Ok(None)`: send all of it (no range, or several, which we need not serve). `Err`: outside.
+pub(super) fn byte_range(header: Option<&str>, len: u64) -> Result<Option<(u64, u64)>, ()> {
+    let Some(spec) = header.and_then(|h| h.strip_prefix("bytes=")).filter(|s| !s.contains(',')) else { return Ok(None) };
+    let Some((a, b)) = spec.split_once('-') else { return Ok(None) };
+    let digits = |s: &str| s.parse::<u64>().ok();
+    let (first, last) = match (a.trim(), b.trim()) {
+        ("", n) => match digits(n) {
+            Some(n) if n > 0 && len > 0 => (len.saturating_sub(n), len - 1),
+            Some(_) => return Err(()),
+            None => return Ok(None),
+        },
+        (a, b) => match (digits(a), if b.is_empty() { Some(u64::MAX) } else { digits(b) }) {
+            (Some(a), Some(b)) if a <= b => {
+                if a >= len {
+                    return Err(());
+                }
+                (a, b.min(len - 1))
+            }
+            _ => return Ok(None),
+        },
+    };
+    Ok(Some((first, last - first + 1)))
+}
+
+/// A file of a share as a download, the whole of it or one range; `head_only` for `HEAD`.
+/// `name` is only used percent-encoded.
+pub(super) fn respond_download(stream: &TcpStream, mut file: std::fs::File, len: u64, name: &str, range: Option<&str>, head_only: bool) {
+    let (code, first, count) = match byte_range(range, len) {
+        Ok(None) => (200, 0, len),
+        Ok(Some((first, count))) => (206, first, count),
+        Err(()) => return respond(stream, 416, "text/plain", b"", &format!("Content-Range: bytes */{len}\r\n")),
+    };
+    let encoded: String = name.bytes().map(|b| if b.is_ascii_alphanumeric() || b"._-".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
+    let mut extra = format!("Accept-Ranges: bytes\r\nContent-Disposition: attachment; filename*=UTF-8''{encoded}\r\n");
+    if code == 206 {
+        extra.push_str(&format!("Content-Range: bytes {first}-{}/{len}\r\n", first + count - 1));
+    }
+    // no deadline for the whole of it, a large file takes long; standing still ends it
+    let mut s = Until { stream, end: Instant::now() + UPLOAD_TIME, stall: UPLOAD_STALL };
+    let head = head_with(code, "application/octet-stream", count, &extra, NOT_KEPT, "'none'");
+    if s.write_all(head.as_bytes()).is_ok() && !head_only && file.seek(SeekFrom::Start(first)).is_ok() {
+        let _ = std::io::copy(&mut file.take(count), &mut s);
+    }
 }
 
 /// Turns a connection away without reading it and without waiting for it.

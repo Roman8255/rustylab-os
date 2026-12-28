@@ -84,3 +84,26 @@ pub fn download(name: &str, mime: &str, bytes: &[u8]) -> Result<(), String> {
     };
     start().map_err(|e| why(&e))
 }
+
+/// Sends the file the user chose to the agent the page came from, as it is: the browser streams it.
+pub fn upload(path: String, file: web_sys::File, done: impl FnOnce(Result<(), String>) + 'static) {
+    spawn_local(async move {
+        let send = async {
+            let options = web_sys::RequestInit::new();
+            options.set_method("POST");
+            let headers = web_sys::Headers::new()?;
+            headers.set("Content-Type", "application/octet-stream")?;
+            options.set_headers(&headers);
+            options.set_body(&file);
+            let window = web_sys::window().ok_or(JsValue::NULL)?;
+            let url = window.origin() + &path;
+            let answer: web_sys::Response = JsFuture::from(window.fetch_with_str_and_init(&url, &options)).await?.dyn_into()?;
+            Ok::<u16, JsValue>(answer.status())
+        };
+        done(match send.await {
+            Ok(200) => Ok(()),
+            Ok(_) => Err("the agent refused the file".into()),
+            Err(e) => Err(why(&e)),
+        });
+    });
+}
