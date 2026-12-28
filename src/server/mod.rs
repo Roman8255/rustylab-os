@@ -28,6 +28,7 @@ mod http;
 mod metrics;
 pub(crate) mod safety;
 mod status;
+mod wan;
 mod traffic_api;
 mod web;
 
@@ -59,6 +60,7 @@ pub struct Shared {
     pub traffic: capture::Capture,
     api: api::State,
     history: Mutex<history::Log>,
+    wan: Mutex<wan::Wan>,
     /// Uptime at our start and the id of this start of the router, for the history.
     booted: (Option<f64>, String),
     guard: Mutex<Guard>,
@@ -73,7 +75,8 @@ impl Shared {
         let uptime = host.read("/proc/uptime").and_then(|t| t.split_whitespace().next()?.parse::<f64>().ok()).filter(|u| *u >= 0.0);
         let boot = host.read("/proc/sys/kernel/random/boot_id").unwrap_or_default().trim().to_string();
         let history = uptime.map(|now| history::load(&host, now, &boot)).unwrap_or_default();
-        Shared { speed, host, password, status: Mutex::default(), traffic, guard: Mutex::default(), api: Default::default(), history: Mutex::new(history), booted: (uptime, boot), began: Instant::now() }
+        let wan = uptime.map(|now| wan::Wan::load(&host, now, &boot)).unwrap_or_default();
+        Shared { wan: Mutex::new(wan), speed, host, password, status: Mutex::default(), traffic, guard: Mutex::default(), api: Default::default(), history: Mutex::new(history), booted: (uptime, boot), began: Instant::now() }
     }
 }
 
@@ -126,6 +129,7 @@ fn handle(stream: TcpStream, from: IpAddr, sh: Arc<Shared>) {
         ("GET", p) if console::file(&sh.host, p).is_some_and(|f| f.send(&stream, query)) => {}
         ("GET", "/api/snapshot") => respond(&stream, 200, "application/json", sh.snapshot_json(query != "conntrack=0").to_string().as_bytes(), ""),
         ("GET", "/api/status") => respond(&stream, 200, "application/json", sh.status_json().to_string().as_bytes(), ""),
+        ("GET", "/api/history/wan") => respond(&stream, 200, "application/json", sh.wan_json(query).to_string().as_bytes(), ""),
         ("GET", "/api/history") => respond(&stream, 200, "application/json", sh.history_json().to_string().as_bytes(), ""),
         ("GET", p) if p.starts_with("/api/traffic/") => match sh.traffic_get(p, query) {
             Ok(r) => respond(&stream, 200, r.ctype, &r.body, &r.extra),
