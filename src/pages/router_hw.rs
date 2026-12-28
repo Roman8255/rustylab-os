@@ -45,6 +45,7 @@ pub fn show(ui: &mut Ui, sim: &Sim, st: &State, tab: usize) {
             ui.label(rt(trf("Router problem: {}", &[e]), 13.0, p.bad));
         }
         ui.add_space(10.0);
+        let fresh = st.rt.as_ref().is_none_or(|(_, live)| live.error.is_none());
         let Some((real, hw)) = sim.real.as_ref().and_then(|r| Some((r, r.snap.hw.as_ref()?))) else {
             let lost = sim.real.as_ref().is_some_and(|r| r.had_hw);
             muted(ui, if lost { "Ports and Wi-Fi are not being reported right now." } else { "Waiting for the first reading…" });
@@ -59,7 +60,7 @@ pub fn show(ui: &mut Ui, sim: &Sim, st: &State, tab: usize) {
                 Err(m) => why(ui, *m, "This router has no Wi-Fi."),
                 Ok(all) if all.is_empty() => muted(ui, "This router has no Wi-Fi."),
                 Ok(all) => for r in all {
-                    radio(ui, real, r);
+                    radio(ui, real, r, fresh);
                     ui.add_space(10.0);
                 },
             }
@@ -118,10 +119,11 @@ fn device(ui: &mut Ui, real: &Real) {
         kv(ui, "Load", val(ui, if s.mem_total > 0 { format!("{:.2}", s.load1) } else { text("") }));
         kv(ui, "Memory", val(ui, text(&memory)));
         kv(ui, "Temperature", val(ui, text(&s.temp_c.map(|t| format!("{t:.0}°C")).unwrap_or_default())));
+        super::router_stats::machine(ui, &s.metrics);
     });
 }
 
-fn radio(ui: &mut Ui, real: &Real, r: &Radio) {
+fn radio(ui: &mut Ui, real: &Real, r: &Radio, fresh: bool) {
     let p = pal(ui);
     card(ui, |ui| {
         ui.horizontal(|ui| {
@@ -147,12 +149,12 @@ fn radio(ui: &mut Ui, real: &Real, r: &Radio) {
                 hline(ui);
                 ui.add_space(10.0);
             }
-            network(ui, real, r, n, i);
+            network(ui, real, r, n, i, fresh);
         }
     });
 }
 
-fn network(ui: &mut Ui, real: &Real, r: &Radio, n: &WifiNetwork, i: usize) {
+fn network(ui: &mut Ui, real: &Real, r: &Radio, n: &WifiNetwork, i: usize, fresh: bool) {
     let p = pal(ui);
     ui.horizontal(|ui| {
         let name = if n.ssid.is_empty() { n.device.as_str() } else { n.ssid.as_str() };
@@ -178,23 +180,28 @@ fn network(ui: &mut Ui, real: &Real, r: &Radio, n: &WifiNetwork, i: usize) {
         Err(m) => return why(ui, *m, "Connected devices and their signal need the package rpcd-mod-iwinfo on the router."),
     };
     ui.add_space(4.0);
-    Grid::new(("router-wifi", &r.name, i)).num_columns(5).min_col_width(120.0).spacing([20.0, 6.0]).show(ui, |ui| {
-        for h in ["Name", "MAC", "Signal", "Link rate up", "Link rate down"] {
+    Grid::new(("router-wifi", &r.name, i)).num_columns(5).min_col_width(70.0).spacing([20.0, 8.0]).show(ui, |ui| {
+        for h in ["Name", "Signal", "Link rate", "Live rate", "Since it joined"] {
             th(ui, h);
         }
         ui.end_row();
         for s in list {
-            station(ui, real, s, n.mode == "sta");
+            station(ui, real, s, n.mode == "sta", fresh);
             ui.end_row();
         }
     });
 }
 
-fn station(ui: &mut Ui, real: &Real, s: &Station, uplink: bool) {
+fn station(ui: &mut Ui, real: &Real, s: &Station, uplink: bool, fresh: bool) {
     let p = pal(ui);
     let lease = real.snap.leases.iter().flatten().find(|l| l.mac.eq_ignore_ascii_case(&s.mac));
-    ui.label(egui::RichText::new(lease.map_or(NONE, |l| &l.hostname)).size(13.0).color(p.ink));
-    ui.label(rt(&s.mac, 13.0, p.ink2));
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+        // two lines, so that the table fits the smallest window
+        ui.label(egui::RichText::new(fit(ui, lease.map_or(NONE, |l| &l.hostname), 13.0, 170.0)).size(13.0).color(p.ink));
+        ui.label(raw(&s.mac, 12.0, p.ink2));
+    });
     ui.horizontal(|ui| match s.signal {
         Some(dbm) => {
             dot(ui, if dbm >= -65 { p.ok } else if dbm >= -75 { p.warn } else { p.bad });
@@ -204,6 +211,12 @@ fn station(ui: &mut Ui, real: &Real, s: &Station, uplink: bool) {
     });
     // what the router receives is the device's upload, but its own download from an uplink
     let (up, down) = if uplink { (s.tx_link, s.rx_link) } else { (s.rx_link, s.tx_link) };
-    rl(ui, format!("↑ {}", rate(up)), 12.5, p.up);
-    rl(ui, format!("↓ {}", rate(down)), 12.5, p.down);
+    use super::router_devices::{both, now};
+    both(ui, rate(up), rate(down));
+    // as above, the other way round for an uplink
+    let turn = |(a, b)| if uplink { (b, a) } else { (a, b) };
+    let (up, down) = turn(now(s, fresh));
+    both(ui, super::router_devices::rate(up), super::router_devices::rate(down));
+    let (up, down) = if uplink { (s.tx_bytes, s.rx_bytes) } else { (s.rx_bytes, s.tx_bytes) };
+    both(ui, size(up), size(down));
 }
