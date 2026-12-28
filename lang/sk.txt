@@ -935,3 +935,13 @@ Last 24 h => Posledných 24 h
 Active connections => Aktívne spojenia
 Matching rules: => Zodpovedajúce pravidlá:
 Show these connections => Zobraziť tieto spojenia
+# --- Overview cards ---
+All {} clients => Všetky zariadenia ({})
+Proxy share (24 h) => Podiel proxy (24 h)
+Weak signal => Slabý signál
+unstable => nestabilné
+Tailnet address => Adresa v tailnete
+Subnet routes => Zdieľané podsiete
+Machines online => Pripojené stroje
+Direct / relayed => Priamo / cez relay
+Offline => Offline

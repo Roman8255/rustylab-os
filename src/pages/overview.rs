@@ -1,3 +1,4 @@
+use super::overview_cards::{self as cards, Extra};
 use crate::icons::{self, Icon};
 use crate::sim::*;
 use crate::theme::pal;
@@ -55,7 +56,7 @@ pub(super) fn mini_stats(ui: &mut Ui, items: &[(String, &str)]) {
     }
 }
 
-fn left(ui: &mut Ui, sim: &mut Sim, st: &mut State) {
+fn left(ui: &mut Ui, sim: &mut Sim, st: &mut State, extra: &Extra) {
     let p = pal(ui);
     let t = sim.time;
     ui.add_space(14.0);
@@ -74,21 +75,17 @@ fn left(ui: &mut Ui, sim: &mut Sim, st: &mut State) {
     if st.ov_wan == 0 {
         kv(ui, "WAN IPv4", val(ui, sim.real.as_ref().and_then(|r| r.snap.wan_ip.clone()).unwrap_or_else(|| "203.0.113.24".into())));
         kv(ui, "IPv6 prefix", val(ui, "2001:db8:20::/60"));
-    } else {
-        kv(ui, "Tailnet IPv4", val(ui, "100.64.12.7"));
-        kv(ui, "Exit node", val(ui, "none"));
+    } else if let Some(ts) = cards::tailscale(extra) {
+        cards::tailscale_rows(ui, ts);
     }
     match &sim.real {
         Some(r) => kv(ui, "Load / memory", val(ui, format!("{:.2}  {:.0}% of {:.1} GB", r.snap.load1, r.mem_used_frac() * 100.0, r.snap.mem_total as f32 / 1.0e9))),
         None => kv(ui, "CPU / memory", val(ui, format!("{:.1}%  4.2 / 15.4 GB", sim.cpu(t)))),
     }
     kv(ui, "Temp / power", val(ui, format!("{:.0}°C  {:.1} W", sim.temp(t), sim.power(t))));
-    ui.horizontal(|ui| {
-        ui.label(rt("Proxy core", 13.0, p.ink2));
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if link(ui, "Smart routing 236 connections").clicked() { st.go(Module::Proxy, 0); }
-        });
-    });
+    if cards::proxy(ui, extra) {
+        st.go(Module::Proxy, 0);
+    }
     ui.add_space(8.0);
     hline(ui);
     ui.add_space(12.0);
@@ -101,7 +98,7 @@ fn left(ui: &mut Ui, sim: &mut Sim, st: &mut State) {
         });
     });
     let (u, d) = sim.wan(t);
-    kv(ui, "24-hour traffic", val(ui, "174 GB (38.5% proxy)"));
+    kv(ui, "24-hour traffic", val(ui, "174 GB"));
     ui.horizontal(|ui| {
         ui.label(rt("Live rate", 13.0, p.ink2));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -121,20 +118,7 @@ fn left(ui: &mut Ui, sim: &mut Sim, st: &mut State) {
     });
     strip(ui, 24, &[], p.ok, p.warn);
     ui.add_space(12.0);
-    let names = ["Relay", "Fruit", "Cloud", "Search", "Code"];
-    ui.columns(5, |cols| {
-        for (i, c) in cols.iter_mut().enumerate() {
-            c.vertical_centered(|ui| {
-                let (r, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
-                let col = [p.warn, p.ink, p.warn, p.blue, p.ink2][i];
-                ui.painter().circle_filled(r.center(), 6.0, col);
-                ui.painter().circle_filled(r.center(), 2.4, p.canvas);
-                let ms = sim.latency(i, t);
-                ui.label(rt(format!("{:.1}ms", ms), 12.0, if ms < 50.0 { p.ok } else { p.warn }));
-                let _ = names;
-            });
-        }
-    });
+    cards::probes(ui, extra);
     ui.add_space(10.0);
     hline(ui);
     ui.add_space(12.0);
@@ -242,6 +226,8 @@ fn right(ui: &mut Ui, sim: &mut Sim, st: &mut State) {
                 muted(ui, &crate::i18n::trf("{}: {} sampled / 21 wireless", &[if st.ov_band == 0 { "5G" } else { "2.4G" }, &(good + fair + poor).to_string()]));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| { ui.label(rt("Good coverage on this band", 12.0, p.ok)); });
             });
+            let weak = sim.devices.iter().filter(|d| d.band == if st.ov_band == 0 { Band::G5 } else { Band::G24 });
+            cards::weak_clients(ui, weak.map(|d| (d.name.to_string(), d.dbm)).collect());
     };
     let zones = |ui: &mut Ui| {
             title(ui, "Zones & transparent DNS");
@@ -348,6 +334,7 @@ pub(super) fn signal_scale(ui: &mut Ui, dots: &[(f32, f32)]) {
 
 pub fn show(ui: &mut Ui, sim: &mut Sim, st: &mut State) {
     let p = pal(ui);
+    let extra = cards::read(sim, st);
     // The scroll bars sit at the very edge of each column; the content keeps clear of them.
     let pad = |ui: &mut Ui, add: &mut dyn FnMut(&mut Ui)| {
         egui::Frame::new().inner_margin(egui::Margin { left: 24, right: 26, top: 0, bottom: 0 }).show(ui, |ui| {
@@ -359,7 +346,7 @@ pub fn show(ui: &mut Ui, sim: &mut Sim, st: &mut State) {
         .show(ui, |ui| {
             let r = ui.max_rect();
             ui.painter().line_segment([pos2(r.right(), r.top()), pos2(r.right(), r.bottom())], Stroke::new(1.0, p.hairline));
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| pad(ui, &mut |ui| left(ui, sim, st)));
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| pad(ui, &mut |ui| left(ui, sim, st, &extra)));
         });
     egui::CentralPanel::default().frame(egui::Frame::new().fill(p.canvas)).show(ui, |ui| {
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
