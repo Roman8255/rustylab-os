@@ -24,7 +24,7 @@ The window app shows only real data from a connected router. The made-up sample 
 | `src/connect/*.rs` | Read-only connectors for other routers (UPnP, TP-Link, Huawei, SNMP), one file each behind `Connector`. No window code. |
 | `src/server/*.rs`, `src/server/api/*.rs` | Router agent: HTTP server, Linux file parsers and commands (`host.rs`), status, traffic; `api/` holds one file per further group of requests. No window code. |
 | `src/web/*` | The agent's web page, built into the program (`src/server/web.rs`). Plain scripts without a build step; each page calls `page()` from `core.js`. |
-| `src/webapp/*` | The window app in a browser (WebAssembly): start, the `Worker` that asks the agent, its small HTML page. Served by `src/server/console.rs` from `/usr/share/rustylab/web/`; without those files the light page of `src/web` stays at `/` (always at `/light`). Code that cannot run in a browser goes into `native! { }`; time comes from `clock::Instant`. Plan: `docs/WEB-UI.md`. |
+| `src/webapp/*` | The window app in a browser (WebAssembly): start, the `Worker` that asks the agent, capture link, file upload and download, its small HTML page. Served by `src/server/console.rs` from `/usr/share/rustylab/web/`; without those files the light page of `src/web` stays at `/` (always at `/light`). Code that cannot run in a browser goes into `native! { }`; time comes from `clock::Instant`. Plan: `docs/WEB-UI.md`. |
 | `src/traffic/*.rs` | Traffic inspector core: pcap, dissectors, flows, filter, capture, agent client, sample traffic. No window code; no unchecked indexing on packet bytes (router build aborts on panic). Design: `docs/TRAFFIC.md`. |
 | `src/http.rs` | HTTP client used by everything that talks to a router, the agent or the test server (on top of `ureq`). It ignores proxies from the environment. No window code. |
 | `src/speedtest.rs` | Internet speed test used by the window app and the agent. On an OpenWrt router `openwrt::Client::speed_test` runs it; `deploy/openwrt/rustylab-acl.json` must list exactly the commands it starts. No window code. |
@@ -57,6 +57,7 @@ Use a separate `--target-dir` for the agent build: both builds write `rustylab-o
 - Upload is blue and goes up, download is green and goes down, on every speed chart. One 2 px bar per sample, newest on the right. Never show a missing measurement as a real zero.
 - Keep the look: tokens live in `theme.rs` (porcelain light, graphite dark). The bundled fonts have no arrow glyphs — use `rl()` for `↑`/`↓`.
 - Anything that changes the router goes through `openwrt::Cmd` (window app) or `server::Host` (agent). Values are validated (`valid_mac`, `valid_container`), programs start without a shell, nothing from DHCP names or the network is ever put into HTML as markup (the page uses `textContent`).
+- In the browser (`State::web`) offer nothing the agent cannot do and no password field.
 - The agent must not listen on the network without a password. Keep it that way.
 - No window types (`egui`, `eframe`) in `openwrt.rs`, `server/` or `speedtest.rs`: the agent build has to work without them.
 - Tests never use the internet: `speedtest::testing::server` stands in for the test server.

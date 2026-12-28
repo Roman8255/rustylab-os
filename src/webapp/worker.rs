@@ -22,6 +22,9 @@ const SPEED_EVERY_MS: i32 = 500;
 const SPEED_MISSES: u32 = 20;
 const SPEED_MOST: std::time::Duration = std::time::Duration::from_secs(120);
 
+/// The connection table is large: it comes with every fifth reading, and after a command.
+const TABLE_EVERY: u32 = 5;
+
 const UNREACHABLE: &str = "cannot reach the router";
 
 /// Dropping it ends the asking.
@@ -30,6 +33,8 @@ pub struct Worker {
     tx: Sender<Msg>,
     stop: Rc<Cell<bool>>,
     repaint: Rc<dyn Fn()>,
+    /// Readings since one with the connection table.
+    since_table: Rc<Cell<u32>>,
 }
 
 impl Worker {
@@ -38,12 +43,16 @@ impl Worker {
     pub fn start(_url: String, _user: String, _pass: String, _wan_dev: String, repaint: impl Fn() + 'static) -> Worker {
         let (tx, rx) = channel();
         let (stop, repaint) = (Rc::new(Cell::new(false)), Rc::new(repaint) as Rc<dyn Fn()>);
-        let worker = Worker { rx, tx: tx.clone(), stop: stop.clone(), repaint: repaint.clone() };
+        let since_table = Rc::new(Cell::new(0));
+        let worker = Worker { rx, tx: tx.clone(), stop: stop.clone(), repaint: repaint.clone(), since_table: since_table.clone() };
         spawn_local(async move {
             while !stop.get() {
                 // Nothing is drawn in a hidden tab, so nobody would take the answers out.
                 if !hidden() {
-                    let answer = ask("GET", "/api/snapshot", None, READ_MS).await;
+                    let n = since_table.get();
+                    since_table.set((n + 1) % TABLE_EVERY);
+                    let path = if n == 0 { "/api/snapshot" } else { "/api/snapshot?conntrack=0" };
+                    let answer = ask("GET", path, None, READ_MS).await;
                     let answer = answer.and_then(|v| api::snapshot(&v).ok_or_else(|| "the router's answer could not be read".into()));
                     if tx.send(Msg::Snapshot(answer)).is_err() {
                         break;
@@ -58,11 +67,13 @@ impl Worker {
 
     pub fn send(&self, cmd: Cmd) {
         let (tx, repaint, stop) = (self.tx.clone(), self.repaint.clone(), self.stop.clone());
+        let since_table = self.since_table.clone();
         spawn_local(async move {
             let done = match api::request(&cmd) {
                 Ok((path, body)) => ask("POST", path, Some(body), COMMAND_MS).await,
                 Err(e) => Err(e),
             };
+            since_table.set(0);
             if cmd == Cmd::SpeedTest {
                 return follow_speed(done.err(), tx, repaint, stop).await;
             }

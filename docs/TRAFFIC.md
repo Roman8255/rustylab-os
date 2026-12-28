@@ -24,6 +24,10 @@ Packets never travel over ubus: `file.exec` blocks and returns text. The connect
 read with `file.exec cat` every fifth poll (`file.read` would cut it at 4096 bytes); a table
 above 256 KiB cannot be read this way, and the page says so.
 
+The console in a browser is the same page against the agent it came from: no address or password field,
+`.pcap` files are uploaded (at most 64 MB) and downloaded instead of opened by path, and connections
+without a capture come from `/api/traffic/flows`.
+
 ```
 sample ──┐
 pcap ────┼─> RawPacket ─> dissect ─> flows::Store ─> filter ─> window page / web page
