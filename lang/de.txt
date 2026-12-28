@@ -730,3 +730,5 @@ Ports and Wi-Fi are not being reported right now. => Ports und WLAN werden gerad
 Wired or unknown => Kabel oder unbekannt
 {} min ago => vor {} min
 {} h {} min ago => vor {} h {} min
+Upload {} => Upload {}
+Download {} => Download {}

@@ -71,7 +71,7 @@ fn trace(ui: &mut Ui, samples: &[Vec<(f32, SystemTime)>; 2]) {
     if up.is_none() && down.is_none() { return; }
     chart_marker(ui.painter(), ui, r.right() - 2.0 - n as f32 * 5.0, r);
     chart_tooltip(ui, |ui| {
-        for (sample, text, color) in [(up, "Up {}", p.up), (down, "Down {}", p.down)] {
+        for (sample, text, color) in [(up, "Upload {}", p.up), (down, "Download {}", p.down)] {
             ui.label(rt(trf(text, &[&rate_text(sample.map(|s| s.0))]), 12.5, color).strong());
             if let Some((_, when)) = sample {
                 let secs = SystemTime::now().duration_since(*when).unwrap_or_default().as_secs();

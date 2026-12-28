@@ -730,3 +730,5 @@ Ports and Wi-Fi are not being reported right now. => Porty a Wi-Fi sa momentáln
 Wired or unknown => Káblové alebo neznáme
 {} min ago => pred {} min
 {} h {} min ago => pred {} h {} min
+Upload {} => Nahrávanie {}
+Download {} => Sťahovanie {}
