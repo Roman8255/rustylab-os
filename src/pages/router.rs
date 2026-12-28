@@ -140,8 +140,8 @@ pub fn available(sim: &Sim, st: &State, m: Module) -> bool {
     match m {
         // one failed read of an OpenWrt router must not close the open page
         Module::Clients => kind.is_none() || live.status.as_ref().is_none_or(|s| s.clients.is_some()),
-        Module::Docker => kind.is_none() && sim.real.as_ref().is_none_or(|r| r.snap.containers.is_some()),
-        Module::Hardware => kind.is_none() && sim.real.as_ref().is_none_or(|r| r.snap.hw.is_some()),
+        Module::Docker => kind.is_none() && sim.real.as_ref().is_none_or(|r| r.had_containers || r.snap.containers.is_some()),
+        Module::Hardware => kind.is_none() && sim.real.as_ref().is_none_or(|r| r.had_hw || r.snap.hw.is_some()),
         Module::Console => kind.is_none(),
         _ => false,
     }
@@ -327,12 +327,12 @@ fn clients(ui: &mut Ui, s: &Status, paused: Option<&[String]>, query: &str, cmds
     });
 }
 
-fn containers(ui: &mut Ui, snap: Option<&Snapshot>, query: &str, cmds: &mut Vec<Cmd>) {
+fn containers(ui: &mut Ui, snap: Option<&Snapshot>, lost: bool, query: &str, cmds: &mut Vec<Cmd>) {
     let p = pal(ui);
     card(ui, |ui| {
         title(ui, "Containers");
         let Some(list) = snap.and_then(|s| s.containers.as_ref()) else {
-            muted(ui, "This router does not report containers.");
+            muted(ui, if lost { "Containers are not being reported right now." } else { "This router does not report containers." });
             return;
         };
         let q = query.trim().to_lowercase();
@@ -518,7 +518,7 @@ fn dashboard(ui: &mut Ui, sim: &Sim, st: &mut State) {
         }
         if kind.is_none() {
             ui.add_space(16.0);
-            containers(ui, snap, "", cmds);
+            containers(ui, snap, sim.real.as_ref().is_some_and(|r| r.had_containers), "", cmds);
         }
         ui.add_space(20.0);
     };
@@ -560,6 +560,7 @@ pub fn show(ui: &mut Ui, sim: &mut Sim, st: &mut State) {
     let snap = if kind.is_none() { sim.real.as_ref().map(|r| &r.snap) } else { None };
     let mut cmds = Vec::new();
     let mut settings = false;
+    let lost = sim.real.as_ref().is_some_and(|r| r.had_containers);
     let query = if module == Module::Docker { &mut st.docker_filter } else { &mut st.cl_query };
     body(ui, |ui| {
         let model = live.status.as_ref().and_then(|s| s.model.clone());
@@ -587,7 +588,7 @@ pub fn show(ui: &mut Ui, sim: &mut Sim, st: &mut State) {
         problem(ui, live);
         ui.add_space(10.0);
         match module {
-            Module::Docker => containers(ui, snap, query, &mut cmds),
+            Module::Docker => containers(ui, snap, lost, query, &mut cmds),
             _ => clients(ui, s, snap.and_then(|s| s.paused.as_deref()), query, &mut cmds),
         }
     });

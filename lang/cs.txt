@@ -725,3 +725,4 @@ Paused. Connections that are already open may go on: {} => Pozastaveno. Již ote
 the address of the device is not known. => adresa zařízení není známa.
 they could not be ended ({}). The program conntrack is needed for that. => nepodařilo se je ukončit ({}). Je k tomu potřeba program conntrack.
 {}: no answer came back, it may have been carried out => {}: odpověď nepřišla, příkaz se mohl provést
+Containers are not being reported right now. => Kontejnery se momentálně neuvádějí.

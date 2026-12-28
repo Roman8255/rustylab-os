@@ -287,8 +287,9 @@ impl Held {
     /// they are taken over from the one it replaces, by the rules of `openwrt::Real::update`.
     fn keep(&mut self, mut new: Reading, at: Instant) {
         if let (Reading::OpenWrt(new), Some((Reading::OpenWrt(old), _))) = (&mut new, &mut self.reading) {
-            if new.containers.is_none() { new.containers = old.containers.take(); }
-            if new.hw.is_none() { new.hw = old.hw.take(); }
+            // as in `Real::update`: what the agent leaves out is no longer known
+            if new.containers.is_none() && new.taken_ms.is_none() { new.containers = old.containers.take(); }
+            if new.hw.is_none() && new.taken_ms.is_none() { new.hw = old.hw.take(); }
             if new.conntrack.is_none() && !new.conntrack_asked {
                 new.conntrack = old.conntrack.take();
                 new.conntrack_asked = old.conntrack_asked;

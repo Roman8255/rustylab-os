@@ -197,6 +197,9 @@ pub struct Real {
     pub hist: VecDeque<Rate>,
     last: Option<(Option<u64>, Option<u64>, Instant)>,
     pub last_push: f64,
+    /// The router told these before. Its pages then stay open and say that it does not now.
+    pub had_containers: bool,
+    pub had_hw: bool,
 }
 
 impl Real {
@@ -205,7 +208,7 @@ impl Real {
     }
 
     pub fn read_at(snap: Snapshot, at: Instant) -> Self {
-        let mut r = Real { snap: Snapshot::default(), rate: (None, None), hist: VecDeque::new(), last: None, last_push: 0.0 };
+        let mut r = Real { snap: Snapshot::default(), rate: (None, None), hist: VecDeque::new(), last: None, last_push: 0.0, had_containers: false, had_hw: false };
         r.update(snap, at);
         r
     }
@@ -213,10 +216,7 @@ impl Real {
     pub fn update(&mut self, mut snap: Snapshot, at: Instant) {
         if let Some((rx, tx, t0)) = self.last {
             let dt = at.duration_since(t0).as_secs_f32();
-            // after a long silence (a tab that was hidden) an average would pass for the speed now
-            if dt > LONGEST_GAP {
-                self.rate = (None, None);
-            } else if dt > 0.2 {
+            if dt > 0.2 {
                 self.rate = (mbps(tx, snap.tx_bytes, dt), mbps(rx, snap.rx_bytes, dt));
             }
         }
@@ -239,6 +239,8 @@ impl Real {
             snap.conntrack = self.snap.conntrack.take();
         }
         self.last = Some((snap.rx_bytes, snap.tx_bytes, at));
+        self.had_containers |= snap.containers.is_some();
+        self.had_hw |= snap.hw.is_some();
         self.snap = snap;
     }
 
@@ -274,7 +276,8 @@ const LONGEST_GAP: f32 = 20.0;
 /// went down (it wrapped or started again).
 fn mbps(before: Option<u64>, now: Option<u64>, seconds: f32) -> Option<f32> {
     let bytes = now?.checked_sub(before?)?;
-    (seconds > 0.2).then(|| bytes as f32 * 8.0 / seconds / 1.0e6)
+    // after a long silence (a tab that was hidden) an average would pass for the speed now
+    (seconds > 0.2 && seconds <= LONGEST_GAP).then(|| bytes as f32 * 8.0 / seconds / 1.0e6)
 }
 
 fn port_speeds(before: &Hardware, now: &mut Hardware) {
@@ -1423,6 +1426,7 @@ mod tests {
             let mut r = Real::new(full);
             r.update(Snapshot { taken_ms, ..counted(Some(2)) }, Instant::now());
             assert_eq!((r.snap.containers.is_some(), r.snap.hw.is_some()), (taken_ms.is_none(), taken_ms.is_none()));
+            assert!(r.had_containers && r.had_hw, "so the open page stays");
         }
         let (start, mut r) = (Instant::now(), Real::new(counted(Some(0))));
         r.update(counted(Some(1_000_000)), start + Duration::from_secs(60));
