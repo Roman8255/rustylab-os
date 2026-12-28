@@ -236,7 +236,11 @@ pub fn chart_marker(painter: &egui::Painter, ui: &Ui, x: f32, rect: Rect) {
 
 /// A tooltip at the pointer for the hovered sample of a chart.
 pub fn chart_tooltip(ui: &Ui, add: impl FnOnce(&mut Ui)) {
-    egui::Tooltip::always_open(ui.ctx().clone(), ui.layer_id(), ui.scope_id().with("chart-tip"), egui::PopupAnchor::Pointer).gap(12.0).show(add);
+    egui::Tooltip::always_open(ui.ctx().clone(), ui.layer_id(), ui.scope_id().with("chart-tip"), egui::PopupAnchor::Pointer).gap(12.0).show(|ui| {
+        // a value stays on one line with its name, also in the longer languages
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+        add(ui);
+    });
 }
 
 /// What a speed chart says about a sample: when it was and both directions.
@@ -247,8 +251,8 @@ pub fn chart_tip(ui: &Ui, time: Option<String>, secs_ago: u64, up: Option<f32>, 
             ui.label(raw(t, 12.5, p.ink));
         }
         ui.label(rt(ago(secs_ago), 11.5, p.ink3));
-        ui.label(rt(crate::i18n::trf("Up {}", &[&rate_text(up)]), 12.5, p.up).strong());
-        ui.label(rt(crate::i18n::trf("Down {}", &[&rate_text(down)]), 12.5, p.down).strong());
+        ui.label(rt(crate::i18n::trf("Upload {}", &[&rate_text(up)]), 12.5, p.up).strong());
+        ui.label(rt(crate::i18n::trf("Download {}", &[&rate_text(down)]), 12.5, p.down).strong());
     });
 }
 
