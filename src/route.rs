@@ -84,6 +84,20 @@ pub fn build(route: &Route) -> String {
     }
 }
 
+/// What the confirmation of a `drive-delete` is about: the folder and exactly these names,
+/// short enough for a token. The page and the agent both make it from their request.
+pub fn delete_target(root: &str, dir: &str, names: &[&str]) -> String {
+    let mut sorted = names.to_vec();
+    sorted.sort_unstable();
+    sorted.dedup();
+    // FNV-1a over everything, with zero bytes (no name has one) between
+    let mut hash = 0x6c62_272e_07bb_0142_62b8_2175_6295_c58d_u128;
+    for b in [root, dir].iter().chain(&sorted).flat_map(|s| s.bytes().chain([0])) {
+        hash = (hash ^ u128::from(b)).wrapping_mul(0x0000_0000_0100_0000_0000_0000_0000_013b);
+    }
+    format!("{} items {hash:032x}", sorted.len())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
