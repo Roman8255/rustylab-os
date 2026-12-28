@@ -1,11 +1,11 @@
 use super::body;
-use super::router::{link_state, Link};
+use super::router::{self, link_state, Link};
 use crate::icons::{self, Icon};
 use crate::sim::*;
-use crate::theme::pal;
+use crate::theme::{fs, pal, r};
 use crate::widgets::*;
 use crate::{Module, State};
-use egui::{pos2, vec2, FontId, Id, Rect, Sense, Stroke, StrokeKind, Ui};
+use egui::{pos2, vec2, Align2, CornerRadius, CursorIcon, FontId, Id, Rect, Response, Sense, Stroke, StrokeKind, Ui};
 
 pub const SNAPSHOT: &str = "Create snapshot";
 pub const SNAPSHOT_FILE: &str = "/tmp/rustylab-snapshot.tar.gz";
@@ -92,34 +92,221 @@ pub fn show(ui: &mut Ui, sim: &mut Sim, st: &mut State) {
         muted(ui, "Quick actions and shortcuts. Disruptive actions ask for confirmation first.");
         if !st.sample {
             if let Some((_, live)) = &st.rt {
-                super::router::problem(ui, live);
+                router::problem(ui, live);
             }
         }
         ui.add_space(14.0);
-        ui.horizontal_wrapped(|ui| {
-            for i in offered(sim, st) {
-                let (n, d, ic, _) = ACTIONS[i];
-                let (r, resp) = ui.allocate_exact_size(vec2(300.0, 96.0), Sense::click());
-                ui.painter().rect_filled(r, 14.0, if resp.hovered() { p.hover } else { p.surface });
-                ui.painter().rect_stroke(r, 14.0, Stroke::new(1.0, p.border), StrokeKind::Inside);
-                focus_ring(ui, r.shrink(1.0), 14.0, &resp);
-                icons::draw(ui.painter(), ic, Rect::from_min_size(r.min + vec2(16.0, 16.0), vec2(22.0, 22.0)), p.blue);
-                let left = r.left() + 50.0;
-                ui.painter().text(pos2(left, r.top() + 24.0), egui::Align2::LEFT_CENTER, crate::i18n::tr(n), FontId::proportional(14.0), p.ink);
-                let text = ui.painter().layout(crate::i18n::tr(d), FontId::proportional(11.5), p.ink3, r.right() - 12.0 - left);
-                ui.painter().galley(pos2(left, r.top() + 38.0), text, p.ink3);
-                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+        let mut go = None;
+
+        let actions = offered(sim, st);
+        if !actions.is_empty() {
+            group_label(ui, "Actions");
+            list(ui, actions.len(), |ui, n, corners| {
+                let i = actions[n];
+                let (name, what, icon, _) = ACTIONS[i];
+                if action_row(ui, name, what, icon, corners).clicked() {
                     start(sim, st, i, now);
+                }
+            });
+        }
+
+        let tiles: Vec<Jump> = quick_links(sim, st).into_iter().filter(|l| reachable(sim, st, l)).collect();
+        if !tiles.is_empty() {
+            group_label(ui, "Go to");
+            tile_grid(ui, &tiles, &mut go);
+        }
+
+        for (label, links) in [("Security & controls", security_links()), ("Services & system", service_links(sim, st))] {
+            let links: Vec<Jump> = links.into_iter().filter(|l| reachable(sim, st, l)).collect();
+            if links.is_empty() {
+                continue;
+            }
+            group_label(ui, label);
+            list(ui, links.len(), |ui, n, corners| {
+                if link_row(ui, &links[n], corners).clicked() {
+                    go = Some((links[n].module, links[n].tab));
+                }
+            });
+        }
+
+        if let Some((m, tab)) = go {
+            st.go(m, tab);
+        }
+    });
+}
+
+/// A way to another page. `value` is what is known about it now; empty when nothing is.
+struct Jump {
+    title: &'static str,
+    icon: Icon,
+    module: Module,
+    tab: usize,
+    value: String,
+}
+
+fn to(title: &'static str, icon: Icon, module: Module, tab: usize, value: String) -> Jump {
+    Jump { title, icon, module, tab, value }
+}
+
+fn reachable(sim: &Sim, st: &State, l: &Jump) -> bool {
+    router::available(sim, st, l.module) && (l.module != Module::Topology || l.tab < router::tabs(st, l.module).len())
+}
+
+/// The pages opened most, with a figure where the sample home or the router has one.
+fn quick_links(sim: &Sim, st: &State) -> Vec<Jump> {
+    let (mut aps, mut clients, mut ports, mut radios) = (String::new(), String::new(), String::new(), String::new());
+    let count = |key: &str, n: usize| crate::i18n::trf(key, &[&n.to_string()]);
+    if st.sample {
+        aps = format!("{} AP", sim.aps.len());
+        clients = count("{} clients", sim.clients_online());
+        // the sample home's six sockets, as on its overview
+        ports = format!("{:.0}°C · {}", sim.temp(sim.time), count("Ports: {}", 6));
+        radios = format!("{} AP", sim.aps.len());
+    } else {
+        if let Some(all) = st.rt.as_ref().and_then(|(_, live)| live.status.as_ref()).and_then(|s| s.clients.as_ref()) {
+            clients = count("{} clients", all.len());
+        }
+        if let Some(snap) = sim.real.as_ref().map(|r| &r.snap) {
+            let hw = snap.hw.as_ref();
+            let sockets = hw.and_then(|h| h.ports.as_ref().ok()).filter(|all| !all.is_empty()).map(|all| count("Ports: {}", all.len()));
+            ports = snap.temp_c.map(|t| format!("{t:.0}°C")).into_iter().chain(sockets).collect::<Vec<_>>().join(" · ");
+            if let Some(all) = hw.and_then(|h| h.radios.as_ref().ok()).filter(|all| !all.is_empty()) {
+                let access: Vec<_> = all.iter().flat_map(|r| &r.networks).filter(|n| n.mode == "ap").collect();
+                if !access.is_empty() {
+                    aps = format!("{} AP", access.len());
+                    // a network that does not list its devices leaves the sum unknown
+                    let listed: Option<usize> = access.iter().map(|n| n.stations.as_ref().ok().map(Vec::len)).sum();
+                    radios = listed.map_or_else(|| aps.clone(), |n| count("{} clients", n));
+                }
+            }
+        }
+    }
+    vec![
+        to(Module::Topology.name(), Icon::Topology, Module::Topology, 0, String::new()),
+        to(Module::Clients.name(), Icon::Laptop, Module::Clients, 0, clients),
+        to(Module::Speed.name(), Icon::Gauge, Module::Speed, 0, String::new()),
+        to(Module::Topology.tabs()[1], Icon::Home, Module::Topology, 1, aps),
+        to(Module::Hardware.tabs()[0], Icon::Cpu, Module::Hardware, 0, ports),
+        to(Module::Hardware.tabs()[1], Icon::Wifi, Module::Hardware, 1, radios),
+    ]
+}
+
+fn security_links() -> Vec<Jump> {
+    vec![
+        to(Module::Policy.tabs()[2], Icon::Clock, Module::Policy, 2, String::new()),
+        to(Module::Policy.tabs()[0], Icon::Shield, Module::Policy, 0, String::new()),
+    ]
+}
+
+fn service_links(sim: &Sim, st: &State) -> Vec<Jump> {
+    let running = |up: usize, all: usize| if all == 0 { String::new() } else { format!("{up}/{all}") };
+    let containers = if st.sample {
+        running(sim.containers.iter().filter(|c| c.running).count(), sim.containers.len())
+    } else {
+        sim.real.as_ref().and_then(|r| r.snap.containers.as_ref()).map_or_else(String::new, |all| running(all.iter().filter(|c| c.running).count(), all.len()))
+    };
+    [(Module::Timeline, String::new()), (Module::Proxy, String::new()), (Module::Docker, containers), (Module::Drive, String::new()), (Module::Settings, String::new())]
+        .into_iter()
+        .map(|(m, value)| to(m.name(), m.icon(), m, 0, value))
+        .collect()
+}
+
+fn group_label(ui: &mut Ui, label: &str) {
+    ui.add_space(12.0);
+    ui.label(rt(label, fs::SM, pal(ui).ink3));
+    ui.add_space(2.0);
+}
+
+/// An icon in a quiet square.
+fn icon_box(ui: &Ui, icon: Icon, min: egui::Pos2, side: f32) {
+    let p = pal(ui);
+    let rect = Rect::from_min_size(min, vec2(side, side));
+    ui.painter().rect_filled(rect, r::CTRL, p.subtle);
+    icons::draw(ui.painter(), icon, rect.shrink((side - 18.0) / 2.0), p.ink2);
+}
+
+/// Makes a painted area a button: its name for screen readers, the ring and the pointer.
+fn pressable(ui: &Ui, resp: Response, name: &str, rect: Rect, radius: f32) -> Response {
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, crate::i18n::tr(name)));
+    focus_ring(ui, rect.shrink(1.0), radius, &resp);
+    resp.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// Two cards in a row, one when the page is narrow.
+fn tile_grid(ui: &mut Ui, links: &[Jump], go: &mut Option<(Module, usize)>) {
+    let p = pal(ui);
+    let gap = 12.0;
+    let columns = if ui.available_width() < 440.0 { 1 } else { 2 };
+    let width = (ui.available_width() - gap * (columns - 1) as f32) / columns as f32;
+    for row in links.chunks(columns) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            for l in row {
+                let (rect, resp) = ui.allocate_exact_size(vec2(width, 100.0), Sense::click());
+                let fill = if resp.hovered() { p.hover } else { p.surface };
+                ui.painter().rect(rect, r::PANEL, fill, Stroke::new(1.0, p.hairline), StrokeKind::Inside);
+                icon_box(ui, l.icon, rect.min + vec2(16.0, 16.0), 36.0);
+                ui.painter().text(pos2(rect.right() - 16.0, rect.top() + 34.0), Align2::RIGHT_CENTER, &l.value, FontId::proportional(fs::SM), p.ink3);
+                ui.painter().text(pos2(rect.left() + 16.0, rect.bottom() - 24.0), Align2::LEFT_CENTER, crate::i18n::tr(l.title), FontId::proportional(fs::MD), p.ink);
+                if pressable(ui, resp, l.title, rect, r::PANEL as f32).clicked() {
+                    *go = Some((l.module, l.tab));
                 }
             }
         });
-        ui.add_space(18.0);
-        title(ui, "Go to");
-        ui.horizontal_wrapped(|ui| {
-            for m in [Module::Topology, Module::Clients, Module::Proxy, Module::Docker, Module::Drive] {
-                if !super::router::available(sim, st, m) { continue; }
-                if button(ui, m.name(), false).clicked() { st.go(m, 0); }
+        ui.add_space(gap - ui.spacing().item_spacing.y);
+    }
+}
+
+/// One card of rows with hairlines between; `row` gets the corners its highlight has to keep.
+fn list(ui: &mut Ui, rows: usize, mut row: impl FnMut(&mut Ui, usize, CornerRadius)) {
+    let p = pal(ui);
+    egui::Frame::new().fill(p.surface).stroke(Stroke::new(1.0, p.hairline)).corner_radius(r::PANEL).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.spacing_mut().item_spacing.y = 0.0;
+        for i in 0..rows {
+            if i > 0 {
+                hline(ui);
             }
-        });
+            let (top, bottom) = (if i == 0 { r::PANEL } else { 0 }, if i + 1 == rows { r::PANEL } else { 0 });
+            row(ui, i, CornerRadius { nw: top, ne: top, sw: bottom, se: bottom });
+        }
     });
+    ui.add_space(8.0);
+}
+
+fn row_area(ui: &mut Ui, height: f32, corners: CornerRadius) -> (Rect, Response) {
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
+    if resp.hovered() {
+        ui.painter().rect_filled(rect, corners, pal(ui).hover);
+    }
+    (rect, resp)
+}
+
+/// An action with what it does; the text wraps and the row grows with it.
+fn action_row(ui: &mut Ui, name: &str, what: &str, icon: Icon, corners: CornerRadius) -> Response {
+    let p = pal(ui);
+    let wrap = (ui.available_width() - 60.0 - 48.0).max(80.0);
+    let title = ui.painter().layout(crate::i18n::tr(name), FontId::proportional(fs::MD), p.ink, wrap);
+    let text = ui.painter().layout(crate::i18n::tr(what), FontId::proportional(fs::SM), p.ink3, wrap);
+    let tall = title.size().y + 2.0 + text.size().y;
+    let (rect, resp) = row_area(ui, (tall + 24.0).max(56.0), corners);
+    icon_box(ui, icon, pos2(rect.left() + 16.0, rect.center().y - 16.0), 32.0);
+    let at = pos2(rect.left() + 60.0, rect.center().y - tall / 2.0);
+    let below = at + vec2(0.0, title.size().y + 2.0);
+    ui.painter().galley(at, title, p.ink);
+    ui.painter().galley(below, text, p.ink3);
+    icons::draw(ui.painter(), Icon::Play, Rect::from_center_size(pos2(rect.right() - 24.0, rect.center().y), vec2(14.0, 14.0)), p.ink3);
+    pressable(ui, resp, name, rect, r::CTRL as f32)
+}
+
+/// A row that opens a page: icon, name, figure and a chevron.
+fn link_row(ui: &mut Ui, l: &Jump, corners: CornerRadius) -> Response {
+    let p = pal(ui);
+    let (rect, resp) = row_area(ui, 56.0, corners);
+    icon_box(ui, l.icon, pos2(rect.left() + 16.0, rect.center().y - 16.0), 32.0);
+    ui.painter().text(pos2(rect.left() + 60.0, rect.center().y), Align2::LEFT_CENTER, crate::i18n::tr(l.title), FontId::proportional(fs::MD), p.ink);
+    let tip = pos2(rect.right() - 20.0, rect.center().y);
+    ui.painter().line(vec![tip + vec2(-4.0, -4.0), tip, tip + vec2(-4.0, 4.0)], Stroke::new(1.5, p.ink3));
+    ui.painter().text(tip - vec2(14.0, 0.0), Align2::RIGHT_CENTER, &l.value, FontId::proportional(fs::SM), p.ink3);
+    pressable(ui, resp, l.title, rect, r::CTRL as f32)
 }

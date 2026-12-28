@@ -1625,3 +1625,6 @@ All logs => Alle Protokolle
 No open alerts => Keine offenen Warnungen
 asleep => schläft
 24h via proxy core => 24 h über den Proxy-Kern
+Ports: {} => Ports: {}
+Security & controls => Sicherheit & Steuerung
+Services & system => Dienste & System
