@@ -546,6 +546,16 @@ pub fn parse_temp(text: &str) -> Option<f32> {
     text.trim().parse::<f32>().ok().map(|m| if m > 1000.0 { m / 1000.0 } else { m })
 }
 
+/// Containers that must not be stopped from here (`locked`: the way in to this console) or only
+/// after a second yes (`guarded`: services of the household). Empty for all others.
+pub fn protection(name: &str) -> &'static str {
+    match name {
+        "caddy-tls" => "locked",
+        "home-assistant" | "go2rtc" => "guarded",
+        _ => "",
+    }
+}
+
 /// Output of `docker ps -a --format '{{.Names}}|{{.Image}}|{{.State}}|{{.Ports}}|{{.Status}}'`.
 pub fn parse_docker_ps(text: &str) -> Vec<ContainerInfo> {
     text.lines()

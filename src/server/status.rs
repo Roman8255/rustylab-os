@@ -101,7 +101,7 @@ impl Shared {
     }
 
     /// Seconds since the router started: the clock of the history.
-    fn uptime(&self) -> f64 {
+    pub(super) fn uptime(&self) -> f64 {
         self.booted.0.unwrap_or(0.0) + self.began.elapsed().as_secs_f64()
     }
 
