@@ -53,7 +53,7 @@ pub fn show(ui: &mut egui::Ui, sim: &mut Sim, st: &mut State) {
 /// Scrolling page body with the standard gutter.
 pub fn body(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-        egui::Frame::new().inner_margin(egui::Margin { left: 28, right: 34, top: 22, bottom: 22 }).show(ui, |ui| {
+        egui::Frame::new().inner_margin(egui::Margin { left: 32, right: 32, top: 24, bottom: 24 }).show(ui, |ui| {
             ui.set_width(ui.available_width());
             add(ui);
         });

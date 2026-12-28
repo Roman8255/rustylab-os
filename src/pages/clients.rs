@@ -19,7 +19,7 @@ fn list(ui: &mut Ui, sim: &mut Sim, st: &mut State) {
         ui.horizontal(|ui| {
             ui.label(rt(crate::i18n::trf("{} clients online", &[&sim.clients_online().to_string()]), 18.0, p.ink).strong());
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.add(egui::TextEdit::singleline(&mut st.cl_query).hint_text(crate::i18n::tr("Filter by name, IP or MAC")).desired_width(240.0));
+                crate::widgets_controls::search_field(ui, &mut st.cl_query, "Filter by name, IP or MAC", 240.0);
             });
         });
         ui.add_space(10.0);

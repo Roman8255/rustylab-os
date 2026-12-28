@@ -18,6 +18,19 @@ class Translate(unittest.TestCase):
         ''' + '\n#[cfg(test)]\nmod tests { fn a() { tr("Only in a test"); } }'
         self.assertEqual(t.texts_in_code(code), ["Zone matrix", 'Say "hi"', "{} nodes", "Dash — here"])
 
+    def test_finds_labels_after_other_arguments(self):
+        code = '''
+            search_field(ui, &mut st.query, "Filter me", 240.0); checkbox(ui, &mut a[i].on, "Tick me");
+            select(ui, "salt", &mut s, &["One", "Two"], 9.0); empty_state(ui, Icon::X, "Nothing", Some("Add"));
+            widgets_controls::confirm(ctx, Id::unique("confirm-id"), x.is_some(), name, text, "Yes please", false);
+            table_header(ui, &[("Column", 1.0)]); st.confirm("not this");
+        '''
+        found = t.texts_in_code(code)
+        for text in ["Filter me", "Tick me", "One", "Two", "Nothing", "Add", "Yes please", "Column"]:
+            self.assertIn(text, found)
+        for text in ["salt", "not this", "confirm-id"]:
+            self.assertNotIn(text, found)
+
     def test_bad_translations_are_refused(self):
         self.assertIsNone(t.problem("{} of {}", "{} z {}"))
         for bad in ["", "  ", "{} z", "{} z {}\n", "{} → {}"]:

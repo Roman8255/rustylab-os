@@ -4,7 +4,7 @@ use egui::{epaint::PathShape, pos2, vec2, Color32, Painter, Pos2, Rect, Shape, S
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Icon {
     Home, Topology, Laptop, Cpu, Clock, Globe, Shield, Gauge, Box, Disk, Gear, Search,
-    Pause, Play, Theme, Grid, Wifi, Menu, Refresh, Check, Plus, Folder, File, Bolt, Cloud, Traffic,
+    Pause, Play, Theme, Grid, Wifi, Menu, Refresh, Check, Plus, Folder, File, Bolt, Cloud, Traffic, Copy, Close,
 }
 
 fn line(p: &Painter, a: Pos2, b: Pos2, s: Stroke) {
@@ -87,6 +87,14 @@ pub fn draw(p: &Painter, icon: Icon, rect: Rect, color: Color32) {
                 let a = std::f32::consts::TAU * i as f32 / 8.0;
                 line(p, q(6.0 * a.cos(), 6.0 * a.sin()), q(8.2 * a.cos(), 8.2 * a.sin()), Stroke::new(2.4 * u.max(0.8), color));
             }
+        }
+        Icon::Copy => {
+            p.rect_stroke(Rect::from_min_max(q(-3.0, -3.0), q(7.0, 8.0)), 2.0 * u, s, egui::StrokeKind::Middle);
+            poly(p, vec![q(-6.0, 4.0), q(-6.0, -8.0), q(4.0, -8.0)], s);
+        }
+        Icon::Close => {
+            line(p, q(-6.0, -6.0), q(6.0, 6.0), s);
+            line(p, q(6.0, -6.0), q(-6.0, 6.0), s);
         }
         Icon::Search => {
             p.circle_stroke(q(-1.5, -1.5), 5.5 * u, s);
