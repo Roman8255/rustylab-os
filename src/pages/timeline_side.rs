@@ -71,7 +71,8 @@ pub(super) fn devices(ui: &mut Ui, st: &mut State, data: &Data, rect: Rect) {
             let color = if on { p.blue } else { p.ink };
             kind_icon(ui.painter(), i, Rect::from_center_size(pos2(r.left() + 18.0, r.center().y), vec2(14.0, 14.0)), color);
             let count: usize = data.all.iter().filter(|e| category.is_empty() || e.category == *category).map(|e| e.times).sum();
-            let count = count.to_string();
+            // no events read: no figure, rather than a zero
+            let count = if data.why.is_some() { String::new() } else { count.to_string() };
             let room = r.width() - 40.0 - text_width(ui, &count, fs::SM) - 14.0;
             let name = if i == 0 { tr("All events") } else { tr(name) };
             text(ui, pos2(r.left() + 34.0, r.center().y), Align2::LEFT_CENTER, &fit(ui, &name, fs::SM, room), fs::SM, color);
@@ -116,6 +117,19 @@ pub(super) fn devices(ui: &mut Ui, st: &mut State, data: &Data, rect: Rect) {
     });
 }
 
+/// The hours of the day as (age from, age to), newest first. The two at the ends are only parts
+/// of an hour: one too short for a chip (`least` seconds) joins its neighbour.
+pub(super) fn hours(into_hour: u64, least: u64) -> Vec<(u64, u64)> {
+    let mut edges: Vec<u64> = std::iter::once(0).chain((0..24).map(|k| into_hour + k * 3600).filter(|a| *a > 0 && *a < DAY)).chain([DAY]).collect();
+    if edges.len() > 2 && edges[1] < least {
+        edges.remove(1);
+    }
+    if edges.len() > 2 && DAY - edges[edges.len() - 2] < least {
+        edges.remove(edges.len() - 2);
+    }
+    edges.windows(2).map(|w| (w[0], w[1])).collect()
+}
+
 /// The last 24 hours upright, now at the top. Dragging picks the moment and brings the nearest
 /// event into view.
 pub(super) fn ruler(ui: &mut Ui, st: &mut State, data: &Data, rect: Rect) {
@@ -127,7 +141,7 @@ pub(super) fn ruler(ui: &mut Ui, st: &mut State, data: &Data, rect: Rect) {
     let count = trf("{} entries", &[&count.to_string()]);
     let title = tr("Last 24 h");
     text(ui, pos2(rect.left() + 12.0, head), Align2::LEFT_CENTER, &title, fs::SM, p.ink);
-    if text_width(ui, &title, fs::SM) + text_width(ui, &count, fs::SM) + 32.0 <= rect.width() {
+    if data.why.is_none() && text_width(ui, &title, fs::SM) + text_width(ui, &count, fs::SM) + 32.0 <= rect.width() {
         text(ui, pos2(rect.right() - 12.0, head), Align2::RIGHT_CENTER, &count, fs::SM, p.ink3);
     }
     let area = Rect::from_min_max(pos2(rect.left(), rect.top() + 56.0), pos2(rect.right(), rect.bottom() - 20.0));
@@ -167,8 +181,8 @@ pub(super) fn ruler(ui: &mut Ui, st: &mut State, data: &Data, rect: Rect) {
     }
 
     // what happened in each hour, as small chips beside the band
-    for k in 0..=24u64 {
-        let (from, to) = ((into_hour + k * 3600).saturating_sub(3600), (into_hour + k * 3600).min(DAY));
+    let height = slot.min(20.0);
+    for (from, to) in hours(into_hour, (height / area.height() * DAY as f32) as u64) {
         let inside: Vec<_> = day.iter().filter(|(_, r)| r.ago >= from && r.ago < to).collect();
         if inside.is_empty() {
             continue;
@@ -182,7 +196,6 @@ pub(super) fn ruler(ui: &mut Ui, st: &mut State, data: &Data, rect: Rect) {
             }
         }
         groups.sort_by_key(|g| std::cmp::Reverse(g.1));
-        let height = slot.min(20.0);
         let y = (y_of(from) + y_of(to)) / 2.0;
         let mut x = rect.left() + 88.0;
         for (kind, n, first, level) in groups.into_iter().take(3) {
@@ -193,7 +206,7 @@ pub(super) fn ruler(ui: &mut Ui, st: &mut State, data: &Data, rect: Rect) {
             }
             let chip = Rect::from_min_size(pos2(x, y - height / 2.0), vec2(width, height));
             let color = tone(ui, level);
-            let hit = ui.interact(chip, ui.scope_id().with(("chip", k, kind)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            let hit = ui.interact(chip, ui.scope_id().with(("chip", from, kind)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
             ui.painter().rect_filled(chip, 5.0, color.gamma_multiply(if hit.hovered() { 0.28 } else { 0.14 }));
             let side = (height - 6.0).min(12.0);
             kind_icon(ui.painter(), kind, Rect::from_center_size(pos2(x + 10.0, y), vec2(side, side)), color);

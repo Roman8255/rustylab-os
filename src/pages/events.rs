@@ -56,6 +56,8 @@ pub fn day_and_time(ago: u64) -> String {
 
 pub(super) struct Row {
     pub(super) ago: u64,
+    /// When, on the agent's clock: it names the row while newer ones arrive.
+    pub(super) ts: u64,
     pub(super) category: String,
     pub(super) level: String,
     pub(super) text: String,
@@ -77,7 +79,7 @@ pub(super) fn rows(answer: &Value, category: &str) -> Vec<Row> {
         let (text, detail) = (word("text"), word("detail"));
         match out.last_mut() {
             Some(r) if r.text == text && r.detail == detail && ago.saturating_sub(r.ago) <= REPEAT_S * r.times as u64 => r.times += 1,
-            _ => out.push(Row { ago, category: word("category"), level: word("level"), text, detail, mac: word("mac"), times: 1 }),
+            _ => out.push(Row { ago, ts: e["ts"].as_u64().unwrap_or(0), category: word("category"), level: word("level"), text, detail, mac: word("mac"), times: 1 }),
         }
     }
     out

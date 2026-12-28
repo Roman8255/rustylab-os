@@ -30,7 +30,12 @@ pub(super) fn show(ui: &mut Ui, st: &mut State, data: &Data, alone: bool) {
     });
 }
 
-/// The longest speed of the chart's columns in each direction, averaged per column.
+/// How many bars fit the chart.
+fn columns_in(width: f32) -> usize {
+    ((width / 3.0) as usize).max(1)
+}
+
+/// Upload and download of each of the chart's `n` columns, averaged.
 fn columns(traffic: &[Span], n: usize) -> Vec<[Option<f32>; 2]> {
     let mut sums = vec![[(0.0f32, 0u32); 2]; n];
     let width = DAY as f64 / n as f64;
@@ -86,6 +91,8 @@ fn traffic(ui: &mut Ui, st: &mut State, data: &Data) {
             muted(ui, "Traffic and outages of the last 24 hours, as the router measured them.");
         }
         ui.add_space(8.0);
+        // a bar is at least as long as the readings it is drawn from
+        let bar = DAY / columns_in(ui.available_width()) as u64;
         chart(ui, st, data);
         ui.horizontal(|ui| {
             muted(ui, &trf("{} ago", &[&span(DAY)]));
@@ -100,7 +107,7 @@ fn traffic(ui: &mut Ui, st: &mut State, data: &Data) {
         hline(ui);
         ui.add_space(6.0);
         let Some(h) = &data.history else {
-            muted(ui, "The router has not told any history yet.");
+            muted(ui, "The router does not say whether the connection was up.");
             return;
         };
         let down = outages(h);
@@ -120,7 +127,7 @@ fn traffic(ui: &mut Ui, st: &mut State, data: &Data) {
                 ui.add(egui::Label::new(raw(text, fs::BASE, p.ink)).wrap());
             });
         }
-        muted(ui, &trf("Each bar is {}; a shorter drop may not show.", &[&span(u64::from(h.step_s))]));
+        muted(ui, &trf("Each bar is {}; a shorter drop may not show.", &[&span(u64::from(h.step_s).max(bar))]));
     });
 }
 
@@ -140,7 +147,7 @@ fn chart(ui: &mut Ui, st: &mut State, data: &Data) {
             painter.rect_filled(shade, 0.0, p.bad.gamma_multiply(0.18));
         }
     }
-    let n = ((r.width() / 3.0) as usize).max(1);
+    let n = columns_in(r.width());
     let bars = columns(&data.traffic, n);
     let top = bars.iter().flatten().flatten().fold(0.1f32, |a, b| a.max(*b));
     let (mid, half, w) = (r.center().y, r.height() / 2.0 - 4.0, r.width() / n as f32);
@@ -174,9 +181,10 @@ fn chart(ui: &mut Ui, st: &mut State, data: &Data) {
 fn widths(total: f32) -> [f32; 5] {
     let time = 48.0;
     let ip = if total >= 600.0 { 108.0 } else { 0.0 };
-    let event = if total >= 460.0 { 118.0 } else { 0.0 };
+    // what happened always shows; a narrow list leaves the details to the opened row
+    let event = 118.0;
     let rest = total - 16.0 - time - ip - event;
-    let subject = (rest * if total >= 600.0 { 0.45 } else { 0.55 }).min(250.0);
+    let subject = if total >= 480.0 { (rest * if total >= 600.0 { 0.45 } else { 0.55 }).min(250.0) } else { rest };
     [time, subject, event, rest - subject, ip]
 }
 
@@ -248,11 +256,11 @@ fn events(ui: &mut Ui, st: &mut State, data: &Data, alone: bool) {
         });
     }
     if let Some(why) = &data.why {
-        muted(ui, why);
+        empty(ui, why);
         return;
     }
     if data.shown.is_empty() {
-        empty(ui);
+        empty(ui, "No events in this time.");
     }
     let jump = st.events.jump.take();
     let chosen = ((1.0 - st.tl_pos) as f64 * DAY as f64) as u64;
@@ -301,7 +309,7 @@ fn events(ui: &mut Ui, st: &mut State, data: &Data, alone: bool) {
         cell(ui, x, y, w[3], &c.detail, fs::SM, p.ink2);
         cell(ui, rect.right() - w[4], y, w[4], &c.ip, fs::SM, p.ink3);
         ui.painter().hline(rect.x_range(), rect.bottom(), Stroke::new(1.0, p.hairline));
-        let key = format!("{} {} {}", r.text, r.detail, i);
+        let key = format!("{} {} {}", r.ts, r.text, r.detail);
         let open = st.events.open.as_ref() == Some(&key);
         if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
             st.events.open = (!open).then(|| key.clone());
@@ -362,7 +370,7 @@ fn details(ui: &mut Ui, st: &mut State, r: &Row) {
     });
 }
 
-fn empty(ui: &mut Ui) {
+fn empty(ui: &mut Ui, why: &str) {
     let p = pal(ui);
     ui.vertical_centered(|ui| {
         ui.add_space(28.0);
@@ -370,7 +378,7 @@ fn empty(ui: &mut Ui) {
         ui.painter().circle_filled(r.center(), 22.0, p.subtle);
         icons::draw(ui.painter(), icons::Icon::Clock, r.shrink(12.0), p.ink3);
         ui.add_space(8.0);
-        muted(ui, "No events in this time.");
+        muted(ui, why);
         ui.add_space(20.0);
     });
 }
