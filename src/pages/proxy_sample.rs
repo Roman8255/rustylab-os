@@ -42,13 +42,20 @@ impl Sample {
         let status = json!({"available": true, "version": "v1.19.0", "mode": MODES.get(sim.proxy_mode), "tun_stack": "mixed", "memory": 214_000_000u64,
             "groups": groups, "delays": delays, "rules": 3120,
             "providers": [{"name": "advertising", "behavior": "Domain", "count": 1840, "updated": "2026-01-02T06:00:00"}, {"name": "streaming", "behavior": "Classical", "count": 310, "updated": "2026-01-02T06:00:00"}]});
-        let flows = json!({"total": conns.len(), "proxy_up_rate": rate(true, "up_rate"), "proxy_down_rate": rate(true, "down_rate"), "conns": conns});
+        // a made-up past for the chart
+        let (up, down) = (rate(true, "up_rate"), rate(true, "down_rate"));
+        let history: Vec<Value> = (0..160u64).map(|i| {
+            let at = |k: u64| 0.6 + hash(t as u64 / 5 + i * 2 + k) * 0.8;
+            json!([(up as f32 * at(1)) as u64, (down as f32 * at(2)) as u64])
+        }).collect();
+        let flows = json!({"history": history, "total": conns.len(), "proxy_up_rate": rate(true, "up_rate"), "proxy_down_rate": rate(true, "down_rate"), "conns": conns});
         let traffic = json!({"window": window, "since_s": days * 86400, "proxy_up": 1_800_000_000u64 * days, "proxy_down": 16_200_000_000u64 * days,
             "direct_up": 2_700_000_000u64 * days, "direct_down": 24_300_000_000u64 * days,
             "countries": [row("?", 6.0, false), row("AT", 8.0, true), row("DE", 4.1, true), row("NL", 2.9, true)],
             "domains": [row("cdn.example-video.net", 9.0, true), row("files.example-cloud.io", 6.5, false), row("git.example-code.org", 2.2, true)],
             "rules": [row("DOMAIN-SUFFIX", 11.0, true), row("GEOIP", 6.5, false)],
             "exits": [row("DIRECT", 24.0, false), row("Vienna 02", 12.0, true), row("Home relay", 1.0, true)],
+            "groups": [row("Main", 13.0, true), row("Auto", 12.0, true), row("Streaming", 9.0, true)],
             "clients": [row("Living Room TV", 14.0, true), row("NAS Backup", 9.0, false), row("MacBook Pro 14", 5.0, true)]});
         let pilot = json!({"configured": true, "mode": PILOT.get(self.mode), "checked_s": 24,
             "lanes": [{"group": "Main", "now": sim.groups.first().and_then(|g| g.nodes.get(g.sel)), "delay": 38, "locked": self.locked}],

@@ -125,11 +125,44 @@ impl Mihomo {
         self.send("PUT", &format!("/proxies/{}", segment(group)), Some(json!({"name": name})), Duration::from_secs(5)).map(|_| ())
     }
 
-    /// Milliseconds for one node; `None`: it did not answer.
-    pub(super) fn delay(&self, node: &str, url: &str) -> Option<u32> {
-        let path = format!("/proxies/{}/delay?timeout={TEST_MS}&url={}", segment(node), segment(url));
-        let v = self.send("GET", &path, None, Duration::from_millis(TEST_MS + 3000)).ok()?;
-        v["delay"].as_u64().filter(|d| *d > 0).map(|d| d.min(u32::MAX as u64) as u32)
+    /// One delay test. `Ok(None)`: the node failed it; `Err`: with the HTTP code, if any.
+    fn test(&self, path: &str) -> Result<Option<u32>, Option<u16>> {
+        let agent = http::AgentBuilder::new().timeout_connect(Duration::from_secs(2)).timeout(Duration::from_millis(TEST_MS + 3000)).redirects(0).build();
+        let mut request = agent.request("GET", &format!("{}{path}", self.base));
+        if !self.secret.is_empty() {
+            request = request.set("Authorization", &format!("Bearer {}", self.secret));
+        }
+        match request.call() {
+            Ok(r) => {
+                let v = r.into_json().map_err(|_| None)?;
+                Ok(v["delay"].as_u64().filter(|d| *d > 0).map(|d| d.min(u32::MAX as u64) as u32))
+            }
+            // how Mihomo says that the test itself failed or took too long
+            Err(http::Error::Status(408 | 503 | 504, _)) => Ok(None),
+            Err(http::Error::Status(code, _)) => Err(Some(code)),
+            Err(http::Error::Transport(_)) => Err(None),
+        }
+    }
+
+    /// Milliseconds for one node; `Ok(None)`: it does not answer; `Err`: nothing could be told.
+    pub(super) fn delay(&self, node: &str, url: &str) -> Result<Option<u32>, &'static str> {
+        let query = format!("timeout={TEST_MS}&url={}", segment(url));
+        match self.test(&format!("/proxies/{}/delay?{query}", segment(node))) {
+            Ok(d) => return Ok(d),
+            Err(Some(404)) => {}
+            Err(_) => return Err(REFUSED),
+        }
+        // a node of a proxy provider is only known there
+        let providers = self.get("/providers/proxies")?;
+        for (name, p) in providers["providers"].as_object().into_iter().flatten().take(32) {
+            if p["vehicleType"].as_str().is_some_and(|t| t.eq_ignore_ascii_case("Compatible")) {
+                continue;
+            }
+            if let Ok(d) = self.test(&format!("/providers/proxies/{}/{}/healthcheck?{query}", segment(name), segment(node))) {
+                return Ok(d);
+            }
+        }
+        Err(NOT_FOUND)
     }
 }
 
@@ -261,9 +294,11 @@ fn act(sh: &Arc<Shared>, what: &str, body: &Value, from: IpAddr) -> Result<(), S
             if !g["all"].as_array().is_some_and(|a| a.iter().any(|n| n == name)) {
                 return Err(NOT_FOUND.into());
             }
+            // chosen by hand: the autopilot leaves this group alone from now on. Its lock is held
+            // over both, so that a check cannot switch in between.
+            let mut pilot = lock(&sh.api.proxy.autopilot);
             core.select(group, name)?;
-            // chosen by hand: the autopilot leaves this group alone from now on
-            lock(&sh.api.proxy.autopilot).chosen(&sh.host, group, name, now());
+            pilot.chosen(&sh.host, group, name, now());
         }
         "close" => {
             let id = word("id");
@@ -345,13 +380,12 @@ pub(super) fn sample(sh: &Shared) -> bool {
     ok
 }
 
-/// Counts the traffic and lets the autopilot look after its groups.
+/// Counts the traffic.
 pub(in crate::server) fn watch(sh: &Arc<Shared>) {
     let mut wait = EVERY;
     loop {
         std::thread::sleep(wait);
         wait = if sample(sh) { EVERY } else { AGAIN };
-        autopilot::tick(sh, now());
     }
 }
 

@@ -1,10 +1,10 @@
 
-use super::{list, shown, word, Act, Ask, Data};
+use super::{list, shown, size, word, Act, Ask, Data};
 use crate::i18n::{tr, trf};
 use crate::theme::pal;
 use crate::widgets::*;
 use crate::widgets_controls::search_field;
-use crate::State;
+use crate::{Module, State};
 use egui::Ui;
 use serde_json::Value;
 
@@ -74,7 +74,8 @@ pub(super) fn show(ui: &mut Ui, st: &mut State, status: &Value, data: &Data, act
         .filter(|g| q.is_empty() || word(g, "name").to_lowercase().contains(&q) || list(g, "all").iter().any(|n| n.as_str().is_some_and(|n| n.to_lowercase().contains(&q))))
         .collect();
     let chosen = groups.iter().find(|g| Some(word(g, "name")) == st.proxy.group.as_deref()).or(groups.first()).copied();
-    ui.horizontal_wrapped(|ui| {
+    let wide = ui.available_width() >= 820.0;
+    let groups_list = |ui: &mut Ui, st: &mut State| {
         for g in &groups {
             let on = chosen.is_some_and(|c| c["name"] == g["name"]);
             let text = format!("{}  ·  {}", shown(word(g, "name")), delay_text(status, word(g, "now")));
@@ -82,8 +83,8 @@ pub(super) fn show(ui: &mut Ui, st: &mut State, status: &Value, data: &Data, act
                 st.proxy.group = Some(word(g, "name").to_string());
             }
         }
-    });
-    ui.add_space(10.0);
+    };
+    let detail = |ui: &mut Ui, st: &mut State, act: &mut Option<Act>| {
     if let Some(g) = chosen {
         card(ui, |ui| {
             let name = word(g, "name");
@@ -95,7 +96,7 @@ pub(super) fn show(ui: &mut Ui, st: &mut State, status: &Value, data: &Data, act
                     *act = Some(Act::Delay(name.to_string()));
                 }
             });
-            let steps: Vec<&str> = path(status, g).into_iter().map(shown).collect();
+            let steps: Vec<String> = path(status, g).into_iter().map(shown).collect();
             ui.horizontal_wrapped(|ui| {
                 ui.label(rt("Current path:", 12.5, p.ink2));
                 ui.label(raw(steps.join("  >  "), 12.5, p.ink));
@@ -121,6 +122,10 @@ pub(super) fn show(ui: &mut Ui, st: &mut State, status: &Value, data: &Data, act
     } else {
         muted(ui, "No matching groups");
     }
+    if let Some(g) = chosen {
+        ui.add_space(14.0);
+        telemetry(ui, st, word(g, "name"), data);
+    }
     ui.add_space(14.0);
     if let Some(pilot) = &data.pilot {
         autopilot(ui, pilot, act);
@@ -141,6 +146,48 @@ pub(super) fn show(ui: &mut Ui, st: &mut State, status: &Value, data: &Data, act
                 ui.end_row();
             }
         });
+    });
+    };
+    if wide {
+        ui.horizontal_top(|ui| {
+            ui.allocate_ui_with_layout(egui::vec2(260.0, 0.0), egui::Layout::top_down_justified(egui::Align::Min), |ui| {
+                ui.set_width(260.0);
+                groups_list(ui, st);
+            });
+            ui.add_space(6.0);
+            ui.vertical(|ui| detail(ui, st, act));
+        });
+    } else {
+        ui.horizontal_wrapped(|ui| groups_list(ui, st));
+        ui.add_space(10.0);
+        detail(ui, st, act);
+    }
+}
+
+/// What went and goes through a group.
+fn telemetry(ui: &mut Ui, st: &mut State, group: &str, data: &Data) {
+    let p = pal(ui);
+    card(ui, |ui| {
+        title(ui, "Traffic of this group");
+        let row = data.traffic.as_ref().and_then(|t| list(t, "groups").iter().find(|r| r["key"] == group));
+        let day = row.map_or_else(|| "—".into(), |r| size(r["up"].as_u64().unwrap_or(0).saturating_add(r["down"].as_u64().unwrap_or(0))));
+        kv(ui, "Last 24 h", raw_val(ui, day));
+        let through: Vec<&Value> = data.flows.as_ref().map_or(&[][..], |f| list(f, "conns")).iter().filter(|c| list(c, "chain").iter().any(|n| n == group)).collect();
+        kv(ui, "Active connections", raw_val(ui, through.len().to_string()));
+        let mut rules: Vec<&str> = through.iter().map(|c| word(c, "rule")).filter(|r| !r.is_empty()).collect();
+        rules.sort_unstable();
+        rules.dedup();
+        if !rules.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(rt("Matching rules:", 12.5, p.ink2));
+                ui.label(raw(rules.into_iter().take(8).collect::<Vec<_>>().join(", "), 12.5, p.ink));
+            });
+        }
+        if !through.is_empty() && link(ui, "Show these connections").clicked() {
+            st.conn_query = group.to_string();
+            st.proxy.filter = 0;
+            st.go(Module::Proxy, 2);
+        }
     });
 }
 
@@ -179,7 +226,7 @@ fn autopilot(ui: &mut Ui, v: &Value, act: &mut Option<Act>) {
                     ui.label(raw(format!("{d} ms"), 12.5, p.ink3));
                 }
                 if let Some(to) = lane["recommended"].as_str() {
-                    ui.label(raw(trf("Better: {}", &[shown(to)]), 12.5, p.warn));
+                    ui.label(raw(trf("Better: {}", &[&shown(to)]), 12.5, p.warn));
                 }
                 if lane["overridden"] == true {
                     badge(ui, "Changed by hand", p.warn, p.subtle);

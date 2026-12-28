@@ -53,6 +53,12 @@ fn mihomo() -> (SocketAddr, Log) {
                 (200, r#"{"providers":{"ads":{"behavior":"domain","ruleCount":3,"updatedAt":"2026-01-02"}}}"#.into())
             } else if path == "/rules" {
                 (200, r#"{"rules":[{},{}]}"#.into())
+            } else if path.starts_with("/proxies/gone/delay") {
+                (404, "{}".into())
+            } else if path == "/providers/proxies" {
+                (200, r#"{"providers":{"sub":{"vehicleType":"HTTP"},"default":{"vehicleType":"Compatible"}}}"#.into())
+            } else if path.starts_with("/providers/proxies/sub/gone/healthcheck") {
+                (200, r#"{"delay":70}"#.into())
             } else if path.starts_with("/proxies/dead/delay") {
                 (503, "{}".into())
             } else if path.contains("/delay") {
@@ -157,6 +163,8 @@ fn only_the_growth_between_two_looks_is_counted() {
     assert_eq!(s.report("7d", at + 5)["proxy_down"], 4000);
     let flows = s.flows(1);
     assert_eq!((flows["total"].as_u64(), flows["conns"].as_array().unwrap().len(), flows["proxy_down_rate"].as_u64()), (Some(3), 1, Some(800)));
+    assert_eq!(flows["history"], json!([Value::Null, [100, 800]]), "the first look has no speed");
+    assert_eq!(r["groups"][0]["key"], "Proxy");
     // a counter that went back and a silence are no traffic
     s.take(Some(&answer(vec![conn("1", 1, 1, "node")])), at + 10);
     s.take(None, at + 15);
@@ -232,4 +240,39 @@ fn a_managed_autopilot_switches_the_core() {
     assert!(sent(&log, "PUT /proxies/Proxy%20%2F1 ")[0].contains(r#""name":"b c""#));
     let v = read(addr, "/api/autopilot").0;
     assert_eq!((v["mode"].as_str(), v["events"][0]["kind"].as_str()), (Some("managed"), Some("switch")));
+}
+
+#[test]
+fn a_node_of_a_provider_is_asked_there_and_an_unknown_one_is_not_called_dead() {
+    let (_, sh, log) = agent("proxy-provider");
+    let core = Mihomo::find(&sh).unwrap();
+    assert_eq!(core.delay("gone", "https://example.org/"), Ok(Some(70)));
+    assert_eq!(sent(&log, "GET /providers/proxies/sub/gone/healthcheck").len(), 1);
+    assert_eq!(core.delay("dead", "https://example.org/"), Ok(None));
+    let wrong = Mihomo { base: core.base.clone(), secret: "no".into() };
+    assert!(wrong.delay("b c", "https://example.org/").is_err());
+}
+
+#[test]
+fn a_silent_line_and_an_early_hand_made_choice_switch_nothing() {
+    let cfg = parse_config(LANES).unwrap();
+    let nodes = cfg.lanes[0].1.clone();
+    let mut e = Engine::default();
+    e.set_mode(Mode::Managed, 1);
+    for at in [10, 70, 130] {
+        assert_eq!(e.check("g", &nodes, &HashMap::new(), "dead", &cfg, at), None);
+    }
+    // the first failed check after the silence is only the first
+    let back: HashMap<String, u32> = [("b c".to_string(), 90)].into();
+    assert_eq!(e.check("g", &nodes, &back, "dead", &cfg, 190), None);
+
+    let (addr, sh, log) = agent("proxy-early");
+    put(&sh, "etc/rustylab/autopilot.json", LANES);
+    let t = token(addr, "nikki-op", "autopilot-managed");
+    assert_eq!(post(addr, "/api/autopilot/mode", json!({"mode": "managed", "token": t})).0, 200);
+    assert_eq!(post(addr, "/api/proxy/select", json!({"group": "Proxy /1", "name": "DIRECT"})).0, 200);
+    super::super::autopilot::tick(&sh, 1000);
+    super::super::autopilot::tick(&sh, 2000);
+    assert_eq!(sent(&log, "PUT").len(), 1, "only the choice by hand");
+    assert_eq!(read(addr, "/api/autopilot").0["lanes"][0]["overridden"], true);
 }

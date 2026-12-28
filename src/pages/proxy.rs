@@ -12,25 +12,22 @@ mod flows;
 
 use super::body;
 use crate::agent::Reply;
-use crate::clock::Instant;
 use crate::i18n::{tr, trf};
 use crate::sim::{fmt_rate, Sim};
 use crate::theme::pal;
 use crate::widgets::*;
-use crate::widgets_controls::confirm;
+use crate::widgets_controls::{confirm, search_field};
 use crate::{Module, State};
 use egui::{pos2, vec2, Rect, Sense, Ui};
 use serde_json::{json, Value};
-use std::collections::VecDeque;
 use std::time::Duration;
 
 const WINDOWS: [&str; 4] = ["24h", "7d", "30d", "90d"];
 const DIMS: [&str; 4] = ["domains", "rules", "exits", "clients"];
 const MODES: [&str; 3] = ["global", "rule", "direct"];
 const POSTS: [&str; 8] = ["/api/proxy/mode", "/api/proxy/select", "/api/proxy/delay", "/api/proxy/close", "/api/proxy/rules", "/api/autopilot/mode", "/api/autopilot/probe", "/api/autopilot/lock"];
-/// Samples of the live chart, one every `STEP`.
+/// Bars of the live chart.
 const SAMPLES: usize = 160;
-const STEP: Duration = Duration::from_secs(3);
 
 /// What the page remembers between two frames.
 #[derive(Default)]
@@ -42,9 +39,10 @@ pub struct View {
     query: String,
     ask: Option<Ask>,
     error: Option<String>,
-    /// Upload and download through the proxy in Mbps; `None`: not measured.
-    rates: VecDeque<Option<(f32, f32)>>,
-    sampled: Option<Instant>,
+    /// The connection whose details are open.
+    open: Option<String>,
+    /// Filter of the rankings.
+    find: String,
     sample: sample::Sample,
 }
 
@@ -87,10 +85,17 @@ fn list<'a>(v: &'a Value, k: &str) -> &'a [Value] {
     v[k].as_array().map_or(&[], |a| a.as_slice())
 }
 
-/// A name without the pictures in front, which the fonts here do not have.
-fn shown(name: &str) -> &str {
-    let rest = name.trim_start_matches(|c: char| c.is_whitespace() || (c as u32 >= 0x2000 && !c.is_alphanumeric()));
-    if rest.is_empty() { name } else { rest }
+/// A name with flags as their two letters and without other pictures in front, which the fonts
+/// here do not have.
+fn shown(name: &str) -> String {
+    let letters: String = name.chars()
+        .map(|c| match c as u32 {
+            u @ 0x1F1E6..=0x1F1FF => char::from(b'A' + (u - 0x1F1E6) as u8),
+            _ => c,
+        })
+        .collect();
+    let rest = letters.trim_start_matches(|c: char| c.is_whitespace() || (c as u32 >= 0x2000 && !c.is_alphanumeric()));
+    if rest.is_empty() { letters } else { rest.to_string() }
 }
 
 fn size(bytes: u64) -> String {
@@ -128,14 +133,15 @@ fn fetch(st: &mut State, path: &str, every: u64, problem: &mut Option<String>) -
 
 fn read(sim: &Sim, st: &mut State, tab: usize) -> Data {
     if st.sample {
-        return st.proxy.sample.data(sim, WINDOWS[st.proxy.window]);
+        return st.proxy.sample.data(sim, if tab == 0 { WINDOWS[st.proxy.window] } else { "24h" });
     }
     let mut d = Data::default();
     let mut problem = None;
     d.status = fetch(st, "/api/proxy/status", 5, &mut problem);
     d.flows = fetch(st, "/api/proxy/flows", 3, &mut problem);
-    if tab == 0 {
-        d.traffic = fetch(st, &format!("/api/proxy/traffic?window={}", WINDOWS[st.proxy.window]), 30, &mut problem);
+    if tab < 2 {
+        let window = if tab == 0 { WINDOWS[st.proxy.window] } else { "24h" };
+        d.traffic = fetch(st, &format!("/api/proxy/traffic?window={window}"), 30, &mut problem);
     }
     if tab == 1 {
         // an older agent without it must not hide the groups
@@ -155,21 +161,6 @@ pub fn show(ui: &mut Ui, sim: &mut Sim, st: &mut State, tab: usize) {
     let now = ui.ctx().input(|i| i.time);
     ui.ctx().request_repaint_after(Duration::from_secs(1));
     let data = read(sim, st, tab);
-    // the sample home has a past
-    if st.sample && st.proxy.rates.is_empty() {
-        let at = |i: usize| 0.6 + crate::sim::hash(i as u64 + 1) * 0.8;
-        let flows = data.flows.as_ref();
-        let (up, down) = flows.and_then(|f| Some((mbps(&f["proxy_up_rate"])?, mbps(&f["proxy_down_rate"])?))).unwrap_or_default();
-        st.proxy.rates = (0..SAMPLES).map(|i| Some((up * at(i), down * at(i + SAMPLES)))).collect();
-    }
-    if st.proxy.sampled.is_none_or(|t| t.elapsed() >= STEP) {
-        st.proxy.sampled = Some(Instant::now());
-        let rate = data.flows.as_ref().and_then(|f| Some((mbps(&f["proxy_up_rate"])?, mbps(&f["proxy_down_rate"])?)));
-        st.proxy.rates.push_back(rate);
-        while st.proxy.rates.len() > SAMPLES {
-            st.proxy.rates.pop_front();
-        }
-    }
     let mut act = None;
     body(ui, |ui| {
         if let Some(why) = st.proxy.error.as_ref().or(data.problem.as_ref()) {
@@ -260,7 +251,7 @@ fn press(sim: &mut Sim, st: &mut State, act: Act, now: f64) {
 }
 
 /// Upload blue upwards, download green downwards, one bar per sample, newest on the right.
-fn live_chart(ui: &mut Ui, rates: &VecDeque<Option<(f32, f32)>>, height: f32) {
+fn live_chart(ui: &mut Ui, rates: &[Option<(f32, f32)>], height: f32) {
     let p = pal(ui);
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
     let top = rates.iter().flatten().flat_map(|(u, d)| [*u, *d]).fold(1.0f32, f32::max);
@@ -292,9 +283,40 @@ fn share_row(ui: &mut Ui, name: &str, frac: f32, color: egui::Color32, figure: &
 }
 
 fn overview(ui: &mut Ui, st: &mut State, status: &Value, data: &Data, act: &mut Option<Act>) {
+    let mut open = None;
+    let width = ui.available_width();
+    if width < 820.0 {
+        core_card(ui, status, data, &mut open);
+        ui.add_space(14.0);
+        throughput(ui, data);
+        ui.add_space(14.0);
+        traffic(ui, st, data, &mut open);
+        ui.add_space(14.0);
+        latency(ui, status, data, act);
+    } else {
+        ui.horizontal_top(|ui| {
+            ui.allocate_ui_with_layout(vec2(300.0, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                ui.set_width(300.0);
+                core_card(ui, status, data, &mut open);
+                ui.add_space(14.0);
+                latency(ui, status, data, act);
+            });
+            ui.add_space(6.0);
+            ui.vertical(|ui| {
+                throughput(ui, data);
+                ui.add_space(14.0);
+                traffic(ui, st, data, &mut open);
+            });
+        });
+    }
+    if let Some(tab) = open {
+        st.go(Module::Proxy, tab);
+    }
+}
+
+fn core_card(ui: &mut Ui, status: &Value, data: &Data, open: &mut Option<usize>) {
     let p = pal(ui);
     let conns = data.flows.as_ref().and_then(|f| f["total"].as_u64());
-    let mut open = None;
     card(ui, |ui| {
         ui.horizontal(|ui| {
             title(ui, "Proxy core");
@@ -303,37 +325,62 @@ fn overview(ui: &mut Ui, st: &mut State, status: &Value, data: &Data, act: &mut 
         kv(ui, "Core version", raw_val(ui, status["version"].as_str().unwrap_or("—")));
         let memory = status["memory"].as_u64().map_or_else(|| "—".into(), size);
         kv(ui, "Network stack / memory", raw_val(ui, format!("{} / {memory}", status["tun_stack"].as_str().unwrap_or("—"))));
-        ui.horizontal(|ui| {
-            if let Some(n) = conns {
-                if link(ui, &trf("{} connections", &[&n.to_string()])).clicked() {
-                    open = Some(2);
-                }
+        if let Some(n) = conns {
+            if link(ui, &trf("{} connections", &[&n.to_string()])).clicked() {
+                *open = Some(2);
             }
-            let rules = status["rules"].as_u64().map_or_else(|| "—".into(), |r| r.to_string());
-            if link(ui, &trf("{} groups / {} rules", &[&list(status, "groups").len().to_string(), &rules])).clicked() {
-                open = Some(1);
-            }
-        });
+        }
+        let rules = status["rules"].as_u64().map_or_else(|| "—".into(), |r| r.to_string());
+        if link(ui, &trf("{} groups / {} rules", &[&list(status, "groups").len().to_string(), &rules])).clicked() {
+            *open = Some(1);
+        }
     });
-    ui.add_space(14.0);
+}
+
+fn throughput(ui: &mut Ui, data: &Data) {
+    let rates: Vec<Option<(f32, f32)>> = data.flows.as_ref().map_or_else(Vec::new, |f| list(f, "history").iter().map(|r| Some((mbps(&r[0])?, mbps(&r[1])?))).collect());
     card(ui, |ui| {
         ui.horizontal(|ui| {
             title(ui, "Proxy throughput");
-            match st.proxy.rates.back().copied().flatten() {
+            match rates.last().copied().flatten() {
                 Some((u, d)) => arrow_text(ui, u, d, 13.0),
                 None => muted(ui, "—"),
             }
         });
         muted(ui, "Only traffic attributed to proxy connections");
         ui.add_space(6.0);
-        live_chart(ui, &st.proxy.rates, 140.0);
+        live_chart(ui, &rates, 140.0);
     });
-    ui.add_space(14.0);
+}
+
+/// What kind of traffic the open connections carry, by their number.
+fn protocol(c: &Value) -> usize {
+    match (word(c, "network"), word(c, "port")) {
+        (_, "53" | "853") => 2,
+        ("tcp", _) => 0,
+        ("udp", "443") => 1,
+        _ => 3,
+    }
+}
+
+fn traffic(ui: &mut Ui, st: &mut State, data: &Data, open: &mut Option<usize>) {
+    let p = pal(ui);
     card(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
             title(ui, "Traffic through the proxy core");
             seg(ui, &mut st.proxy.window, &["24 h", "7 days", "30 days", "90 days"], false);
         });
+        let conns = data.flows.as_ref().map_or(&[][..], |f| list(f, "conns"));
+        if !conns.is_empty() {
+            let mut counts = [0usize; 4];
+            conns.iter().for_each(|c| counts[protocol(c)] += 1);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(rt("Live protocols", 12.5, p.ink2));
+                for (name, n) in ["TCP", "QUIC", "DNS", "Other"].into_iter().zip(counts).filter(|(_, n)| *n > 0) {
+                    ui.label(rt(format!("{} {}%", tr(name), n * 100 / conns.len()), 12.5, p.ink));
+                }
+            });
+        }
         let Some(t) = data.traffic.as_ref().filter(|t| t["window"] == WINDOWS[st.proxy.window]) else {
             muted(ui, "Loading…");
             return;
@@ -352,25 +399,41 @@ fn overview(ui: &mut Ui, st: &mut State, status: &Value, data: &Data, act: &mut 
             ui.add_space(8.0);
             ui.label(rt("Visited regions", 13.0, p.ink2));
             for row in list(t, "countries").iter().take(8) {
-                let bytes = row["up"].as_u64().unwrap_or(0) + row["down"].as_u64().unwrap_or(0);
                 let name = match word(row, "key") { "?" => tr("Unknown"), code => code.to_string() };
-                share_row(ui, &name, bytes as f32 / all, if row["proxy"] == true { p.blue } else { p.ok }, &size(bytes));
+                share_row(ui, &name, total(row) as f32 / all, if row["proxy"] == true { p.blue } else { p.ok }, &size(total(row)));
             }
         }
         ui.add_space(10.0);
-        seg(ui, &mut st.proxy.rank, &["Top domains", "Rule hits", "Exit nodes", "Clients"], false);
+        ui.horizontal_wrapped(|ui| {
+            seg(ui, &mut st.proxy.rank, &["Top domains", "Rule hits", "Exit nodes", "Clients"], false);
+            search_field(ui, &mut st.proxy.find, "Filter", 180.0);
+        });
         ui.add_space(6.0);
-        let rows = list(t, DIMS[st.proxy.rank.min(3)]);
+        let q = st.proxy.find.trim().to_lowercase();
+        let rank = st.proxy.rank.min(3);
+        let rows: Vec<&Value> = list(t, DIMS[rank]).iter().filter(|r| q.is_empty() || format!("{} {}", word(r, "key"), word(r, "name")).to_lowercase().contains(&q)).collect();
         if rows.is_empty() {
             muted(ui, "—");
         }
         for row in rows {
-            let bytes = row["up"].as_u64().unwrap_or(0) + row["down"].as_u64().unwrap_or(0);
-            let name = shown(row["name"].as_str().unwrap_or_else(|| word(row, "key")));
-            share_row(ui, name, bytes as f32 / all, if row["proxy"] == true { p.blue } else { p.ok }, &size(bytes));
+            let name = row["name"].as_str().unwrap_or_else(|| word(row, "key"));
+            let line = ui.scope(|ui| share_row(ui, &shown(name), total(row) as f32 / all, if row["proxy"] == true { p.blue } else { p.ok }, &size(total(row))));
+            let click = ui.interact(line.response.rect, ui.scope_id().with(("rank", name)), Sense::click());
+            if click.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                st.conn_query = name.to_string();
+                st.proxy.filter = 0;
+                *open = Some(2);
+            }
         }
     });
-    ui.add_space(14.0);
+}
+
+fn total(row: &Value) -> u64 {
+    row["up"].as_u64().unwrap_or(0).saturating_add(row["down"].as_u64().unwrap_or(0))
+}
+
+fn latency(ui: &mut Ui, status: &Value, _data: &Data, act: &mut Option<Act>) {
+    let p = pal(ui);
     card(ui, |ui| {
         ui.horizontal(|ui| {
             title(ui, "Node latency");
@@ -393,9 +456,6 @@ fn overview(ui: &mut Ui, st: &mut State, status: &Value, data: &Data, act: &mut 
             });
         }
     });
-    if let Some(tab) = open {
-        st.go(Module::Proxy, tab);
-    }
 }
 
 /// Speed of one connection, a dash when it was not measured.

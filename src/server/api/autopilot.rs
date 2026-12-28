@@ -142,7 +142,9 @@ impl Engine {
     pub fn chosen(&mut self, host: &Host, group: &str, name: &str, now: u64) {
         self.load(host);
         self.round += 1;
-        if let Some(lane) = self.lanes.get_mut(group) {
+        // also before the first check
+        if config(host).is_some_and(|c| c.lanes.iter().any(|(g, _)| g == group)) {
+            let lane = self.lanes.entry(group.to_string()).or_default();
             let from = std::mem::replace(&mut lane.now, name.to_string());
             lane.overridden = true;
             lane.managed = Some(name.to_string());
@@ -175,6 +177,11 @@ impl Engine {
         let managed = self.mode == Mode::Managed;
         let lane = self.lanes.entry(group.to_string()).or_default();
         lane.now = current.to_string();
+        // nothing answers: the line is down, not this node
+        if delays.is_empty() {
+            lane.delay = None;
+            return None;
+        }
         let mut seen = None;
         if managed && lane.managed.as_deref().is_some_and(|m| m != current) && !lane.locked && !lane.overridden {
             lane.overridden = true;
@@ -237,6 +244,14 @@ fn config(host: &Host) -> Option<Config> {
     parse_config(&host.try_read_bounded(&format!("/{CONFIG}"), FILE_BYTES).ok()?)
 }
 
+/// Beside the traffic counting: slow tests must not leave holes there.
+pub(in crate::server) fn watch(sh: &Arc<Shared>) {
+    loop {
+        std::thread::sleep(std::time::Duration::from_secs(5));
+        tick(sh, proxy::now());
+    }
+}
+
 /// Checks the configured groups when it is time to.
 pub(super) fn tick(sh: &Arc<Shared>, now: u64) {
     let Some(cfg) = config(&sh.host) else { return };
@@ -267,9 +282,17 @@ pub(super) fn tick(sh: &Arc<Shared>, now: u64) {
             continue;
         }
         let mut delays = HashMap::new();
-        for n in std::iter::once(&current).chain(&nodes) {
-            if !delays.contains_key(n) {
-                if let Some(d) = core.delay(n, &cfg.test_url) {
+        // without an answer about the node in use, nothing is concluded
+        match core.delay(&current, &cfg.test_url) {
+            Ok(Some(d)) => {
+                delays.insert(current.clone(), d);
+            }
+            Ok(None) => {}
+            Err(_) => continue,
+        }
+        for n in &nodes {
+            if *n != current {
+                if let Ok(Some(d)) = core.delay(n, &cfg.test_url) {
                     delays.insert(n.clone(), d);
                 }
             }

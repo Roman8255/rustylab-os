@@ -6,7 +6,7 @@
 
 use crate::server::Host;
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::Write;
 
 const TODAY: &str = "tmp/rustylab-proxy-traffic.jsonl";
@@ -16,7 +16,11 @@ const STORE_EVERY: u64 = 300;
 /// Names per list and period; the rest is counted together.
 const KEYS: usize = 200;
 const TOP: usize = 12;
-const DIMS: [&str; 5] = ["domains", "rules", "exits", "clients", "countries"];
+const DIMS: [&str; 6] = ["domains", "rules", "exits", "clients", "countries", "groups"];
+/// Names per list kept of a finished day: ninety of them go to the router's flash.
+const DAY_KEYS: usize = 50;
+/// Looks kept for the live chart.
+const HISTORY: usize = 160;
 const TRACKED: usize = 4096;
 /// Rates of a connection list older than this are not the current ones.
 const RATE_GAP: u64 = 30;
@@ -33,7 +37,7 @@ pub struct Count {
 struct Bucket {
     proxy: (u64, u64),
     direct: (u64, u64),
-    dims: [HashMap<String, Count>; 5],
+    dims: [HashMap<String, Count>; 6],
 }
 
 impl Bucket {
@@ -57,8 +61,8 @@ impl Bucket {
         }
     }
 
-    fn line(&self, at: u64) -> String {
-        let dims: Vec<Value> = self.dims.iter().map(|m| Value::Object(m.iter().map(|(k, c)| (k.clone(), json!([c.up, c.down, c.conns, c.proxied]))).collect::<Map<_, _>>())).collect();
+    fn line(&self, at: u64, keep: usize) -> String {
+        let dims: Vec<Value> = self.dims.iter().map(|m| Value::Object(busiest(m, keep).into_iter().map(|(k, c)| (k.clone(), json!([c.up, c.down, c.conns, c.proxied]))).collect::<Map<_, _>>())).collect();
         format!("{}\n", json!({"at": at, "p": [self.proxy.0, self.proxy.1], "d": [self.direct.0, self.direct.1], "dims": dims}))
     }
 
@@ -75,6 +79,14 @@ impl Bucket {
     }
 }
 
+/// The names with the most bytes, `keep` of them.
+fn busiest(m: &HashMap<String, Count>, keep: usize) -> Vec<(&String, &Count)> {
+    let mut all: Vec<(&String, &Count)> = m.iter().collect();
+    all.sort_by(|a, b| (b.1.up + b.1.down).cmp(&(a.1.up + a.1.down)).then(a.0.cmp(b.0)));
+    all.truncate(keep);
+    all
+}
+
 #[derive(Default)]
 pub struct Sampler {
     loaded: bool,
@@ -89,6 +101,10 @@ pub struct Sampler {
     pub answering: bool,
     pub memory: Option<u64>,
     conns: Vec<Value>,
+    /// The last look had one close before it, so speeds could be told.
+    rated: bool,
+    /// Proxy upload and download in bytes per second, one per look; `None`: not measured.
+    history: VecDeque<Option<(u64, u64)>>,
 }
 
 fn text<'a>(v: &'a Value, k: &str) -> &'a str {
@@ -120,11 +136,14 @@ impl Sampler {
             self.conns.clear();
             self.seen.clear();
             self.memory = None;
+            self.record(None);
             return;
         };
         let gap = now.saturating_sub(self.at);
         self.answering = true;
         self.at = now;
+        self.rated = !baseline && (1..=RATE_GAP).contains(&gap);
+        let rated = self.rated;
         self.memory = answer["memory"].as_u64().filter(|m| *m > 0);
         let hour = self.hours.entry(now / 3600).or_default();
         let day = self.days.entry(now / 86400).or_default();
@@ -150,7 +169,7 @@ impl Sampler {
                 None if baseline => (0, 0),
                 None => (up, down),
             };
-            let rate = |d: u64| if before.is_some() && (1..=RATE_GAP).contains(&gap) { d / gap } else { 0 };
+            let rate = |d: u64| (before.is_some() && rated).then(|| d / gap.max(1));
             self.seen.insert(id.to_string(), (up, down));
             open.insert(id.to_string());
             if !blocked(node) && (delta != (0, 0) || (before.is_none() && !baseline)) {
@@ -162,6 +181,10 @@ impl Sampler {
                     let keys = [host, &rule, node, text(meta, "sourceIP"), land.as_deref().unwrap_or("?")];
                     for (dim, key) in keys.iter().enumerate().filter(|(_, k)| !k.is_empty()) {
                         b.add(dim, key, count);
+                    }
+                    // the groups the connection went through, above its node
+                    for group in chain.iter().skip(1).take(8) {
+                        b.add(5, group, count);
                     }
                 }
             }
@@ -178,6 +201,16 @@ impl Sampler {
         self.seen.retain(|id, _| open.contains(id));
         self.hours.retain(|h, _| *h + 24 > now / 3600);
         self.days.retain(|d, _| *d + 90 > now / 86400);
+        let through = |k: &str| self.conns.iter().filter(|c| c["proxy"] == true).filter_map(|c| c[k].as_u64()).sum::<u64>();
+        let sums = rated.then(|| (through("up_rate"), through("down_rate")));
+        self.record(sums);
+    }
+
+    fn record(&mut self, rate: Option<(u64, u64)>) {
+        self.history.push_back(rate);
+        while self.history.len() > HISTORY {
+            self.history.pop_front();
+        }
     }
 
     /// The busiest connections, and the rates of all of them.
@@ -193,7 +226,9 @@ impl Sampler {
         all.sort_by_key(|c| std::cmp::Reverse((n(c, "up_rate") + n(c, "down_rate"), n(c, "up") + n(c, "down"))));
         all.truncate(limit);
         json!({"available": true, "total": self.conns.len(), "conns": all,
-            "proxy_up_rate": rates[0], "proxy_down_rate": rates[1], "direct_up_rate": rates[2], "direct_down_rate": rates[3]})
+            "history": self.history,
+            "proxy_up_rate": self.rated.then_some(rates[0]), "proxy_down_rate": self.rated.then_some(rates[1]),
+            "direct_up_rate": self.rated.then_some(rates[2]), "direct_down_rate": self.rated.then_some(rates[3])})
     }
 
     pub fn report(&self, window: &str, now: u64) -> Value {
@@ -251,14 +286,14 @@ impl Sampler {
         let new_day = self.stored / 86400 != now / 86400;
         self.stored = now;
         let today = now / 86400;
-        let mut text: String = self.hours.iter().map(|(h, b)| b.line(*h)).collect();
+        let mut text: String = self.hours.iter().map(|(h, b)| b.line(*h, KEYS + 1)).collect();
         if let Some(b) = self.days.get(&today) {
-            text.push_str(&b.line(today).replacen('{', "{\"day\":true,", 1));
+            text.push_str(&b.line(today, KEYS + 1).replacen('{', "{\"day\":true,", 1));
         }
         write(host, TODAY, &text);
         // finished days survive a restart of the router
         if new_day {
-            let done: String = self.days.range(..today).map(|(d, b)| b.line(*d)).collect();
+            let done: String = self.days.range(..today).map(|(d, b)| b.line(*d, DAY_KEYS)).collect();
             if !done.is_empty() {
                 write(host, DAYS, &done);
             }
