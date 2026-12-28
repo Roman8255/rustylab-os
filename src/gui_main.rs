@@ -12,8 +12,9 @@ mod widgets;
 use egui::{pos2, vec2, Align2, Color32, FontId, Rect, Sense, Stroke, UiBuilder};
 use icons::Icon;
 use sim::Sim;
+use clock::Instant;
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::Arc;
-use std::time::Instant;
 use theme::pal;
 use widgets::*;
 
@@ -150,6 +151,9 @@ pub struct State {
     pub auto_status: String,
     /// Show the made-up sample home. Off: only real data.
     pub sample: bool,
+    /// This is the console in a browser, handed out by the router's agent: it belongs to that
+    /// router and has only the pages that work there (see `pages::router::available`).
+    pub web: bool,
     pub rail_open: bool,
     pub traffic: pages::traffic::TrafficState,
 }
@@ -167,7 +171,7 @@ impl Default for State {
             docker_filter: String::new(), conn_query: String::new(),
             ow_url: "http://192.168.1.1".into(), ow_user: "root".into(), ow_pass: String::new(), ow_dev: String::new(),
             ow_status: "Not connected.".into(), ow_connect: None, ow_ok: None, cmds: Vec::new(), rail_open: false, traffic: Default::default(),
-            rt_kind: 0, rt_host: "192.168.1.1".into(), rt_user: String::new(), rt_pass: String::new(), rt_connect: None, rt: None, auto_connect: None, auto_status: String::new(), sample: false,
+            rt_kind: 0, rt_host: "192.168.1.1".into(), rt_user: String::new(), rt_pass: String::new(), rt_connect: None, rt: None, auto_connect: None, auto_status: String::new(), sample: false, web: false,
         }
     }
 }
@@ -305,9 +309,13 @@ struct App {
     shot: Option<std::path::PathBuf>,
     shot_requested: bool,
     worker: Option<openwrt::Worker>,
+    /// The clock of the router agent, when it tells it.
+    router_clock: clock::Elsewhere,
     /// News from a speed test on this computer.
     speed_rx: Option<std::sync::mpsc::Receiver<speedtest::Event>>,
+    #[cfg(not(target_arch = "wasm32"))]
     other: Option<connect::worker::Worker>,
+    #[cfg(not(target_arch = "wasm32"))]
     detecting: Option<std::sync::mpsc::Receiver<Result<connect::detect::Found, String>>>,
     held: Held,
     watch: watch::Watch,
@@ -317,6 +325,16 @@ struct App {
 }
 
 impl App {
+    /// In a browser: connected to the agent that handed out the page, nothing else to set up.
+    #[cfg(target_arch = "wasm32")]
+    fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        let st = State { web: true, lang: webapp::start::language(), theme_pref: 0, rt_kind: 1, ow_connect: Some(true), ..State::default() };
+        theme::apply_choice(&cc.egui_ctx, st.theme_pref);
+        i18n::set(st.lang);
+        App::with_state(st)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     fn new(cc: &eframe::CreationContext<'_>, shot: Option<std::path::PathBuf>) -> Self {
         let args: Vec<String> = std::env::args().collect();
         let env = |name: &str| std::env::var(name).ok();
@@ -347,8 +365,12 @@ impl App {
 
     fn with_state(st: State) -> Self {
         App {
-            sample_sim: Sim::new(), sim: Sim::empty(), st, last: Instant::now(), frame: 0, shot: None, shot_requested: false, worker: None,
-            memory: Default::default(), speed_rx: None, other: None, detecting: None, held: Held::default(), watch: Default::default(), store: None,
+            sample_sim: Sim::new(), sim: Sim::empty(), st, last: Instant::now(), frame: 0, shot: None, shot_requested: false, worker: None, router_clock: Default::default(),
+            memory: Default::default(), speed_rx: None, held: Held::default(), watch: Default::default(), store: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            other: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            detecting: None,
         }
     }
 
@@ -364,6 +386,19 @@ impl App {
         self.st.traffic.router_changed();
     }
 
+    /// Ends the connection to a router that is not OpenWrt.
+    fn drop_other(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        { self.other = None; }
+    }
+
+    fn has_other(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        return self.other.is_some();
+        #[cfg(target_arch = "wasm32")]
+        false
+    }
+
     /// Takes in an answer of the router. While paused the screen keeps what it shows and the
     /// newest reading waits; only the very first one is shown, it is what the user waits for.
     fn receive(&mut self, answer: Result<Reading, String>, at: Instant, now: f64) {
@@ -375,7 +410,7 @@ impl App {
             // the screen keeps saying why; only the asking stops
             Err(e) => if self.memory.failed(&mut self.st, e) {
                 self.worker = None;
-                self.other = None;
+                self.drop_other();
             },
         }
         let Some((_, live)) = &mut self.st.rt else { return };
@@ -405,7 +440,7 @@ impl App {
                 if let Some(c) = &snap.containers { self.sim.adopt_containers(c); }
                 let real = match &mut self.sim.real {
                     Some(real) => { real.update(*snap, at); real }
-                    None => self.sim.real.insert(openwrt::Real::new(*snap)),
+                    None => self.sim.real.insert(openwrt::Real::read_at(*snap, at)),
                 };
                 pages::router::from_openwrt(&real.snap)
             }
@@ -435,6 +470,12 @@ impl App {
         if let (Some(text), false) = (watch::message(&news, &self.st.notify), self.st.sample) { self.st.notify_toast(now, text); }
     }
 
+    #[cfg(target_arch = "wasm32")]
+    fn speed_test_here(&mut self, _: &egui::Context) {
+        self.st.speed = SpeedPhase::Failed(i18n::tr("The connected router cannot run the test."));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     fn speed_test_here(&mut self, ctx: &egui::Context) {
         let (tx, rx) = std::sync::mpsc::channel();
         let ctx = ctx.clone();
@@ -456,7 +497,7 @@ impl App {
                     w.send(openwrt::Cmd::SpeedTest);
                     self.st.speed = SpeedPhase::Running { router: true, part: speedtest::Part::Latency, live: None };
                 }
-                (_, 1) if self.other.is_some() && !self.st.sample => self.st.speed = SpeedPhase::Failed(i18n::tr("The connected router cannot run the test.")),
+                (_, 1) if self.has_other() && !self.st.sample => self.st.speed = SpeedPhase::Failed(i18n::tr("The connected router cannot run the test.")),
                 (_, 1) => self.st.speed = SpeedPhase::Failed(i18n::tr("Connect a router in Settings first.")),
                 _ => self.speed_test_here(ctx),
             }
@@ -465,6 +506,7 @@ impl App {
         for e in news { self.st.on_speed(e); }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn auto_link(&mut self, ctx: &egui::Context) {
         match self.st.auto_connect.take() {
             Some(true) => {
@@ -488,6 +530,7 @@ impl App {
         self.connect_found(found);
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn connect_found(&mut self, found: Result<connect::detect::Found, String>) {
         use connect::detect::Found;
         match found {
@@ -514,6 +557,7 @@ impl App {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn other_link(&mut self, ctx: &egui::Context) {
         match self.st.rt_connect.take() {
             Some(true) => {
@@ -550,7 +594,7 @@ impl App {
             self.st.speed = SpeedPhase::Failed(i18n::tr("The router was disconnected during the test."));
         }
         if self.st.ow_connect == Some(true) {
-            self.other = None;
+            self.drop_other();
             self.forget_router();
         }
         match self.st.ow_connect.take() {
@@ -582,7 +626,8 @@ impl App {
                     self.st.ow_status = i18n::trf("Connected to {} ({})", &[&snap.hostname, &snap.model]);
                     self.st.ow_ok = Some(true);
                     self.st.hostname = snap.hostname.clone();
-                    self.receive(Ok(Reading::OpenWrt(Box::new(snap))), Instant::now(), now_t);
+                    let at = self.router_clock.at(snap.taken_ms, Instant::now());
+                    self.receive(Ok(Reading::OpenWrt(Box::new(snap))), at, now_t);
                     // a new reading of the WAN counters shows what a test on the router moves
                     if let Some(rate) = self.sim.real.as_ref().map(|r| r.rate) { self.st.trace_router(rate.0, rate.1); }
                 }
@@ -624,8 +669,11 @@ impl App {
         }
         self.show_held();
         self.memory.poll(&mut self.st);
-        self.auto_link(ctx);
-        self.other_link(ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.auto_link(ctx);
+            self.other_link(ctx);
+        }
         self.router_link(ctx);
         self.speed_test(ctx);
         // drains the agent link and feeds sample traffic even while another page is open
@@ -726,14 +774,19 @@ impl App {
             }
             let on = st.module == *m;
             // a page without data is grey and cannot be opened
-            let off = (!pages::router::available(sim, st, *m)).then_some(if st.rt.is_some() { "Your router does not provide data for this page." } else { "No router connected" });
+            let off = (!pages::router::available(sim, st, *m)).then_some(if st.web { "This page is not in the browser yet." } else if st.rt.is_some() { "Your router does not provide data for this page." } else { "No router connected" });
             if row(ui, m.name(), m.icon(), m.name(), on, off, y) {
                 st.module = *m;
             }
             y += 38.0;
         }
         let on = st.module == Module::Settings;
-        if row(ui, "settings_btn", Icon::Gear, "Gateway settings", on, None, r.bottom() - 54.0) {
+        if st.web {
+            // it has the pages that are not here yet
+            if row(ui, "light_btn", Icon::Globe, "Light page", false, None, r.bottom() - 54.0) {
+                ui.ctx().open_url(egui::OpenUrl::same_tab("/light"));
+            }
+        } else if row(ui, "settings_btn", Icon::Gear, "Gateway settings", on, None, r.bottom() - 54.0) {
             st.module = Module::Settings;
         }
     }
@@ -797,6 +850,7 @@ impl eframe::App for App {
             self.st.cmds.clear();
         }
 
+        #[cfg(not(target_arch = "wasm32"))]
         if let Some(path) = self.shot.clone() {
             // with a router, wait for its first answer so the picture does not show "Connecting…"
             let router_answered = self.worker.is_none() || self.st.ow_ok.is_some();
@@ -822,6 +876,7 @@ pub fn draw_frame(ctx: &egui::Context, input: egui::RawInput, add: impl FnMut(&m
     out
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn save_png(path: &std::path::Path, img: &Arc<egui::ColorImage>) {
     if let Some(dir) = path.parent() { let _ = std::fs::create_dir_all(dir); }
     let [w, h] = img.resolution();
@@ -832,6 +887,12 @@ fn save_png(path: &std::path::Path, img: &Arc<egui::ColorImage>) {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+fn main() {
+    webapp::start::run(|cc| Box::new(App::new(cc)));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--probe") {
@@ -923,6 +984,35 @@ mod tests {
                         egui::CentralPanel::default().show(ui, |ui| pages::show(ui, &mut sim, &mut st));
                     });
                 }
+            }
+        }
+    }
+
+    /// In a browser only the pages that work there can be opened, and nothing leads to the
+    /// settings: the console belongs to the router it came from.
+    #[test]
+    fn the_browser_console_has_only_its_own_pages() {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx, false);
+        let mut sim = Sim::empty();
+        let snap = openwrt::Snapshot { hostname: "box".into(), leases: Some(vec![openwrt::Lease { hostname: "studio".into(), ip: "192.0.2.4".into(), mac: "02:00:00:00:00:04".into() }]), ..Default::default() };
+        let mut answered = connect::worker::Live::default();
+        answered.update(Ok(pages::router::from_openwrt(&snap)), Instant::now());
+        let mut failed = connect::worker::Live::default();
+        failed.update(Err("cannot reach the router".into()), Instant::now());
+        sim.real = Some(openwrt::Real::new(snap));
+        for live in [Default::default(), failed, answered] {
+            let shown = live.status.is_some();
+            let mut st = State { web: true, rt: Some((None, live)), ..State::default() };
+            for m in Module::ALL {
+                st.go(m, 0);
+                pages::router::leave_empty_page(&sim, &mut st);
+                assert_eq!(st.module, Module::Overview, "{m:?}");
+            }
+            let text = texts(&mut sim, &mut st);
+            assert!(!text.contains("Settings") && text.contains("studio") == shown, "{text}");
+            for item in search::items(&sim, &st) {
+                assert!(matches!(item.action, search::Action::Page(Module::Overview, _) | search::Action::ToggleTheme | search::Action::ToggleLive), "{:?}", item.action);
             }
         }
     }

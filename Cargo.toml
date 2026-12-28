@@ -13,9 +13,12 @@ gui = ["dep:eframe", "dep:egui", "dep:image", "dep:security-framework", "dep:win
 
 [dependencies]
 serde_json = "1"
-ureq = { version = "3.6.0", default-features = false, features = ["json"] }
 eframe = { version = "0.38.1", default-features = false, features = ["clipboard", "default_fonts", "glow", "x11", "wayland"], optional = true }
 egui = { version = "0.38.1", optional = true }
+
+# not in the browser build: files, sockets and the sign-in of other routers
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+ureq = { version = "3.6.0", default-features = false, features = ["json"] }
 image = { version = "0.25", default-features = false, features = ["png"], optional = true }
 aes = "0.8"
 cbc = { version = "0.1", features = ["alloc"] }
@@ -23,6 +26,14 @@ md-5 = "0.10"
 base64 = "0.22"
 num-bigint = "0.4"
 getrandom = "0.4"
+
+# the window app in a browser (`scripts/build-web.sh`)
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = "0.3"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["AbortSignal", "Document", "Element", "Headers", "HtmlCanvasElement", "Navigator", "RequestInit", "Response", "Window"] }
+web-time = "1.1"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = { version = "3", optional = true }
@@ -35,4 +46,14 @@ opt-level = "s"
 lto = true
 codegen-units = 1
 strip = true
+panic = "abort"
+
+# The window app for the browser: small before fast, it is sent to every new visitor.
+[profile.web]
+inherits = "release"
+opt-level = "s"
+lto = true
+codegen-units = 1
+# not `strip`: wasm-bindgen reads the used features there and removes the names itself
+strip = "debuginfo"
 panic = "abort"

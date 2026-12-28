@@ -4,12 +4,14 @@
 //! does not report stays `None`: it must never be shown as a real zero.
 //! Try one against a real router with `--probe <kind> <address> [--user name]`,
 //! password in `RUSTYLAB_ROUTER_PASS`.
-pub mod detect;
-pub mod huawei;
-pub mod huawei_ont;
-pub mod snmp;
-pub mod tplink;
-pub mod upnp;
+native! {
+    pub mod detect;
+    pub mod huawei;
+    pub mod huawei_ont;
+    pub mod snmp;
+    pub mod tplink;
+    pub mod upnp;
+}
 // the agent has no window to poll for
 #[cfg(feature = "gui")]
 pub mod worker;
@@ -82,6 +84,7 @@ pub trait Connector: Send {
     fn poll(&mut self) -> Result<Status, String>;
 }
 
+native! {
 /// Checks the settings only. The router is first asked, and signed in to, by `poll`, so a router
 /// that is off at the start is found later.
 pub fn connect(kind: Kind, config: &Config) -> Result<Box<dyn Connector>, String> {
@@ -120,6 +123,8 @@ pub fn probe(args: &[String]) -> Result<String, String> {
     let status = connect(kind, &Config { host, user, password })?.poll()?;
     Ok(format!("{status:#?}"))
 }
+
+} // native
 
 #[cfg(test)]
 pub(crate) mod tests {

@@ -1,11 +1,15 @@
 //! The window app's link to a router agent that captures for it. Plain HTTP, own thread.
 use super::capture::Preset;
-use super::{pcap, RawPacket};
-use serde_json::{json, Value};
-use std::io::Read;
+use super::RawPacket;
 use std::net::Ipv6Addr;
-use std::sync::mpsc::{self, RecvTimeoutError};
-use std::time::Duration;
+use std::sync::mpsc;
+native! {
+    use super::pcap;
+    use serde_json::{json, Value};
+    use std::io::Read;
+    use std::sync::mpsc::RecvTimeoutError;
+    use std::time::Duration;
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum RemoteCmd { Start(Preset), Stop, Clear }
@@ -32,6 +36,7 @@ pub struct Remote {
     tx: mpsc::Sender<RemoteCmd>,
 }
 
+native! {
 const POLL: Duration = Duration::from_secs(1);
 /// Packets asked for at once. With the agent's 1600-byte snap length the answer stays
 /// well below `MAX_PCAP`.
@@ -39,7 +44,17 @@ const BATCH: usize = 2000;
 const MAX_PCAP: u64 = 4 << 20;
 const MAX_JSON: u64 = 64 << 10;
 
+} // native
+
 impl Remote {
+    /// The browser has no threads; capture there is not built yet.
+    #[cfg(target_arch = "wasm32")]
+    pub fn start(_url: String, _password: String, _repaint: impl Fn() + Send + 'static) -> Remote {
+        let ((tx, _), (_, rx)) = (mpsc::channel(), mpsc::channel());
+        Remote { rx, tx }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn start(url: String, password: String, repaint: impl Fn() + Send + 'static) -> Remote {
         let (tx, cmd_rx) = mpsc::channel();
         // bounded: if nobody reads, the thread waits instead of piling up packets
@@ -65,6 +80,7 @@ impl Remote {
     }
 }
 
+native! {
 /// `192.168.1.1` -> `http://192.168.1.1:4180`; a written `http://` address is kept.
 fn base_url(url: &str) -> Result<String, String> {
     let url = url.trim().trim_end_matches('/');
@@ -203,6 +219,8 @@ impl Link {
         }
     }
 }
+
+} // native
 
 #[cfg(test)]
 mod tests {

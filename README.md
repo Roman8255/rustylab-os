@@ -194,6 +194,7 @@ Everything above has a short script in `scripts/` (and a `make` name — run `ma
 | `scripts/run.sh [options]` | Start the window app |
 | `scripts/demo.sh` | Window app + pretend router; the pretend router stops when you close the window |
 | `scripts/build.sh [app\|agent\|all]` | Build the window app and/or the small router agent |
+| `scripts/build-web.sh [folder]` | Build the window app for the browser → `dist/web`; the agent serves it from `/usr/share/rustylab/web/` (so far only Overview, see `docs/WEB-UI.md`) |
 | `scripts/test.sh [--docker]` | All tests (window app and agent), optionally inside Docker |
 | `scripts/e2e-capture.sh` | Packet capture with a real `tcpdump` in a Linux container (needs Docker) |
 | `scripts/start-agent.sh [listen] [password]` / `stop-agent.sh` | Router agent in the background (default `127.0.0.1:4180`; a network address needs a password) |

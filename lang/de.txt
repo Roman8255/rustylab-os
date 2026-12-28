@@ -703,3 +703,5 @@ This network is off. => Dieses Netzwerk ist aus.
 Connected devices and their signal need the package rpcd-mod-iwinfo on the router. => Für verbundene Geräte und ihr Signal braucht der Router das Paket rpcd-mod-iwinfo.
 Link rate up => Verbindungsrate hoch
 Link rate down => Verbindungsrate runter
+Light page => Einfache Seite
+This page is not in the browser yet. => Diese Seite gibt es im Browser noch nicht.

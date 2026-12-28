@@ -2,12 +2,13 @@
 //!
 //! Only what the user changed is written, one value at a time. Start options and `RUSTYLAB_*`
 //! variables therefore never end up in the file. Passwords are never written.
+use crate::clock::Instant;
 use crate::{connect, i18n, State};
 use serde_json::{json, Map, Value};
 use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 const FILE: &str = "settings.json";
 const VERSION: u64 = 1;

@@ -1,10 +1,11 @@
 # Short names for the scripts in scripts/. Run `make help`.
-.PHONY: help bundle-macos run demo build build-app build-agent test test-docker test-capture start-agent stop-agent start-mock stop-mock status screenshot screenshots docker-test docker-shot docker-agent docker-openwrt openwrt-up package-router package-openwrt test-package allow-speed-test virus-scan translate clean
+.PHONY: help bundle-macos run demo build build-app build-agent build-web test test-docker test-capture start-agent stop-agent start-mock stop-mock status screenshot screenshots docker-test docker-shot docker-agent docker-openwrt openwrt-up package-router package-openwrt test-package allow-speed-test virus-scan translate clean
 
 help:
 	@echo "make run             window app"
 	@echo "make demo            window app + pretend router (everything works without hardware)"
 	@echo "make build           build window app and router agent"
+	@echo "make build-web       window app for the browser (WebAssembly) -> dist/web"
 	@echo "make test            all tests"
 	@echo "make test-docker     all tests inside Docker"
 	@echo "make test-capture    packet capture with a real tcpdump (Docker)"
@@ -31,6 +32,7 @@ demo:           ; @scripts/demo.sh
 build:          ; @scripts/build.sh all
 build-app:      ; @scripts/build.sh app
 build-agent:    ; @scripts/build.sh agent
+build-web:      ; @scripts/build-web.sh
 test:           ; @scripts/test.sh
 test-docker:    ; @scripts/test.sh --docker
 test-capture:   ; @scripts/e2e-capture.sh

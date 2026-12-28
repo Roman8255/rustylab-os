@@ -19,6 +19,16 @@ pub(super) const READ_TIME: Duration = Duration::from_secs(10);
 /// each piece of it within `WRITE_STALL`.
 const WRITE_TIME: Duration = Duration::from_secs(60);
 const WRITE_STALL: Duration = Duration::from_secs(10);
+/// The console is a few megabytes and also has to get through a weak Wi-Fi.
+const FILE_TIME: Duration = Duration::from_secs(300);
+
+/// What a page may run: scripts only as files of our own.
+const SCRIPTS: &str = "'self'";
+/// The console besides needs WebAssembly. This does not allow `eval` of text.
+const SCRIPTS_AND_WASM: &str = "'self' 'wasm-unsafe-eval'";
+const NOT_KEPT: &str = "no-store";
+/// For addresses that carry a version: another content has another address.
+const KEPT: &str = "private, max-age=31536000, immutable";
 const MAX_BODY: usize = 8192;
 
 pub(super) struct Request {
@@ -156,15 +166,28 @@ pub(super) fn same_origin(origin: Option<&str>, host: Option<&str>) -> bool {
 }
 
 fn head(code: u16, ctype: &str, len: usize, extra: &str) -> String {
+    head_with(code, ctype, len as u64, extra, NOT_KEPT, SCRIPTS)
+}
+
+fn head_with(code: u16, ctype: &str, len: u64, extra: &str, cache: &str, scripts: &str) -> String {
     let reason = match code { 200 => "OK", 400 => "Bad Request", 401 => "Unauthorized", 403 => "Forbidden", 404 => "Not Found", 415 => "Unsupported Media Type", 429 => "Too Many Requests", 500 => "Internal Server Error", 503 => "Service Unavailable", _ => "Error" };
     format!(
-        "HTTP/1.1 {code} {reason}\r\nContent-Type: {ctype}\r\nContent-Length: {len}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nContent-Security-Policy: default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:\r\nConnection: close\r\n{extra}\r\n"
+        "HTTP/1.1 {code} {reason}\r\nContent-Type: {ctype}\r\nContent-Length: {len}\r\nCache-Control: {cache}\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nContent-Security-Policy: default-src 'self'; style-src 'self' 'unsafe-inline'; script-src {scripts}; img-src 'self' data:\r\nConnection: close\r\n{extra}\r\n"
     )
 }
 
 pub(super) fn respond(stream: &TcpStream, code: u16, ctype: &str, body: &[u8], extra: &str) {
     let mut s = Until { stream, end: Instant::now() + WRITE_TIME, stall: WRITE_STALL };
     let _ = s.write_all(head(code, ctype, body.len(), extra).as_bytes()).and_then(|()| s.write_all(body));
+}
+
+/// A file of the console, sent piece by piece: it is never whole in the memory of the router.
+pub(super) fn respond_file(stream: &TcpStream, ctype: &str, file: std::fs::File, len: u64, zipped: bool, keep: bool) {
+    let mut s = Until { stream, end: Instant::now() + FILE_TIME, stall: WRITE_STALL };
+    let extra = if zipped { "Content-Encoding: gzip\r\n" } else { "" };
+    let head = head_with(200, ctype, len, extra, if keep { KEPT } else { NOT_KEPT }, SCRIPTS_AND_WASM);
+    // a file that is being replaced ends the connection early, which the browser notices
+    let _ = s.write_all(head.as_bytes()).and_then(|()| std::io::copy(&mut file.take(len), &mut s));
 }
 
 /// Turns a connection away without reading it and without waiting for it.

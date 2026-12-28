@@ -52,7 +52,7 @@ pub fn problem(ui: &mut Ui, live: &Live) {
 }
 
 /// Fills the place of the data while there is none. True: open the settings.
-fn no_reading(ui: &mut Ui, live: &Live) -> bool {
+fn no_reading(ui: &mut Ui, live: &Live, web: bool) -> bool {
     let p = pal(ui);
     let Link::Failed(why) = link_state(live) else {
         muted(ui, "Waiting for the first reading…");
@@ -61,6 +61,10 @@ fn no_reading(ui: &mut Ui, live: &Live) -> bool {
     ui.label(rt("Could not connect to the router", 16.0, p.ink).strong());
     ui.add_space(4.0);
     ui.label(raw(super::messages::error(why), 13.0, p.bad));
+    // the page came from the router itself: there is nothing to set up
+    if web {
+        return false;
+    }
     ui.add_space(4.0);
     muted(ui, "Check the address, user and password in Settings.");
     ui.add_space(10.0);
@@ -127,6 +131,9 @@ pub fn from_openwrt(s: &Snapshot) -> Status {
 /// Whether a page has something to show. The menu greys out the ones that do not.
 /// Before the first reading, pages the router may still fill stay open.
 pub fn available(sim: &Sim, st: &State, m: Module) -> bool {
+    if st.web {
+        return m == Module::Overview;
+    }
     // the speed test measures from this computer when no router can; the traffic inspector
     // opens capture files and connects to the agent by itself
     if st.sample || matches!(m, Module::Overview | Module::Traffic | Module::Speed | Module::Settings) {
@@ -377,7 +384,7 @@ fn dashboard(ui: &mut Ui, sim: &Sim, st: &mut State) {
     let p = pal(ui);
     let t = ui.ctx().input(|i| i.time);
     let Some((kind, live)) = &st.rt else { return };
-    let kind = *kind;
+    let (kind, web) = (*kind, st.web);
     let snap = if kind.is_none() { sim.real.as_ref().map(|r| &r.snap) } else { None };
     let empty = Status::default();
     let s = live.status.as_ref().unwrap_or(&empty);
@@ -414,7 +421,7 @@ fn dashboard(ui: &mut Ui, sim: &Sim, st: &mut State) {
             if kind.is_some() {
                 badge(ui, "read only", p.ink2, p.subtle);
             }
-            if link(ui, "Settings").clicked() {
+            if !web && link(ui, "Settings").clicked() {
                 *settings = true;
             }
         });
@@ -467,7 +474,7 @@ fn dashboard(ui: &mut Ui, sim: &Sim, st: &mut State) {
     let right = |ui: &mut Ui, cmds: &mut Vec<Cmd>, settings: &mut bool| {
         ui.add_space(18.0);
         if live.status.is_none() {
-            *settings |= no_reading(ui, live);
+            *settings |= no_reading(ui, live, web);
             return;
         }
         ui.horizontal_wrapped(|ui| {
@@ -551,7 +558,7 @@ pub fn show(ui: &mut Ui, sim: &mut Sim, st: &mut State) {
         return dashboard(ui, sim, st);
     }
     let Some((kind, live)) = &st.rt else { return };
-    let kind = *kind;
+    let (kind, web) = (*kind, st.web);
     let snap = if kind.is_none() { sim.real.as_ref().map(|r| &r.snap) } else { None };
     let mut cmds = Vec::new();
     let mut settings = false;
@@ -564,7 +571,7 @@ pub fn show(ui: &mut Ui, sim: &mut Sim, st: &mut State) {
             if kind.is_some() {
                 badge(ui, "read only", p.ink2, p.subtle);
             }
-            if link(ui, "Settings").clicked() {
+            if !web && link(ui, "Settings").clicked() {
                 settings = true;
             }
             if live.status.is_some() {
@@ -576,7 +583,7 @@ pub fn show(ui: &mut Ui, sim: &mut Sim, st: &mut State) {
         });
         let Link::Connected(s) = link_state(live) else {
             ui.add_space(10.0);
-            settings |= no_reading(ui, live);
+            settings |= no_reading(ui, live, web);
             return;
         };
         problem(ui, live);

@@ -1,0 +1,112 @@
+//! `openwrt::Worker` in a browser: asks the agent this page came from.
+use super::api;
+use crate::openwrt::{cmd_label, Cmd, Msg};
+use crate::speedtest::Event;
+use serde_json::Value;
+use std::cell::Cell;
+use std::rc::Rc;
+use std::sync::mpsc::{channel, Receiver, Sender};
+use wasm_bindgen::{JsCast, JsValue};
+use wasm_bindgen_futures::{spawn_local, JsFuture};
+
+/// Pause between two readings.
+const EVERY_MS: i32 = 1000;
+/// Longest wait for a reading, and for a command: restarting a service takes a while.
+const READ_MS: u32 = 8_000;
+const COMMAND_MS: u32 = 60_000;
+
+const UNREACHABLE: &str = "cannot reach the router";
+
+/// Dropping it ends the asking.
+pub struct Worker {
+    pub rx: Receiver<Msg>,
+    tx: Sender<Msg>,
+    stop: Rc<Cell<bool>>,
+    repaint: Rc<dyn Fn()>,
+}
+
+impl Worker {
+    /// The same call as on a computer. The browser signs in to the agent by itself, so neither an
+    /// address nor a password is needed, and none is used.
+    pub fn start(_url: String, _user: String, _pass: String, _wan_dev: String, repaint: impl Fn() + 'static) -> Worker {
+        let (tx, rx) = channel();
+        let (stop, repaint) = (Rc::new(Cell::new(false)), Rc::new(repaint) as Rc<dyn Fn()>);
+        let worker = Worker { rx, tx: tx.clone(), stop: stop.clone(), repaint: repaint.clone() };
+        spawn_local(async move {
+            while !stop.get() {
+                // Nothing is drawn in a hidden tab, so nobody would take the answers out.
+                if !hidden() {
+                    let answer = ask("GET", "/api/snapshot", None, READ_MS).await;
+                    let answer = answer.and_then(|v| api::snapshot(&v).ok_or_else(|| "the router's answer could not be read".into()));
+                    if tx.send(Msg::Snapshot(answer)).is_err() {
+                        break;
+                    }
+                    repaint();
+                }
+                sleep(EVERY_MS).await;
+            }
+        });
+        worker
+    }
+
+    pub fn send(&self, cmd: Cmd) {
+        let (tx, repaint) = (self.tx.clone(), self.repaint.clone());
+        spawn_local(async move {
+            let done = match api::request(&cmd) {
+                Ok((path, body)) => ask("POST", path, Some(body), COMMAND_MS).await.map(|_| "done".to_string()),
+                Err(e) => Err(e),
+            };
+            let _ = tx.send(match (cmd, done) {
+                (Cmd::SpeedTest, Err(e)) => Msg::Speed(Event::Done(Err(e))),
+                (cmd, done) => Msg::Done(cmd_label(&cmd), done),
+            });
+            repaint();
+        });
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.stop.set(true);
+    }
+}
+
+fn hidden() -> bool {
+    web_sys::window().and_then(|w| w.document()).is_some_and(|d| d.hidden())
+}
+
+async fn sleep(ms: i32) {
+    let timer = js_sys::Promise::new(&mut |done, _| {
+        if let Some(w) = web_sys::window() {
+            let _ = w.set_timeout_with_callback_and_timeout_and_arguments_0(&done, ms);
+        }
+    });
+    let _ = JsFuture::from(timer).await;
+}
+
+/// One request to the agent. `path` is always one of our own, so nothing leaves this address.
+async fn ask(method: &str, path: &str, body: Option<Value>, ms: u32) -> Result<Value, String> {
+    let (code, text) = fetch(method, path, body, ms).await.map_err(|_| UNREACHABLE.to_string())?;
+    if code != 200 {
+        return Err(api::refusal(code, &text));
+    }
+    serde_json::from_str(&text).map_err(|_| "the router's answer could not be read".into())
+}
+
+async fn fetch(method: &str, path: &str, body: Option<Value>, ms: u32) -> Result<(u16, String), JsValue> {
+    let options = web_sys::RequestInit::new();
+    options.set_method(method);
+    options.set_signal(Some(&web_sys::AbortSignal::timeout_with_u32(ms)));
+    if let Some(body) = body {
+        let headers = web_sys::Headers::new()?;
+        headers.set("Content-Type", "application/json")?;
+        options.set_headers(&headers);
+        options.set_body(&JsValue::from_str(&body.to_string()));
+    }
+    let window = web_sys::window().ok_or(JsValue::NULL)?;
+    // The whole address: a page opened as http://user:password@… may not ask for a relative one.
+    let url = window.origin() + path;
+    let answer: web_sys::Response = JsFuture::from(window.fetch_with_str_and_init(&url, &options)).await?.dyn_into()?;
+    let text = JsFuture::from(answer.text()?).await?;
+    Ok((answer.status(), text.as_string().unwrap_or_default()))
+}

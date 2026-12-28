@@ -1,9 +1,10 @@
 //! Compares the readings of the connected router and tells what happened in between.
+use crate::clock::Instant;
 use crate::connect::Client;
 use crate::i18n::trf;
 use crate::openwrt::ContainerInfo;
 use std::collections::{HashMap, HashSet};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// Places in `State::notify`.
 pub const DEVICE: usize = 0;
