@@ -234,9 +234,9 @@ fn folder_sizes(ui: &mut Ui, st: &mut State) {
     let total = result["total"].as_u64().unwrap_or(0).max(1);
     stacked(ui, entries, total);
     ui.add_space(6.0);
-    let bar = if ui.available_width() > 640.0 { 220.0 } else { 90.0 };
-    let widths = [20.0, (ui.available_width() - 24.0 - 20.0 - bar - 90.0 - 60.0).max(120.0), bar, 90.0, 60.0];
     panel(ui, |ui| {
+        let bar = if ui.available_width() > 640.0 { 220.0 } else { 90.0 };
+        let widths = [20.0, (ui.available_width() - 24.0 - 20.0 - bar - 90.0 - 60.0).max(120.0), bar, 90.0, 60.0];
         for (i, e) in entries.iter().enumerate() {
             let bytes = e["bytes"].as_u64().unwrap_or(0);
             let part = bytes as f32 / total as f32;
@@ -424,9 +424,9 @@ pub(super) fn smart(ui: &mut Ui, st: &mut State) {
         &[("name", "Attribute", 0.0), ("raw", "Raw", 180.0)]
     };
     let fixed: f32 = columns.iter().map(|c| c.2).sum();
-    let widths: Vec<f32> = columns.iter().map(|c| if c.2 > 0.0 { c.2 } else { (ui.available_width() - 24.0 - fixed).max(180.0) }).collect();
-    let header: Vec<(&str, f32)> = columns.iter().zip(&widths).map(|(c, w)| (c.1, *w)).collect();
     panel(ui, |ui| {
+        let widths: Vec<f32> = columns.iter().map(|c| if c.2 > 0.0 { c.2 } else { (ui.available_width() - 24.0 - fixed).max(180.0) }).collect();
+        let header: Vec<(&str, f32)> = columns.iter().zip(&widths).map(|(c, w)| (c.1, *w)).collect();
         table_header(ui, &header);
         for (i, a) in attrs.iter().enumerate() {
             let color = if a["failed"] == true { p.bad } else { p.ink };
