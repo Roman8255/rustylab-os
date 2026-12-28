@@ -1663,3 +1663,6 @@ Results: {} => Výsledky: {}
 Last => Poslední
 Mode => Režim
 Target => Cíl
+Ports: {} => Porty: {}
+Security & controls => Zabezpečení a řízení
+Services & system => Služby a systém
