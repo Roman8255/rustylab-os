@@ -151,7 +151,7 @@ pub(super) fn internet(ui: &mut Ui, snap: Option<&Snapshot>) {
         ui.label(raw(label, 12.0, p.ink2));
         ui.label(raw(share(d.up, d.known), 12.0, if d.up == d.known { p.ok } else { p.warn }));
     });
-    ui.with_layout(Layout::top_down(egui::Align::Max), |ui| muted(ui, &trf("Reconnected {} times", &[&d.reconnects.to_string()])));
+    ui.with_layout(Layout::top_down(egui::Align::Max), |ui| muted(ui, &trf("Link drops: {}", &[&d.reconnects.to_string()])));
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 6.0), Sense::hover());
     let w = (r.width() - 3.0 * 23.0) / 24.0;
     for (i, hour) in d.hours.iter().enumerate() {

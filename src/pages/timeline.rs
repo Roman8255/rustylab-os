@@ -92,10 +92,13 @@ fn mbps(bytes: Option<u64>, step_s: u32) -> Option<f32> {
     Some(bytes? as f32 * 8.0 / step_s as f32 / 1.0e6)
 }
 
+/// The history is fetched about once a minute, so the newest step can be that much older.
+const REFETCH: u64 = 90;
+
 /// The step that covers the moment `ago` seconds back, or the newest one when it is that close.
 fn at(h: &History, ago: u64) -> Option<&Step> {
     let step = u64::from(h.step_s);
-    h.steps.iter().find(|s| ago >= s.age_s && ago < s.age_s + step).or_else(|| h.steps.last().filter(|s| ago < s.age_s && s.age_s - ago <= step))
+    h.steps.iter().find(|s| ago >= s.age_s && ago < s.age_s + step).or_else(|| h.steps.last().filter(|s| ago < s.age_s && s.age_s - ago <= step + REFETCH))
 }
 
 /// The last day of a connected router: its traffic and the times the line was down.
@@ -137,6 +140,13 @@ pub fn real(ui: &mut Ui, sim: &Sim, st: &mut State) {
                 ui.painter().rect_filled(Rect::from_min_max(pos2(x, mid), pos2(x + 2.0, mid + half * (d / top))), 0.0, p.down);
             }
         }
+        if let Some(pt) = resp.hover_pos() {
+            let ago = (((r.right() - pt.x) / r.width()).clamp(0.0, 1.0) as f64 * DAY as f64) as u64;
+            let [up, down] = at(h, ago).map_or([None, None], speeds);
+            chart_marker(ui.painter(), ui, pt.x, r);
+            let then = crate::clock::SystemTime::now().checked_sub(std::time::Duration::from_secs(ago));
+            chart_tip(ui, then.and_then(wall_clock), ago, up, down);
+        }
         let x = r.left() + r.width() * st.tl_pos;
         ui.painter().line_segment([pos2(x, r.top()), pos2(x, r.bottom())], Stroke::new(2.0, p.ink));
         ui.painter().circle_filled(pos2(x, r.top()), 5.0, p.ink);
@@ -148,7 +158,7 @@ pub fn real(ui: &mut Ui, sim: &Sim, st: &mut State) {
         let chosen = at(h, ago);
         ui.add_space(8.0);
         ui.horizontal(|ui| {
-            let when = if ago < u64::from(h.step_s) { tr("Now") } else { trf("{} ago", &[&span(ago)]) };
+            let when = if ago < u64::from(h.step_s) { tr("Latest reading") } else { trf("{} ago", &[&span(ago)]) };
             ui.label(raw(when, 16.0, p.ink).strong());
             let [up, down] = chosen.map_or([None, None], speeds);
             if up.is_none() && down.is_none() {
@@ -158,8 +168,8 @@ pub fn real(ui: &mut Ui, sim: &Sim, st: &mut State) {
                 rl(ui, format!("↓ {}", super::router_devices::rate(down)), 13.5, p.down);
             }
             match chosen.and_then(|s| s.up) {
-                Some(true) => { ui.label(rt("Internet connection up", 13.0, p.ok)); }
-                Some(false) => { ui.label(rt("Internet connection down", 13.0, p.bad)); }
+                Some(true) => { ui.label(rt("Link up", 13.0, p.ok)); }
+                Some(false) => { ui.label(rt("Link dropped", 13.0, p.bad)); }
                 None => {}
             }
         });
@@ -179,11 +189,8 @@ pub fn real(ui: &mut Ui, sim: &Sim, st: &mut State) {
             ui.horizontal(|ui| {
                 ui.set_min_height(28.0);
                 dot(ui, p.bad);
-                let text = if ended < u64::from(h.step_s) {
-                    trf("Internet connection down for about {}", &[&span(long)])
-                } else {
-                    trf("Internet was down for about {}, until {} ago", &[&span(long), &span(ended)])
-                };
+                // one dropped reading marks its whole step, so the length is only an upper bound
+                let text = trf("Link was down for at most {}, until {} ago", &[&span(long), &span(ended)]);
                 ui.label(raw(text, 13.0, p.ink));
             });
             hline(ui);

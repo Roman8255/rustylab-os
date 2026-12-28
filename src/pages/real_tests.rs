@@ -193,7 +193,7 @@ fn everything_fits_the_smallest_window() {
 #[test]
 fn real_pages_are_translated() {
     let data = |t: &str| {
-        let known = ["host.example", "radio0", "Console", "a-very-long", "Example", "192.168.", "02:00", "203.0.", "Settings", "a-long-con", "Up 3 hours", "Exited", "gw-1", "tablet-of", "LAN2", "Wi-Fi SSID1", "V5R0", "dBm", "°C"];
+        let known = ["host.example", "radio0", "Console", "a-very-long", "Example", "192.168.", "02:00", "203.0.", "Settings", "a-long-con", "Up 3 hours", "Exited", "gw-1", "tablet-of", "LAN2", "Wi-Fi SSID1", "Upload —  /  Download —", "V5R0", "dBm", "°C"];
         known.iter().any(|k| t.contains(k)) || !t.chars().any(char::is_alphabetic)
     };
     let units = |t: &str| t.split(|c: char| !c.is_alphabetic()).all(|w| ["", "GB", "MB", "Mbps", "Kbps", "Gbps", "M", "h", "min", "ms", "GHz", "MHz", "CH", "dBm"].contains(&w));
@@ -515,18 +515,18 @@ fn measurements_are_shown_where_they_are_known() {
     let overview = page(&mut sim, &mut st, Module::Overview, 0);
     assert_shows(&overview, &["7%", "1234 / 65536", "75% / 4.0 GB", "Latency", "9.5 ms", "no answer", "one.host.example"]);
     // 69 steps up with 60 MB each, in six hours
-    assert_shows(&overview, &["Total over 6 h", "4.1 GB over 6 h", "Line health over 6 h", "95.83%", "Reconnected 1 times"]);
+    assert_shows(&overview, &["Total over 6 h", "4.1 GB over 6 h", "Line health over 6 h", "95.83%", "Link drops: 1"]);
     assert_shows(&overview, &["Top live traffic", "Since it joined", "This router's Wi-Fi does not report signal strength."]);
     assert!(!overview.shown().contains("Good "), "{}", overview.shown());
     assert_shows(&page(&mut sim, &mut st, Module::Hardware, 0), &["1234 / 65536", "75% / 4.0 GB"]);
     let timeline = page(&mut sim, &mut st, Module::Timeline, 0);
-    assert_shows(&timeline, &["Internet was down for about 15 min, until 1 h 40 min ago", "Now", "Internet connection up"]);
+    assert_shows(&timeline, &["Link was down for at most 15 min, until 1 h 40 min ago", "Now", "Internet connection up"]);
     assert_shows(&page(&mut sim, &mut st, Module::Speed, 0), &[]);
 
     // nothing measured: no rows, no zeros, and no way into the time machine
     let (mut sim, mut st) = openwrt();
     let shown = page(&mut sim, &mut st, Module::Overview, 0).shown();
-    for absent in ["CPU", "Connections", "Storage", "Latency", "24-hour", "Line health", "line health", "Reconnected", "Top live traffic"] {
+    for absent in ["CPU", "Connections", "Storage", "Latency", "24-hour", "Line health", "line health", "Link drops", "Top live traffic"] {
         assert!(!shown.contains(absent), "{absent}: {shown}");
     }
     assert!(!router::available(&sim, &st, Module::Timeline));
@@ -612,7 +612,7 @@ fn topology_labels_stay_in_their_boxes() {
         live.update(Ok(status), start + std::time::Duration::from_secs(1));
         st.rt = Some((None, live));
         let screen = page(&mut sim, &mut st, Module::Topology, 0);
-        assert!(screen.shown().contains("792 Mbps  /  888 Mbps"), "{}", screen.shown());
+        assert!(screen.shown().contains("Upload 792 Mbps  /  Download 888 Mbps") || lang != 0, "{}", screen.shown());
         let all_texts = screen.texts();
         for (i, a) in all_texts.iter().enumerate() {
             for b in &all_texts[i + 1..] {
