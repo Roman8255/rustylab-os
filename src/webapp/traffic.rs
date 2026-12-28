@@ -65,7 +65,7 @@ async fn fetch(path: &str, post: Option<Value>, max: u64) -> Result<(u16, Option
 }
 
 async fn command(cmd: RemoteCmd) -> Result<(), String> {
-    let Some(body) = remote::command_body(cmd) else { return Ok(()) };
+    let body = remote::command_body(cmd);
     // an agent without presets would ignore them and capture everything
     if matches!(cmd, RemoteCmd::Start(p) if p != Preset::All) && ask("/api/traffic/status", None, MAX_JSON).await?.json()?["preset"].is_null() {
         return Err(remote::TOO_OLD.into());
@@ -131,19 +131,6 @@ pub fn run(cmds: Receiver<RemoteCmd>, out: SyncSender<RemoteMsg>, repaint: impl 
         let (mut wait, mut waited) = (0, 0);
         loop {
             match cmds.try_recv() {
-                Ok(RemoteCmd::Table) => {
-                    let read = ask("/api/traffic/flows", None, MAX_JSON).await.and_then(|a| a.json());
-                    let table = match read {
-                        Ok(v) => remote::table(&v),
-                        Err(e) => Some(Err(e)),
-                    };
-                    if let Some(table) = table {
-                        if !link.send(RemoteMsg::Table(table)).await {
-                            return;
-                        }
-                    }
-                    continue;
-                }
                 Ok(cmd) => {
                     if let Err(e) = command(cmd).await {
                         if !link.send(RemoteMsg::Refused(e)).await {

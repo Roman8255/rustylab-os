@@ -7,6 +7,7 @@ use crate::speedtest::Event;
 use serde_json::Value;
 use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::{spawn_local, JsFuture};
@@ -22,8 +23,11 @@ const SPEED_EVERY_MS: i32 = 500;
 const SPEED_MISSES: u32 = 20;
 const SPEED_MOST: std::time::Duration = std::time::Duration::from_secs(120);
 
-/// The connection table is large: it comes with every fifth reading, and after a command.
+/// The connection table is large: it comes with every fifth reading of the page that shows it.
 const TABLE_EVERY: u32 = 5;
+
+/// Set by the window app: whether the open page shows the connection table.
+pub static TABLE_WANTED: AtomicBool = AtomicBool::new(false);
 
 const UNREACHABLE: &str = "cannot reach the router";
 
@@ -49,9 +53,11 @@ impl Worker {
             while !stop.get() {
                 // Nothing is drawn in a hidden tab, so nobody would take the answers out.
                 if !hidden() {
+                    // on another page the count stays at the start, so it comes at once on return
+                    let wanted = TABLE_WANTED.load(Ordering::Relaxed);
                     let n = since_table.get();
-                    since_table.set((n + 1) % TABLE_EVERY);
-                    let path = if n == 0 { "/api/snapshot" } else { "/api/snapshot?conntrack=0" };
+                    since_table.set(if wanted { (n + 1) % TABLE_EVERY } else { 0 });
+                    let path = if wanted && n == 0 { "/api/snapshot" } else { "/api/snapshot?conntrack=0" };
                     let answer = ask("GET", path, None, READ_MS).await;
                     let answer = answer.and_then(|v| api::snapshot(&v).ok_or_else(|| "the router's answer could not be read".into()));
                     if tx.send(Msg::Snapshot(answer)).is_err() {

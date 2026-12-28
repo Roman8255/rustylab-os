@@ -2,7 +2,7 @@
 //! browser `fetch` to the agent the page came from (`webapp/traffic.rs`). What is asked and how
 //! the answers are read is the same, and here.
 use super::capture::Preset;
-use super::{pcap, Flow, Proto, RawPacket, Transport};
+use super::{pcap, RawPacket};
 use serde_json::{json, Value};
 use std::net::Ipv6Addr;
 use std::sync::mpsc;
@@ -17,9 +17,6 @@ pub enum RemoteCmd {
     Start(Preset),
     Stop,
     Clear,
-    /// The router's connection table, for when nothing is captured. Only the browser asks:
-    /// the window app reads it over ubus.
-    Table,
 }
 
 #[derive(Debug)]
@@ -36,8 +33,6 @@ pub enum RemoteMsg {
     Refused(String),
     /// The agent could not be reached or refused.
     Error(String),
-    /// The router's connection table, or why it cannot be read.
-    Table(Result<Vec<Flow>, String>),
 }
 
 /// Dropping the handle ends the thread (capture on the router keeps its own limits).
@@ -58,15 +53,14 @@ const MAX_JSON: u64 = 64 << 10;
 pub(crate) const TOO_OLD: &str = "the agent is too old for capture presets";
 pub(crate) const BAD_ANSWER: &str = "bad answer from the agent";
 
-/// The body of `POST /api/traffic`. `None` for `Table`, which changes nothing on the router.
-pub(crate) fn command_body(cmd: RemoteCmd) -> Option<Value> {
-    Some(match cmd {
+/// The body of `POST /api/traffic`.
+pub(crate) fn command_body(cmd: RemoteCmd) -> Value {
+    match cmd {
         RemoteCmd::Start(Preset::All) => json!({"action": "start"}),
         RemoteCmd::Start(p) => json!({"action": "start", "preset": p.kind(), "value": p.value()}),
         RemoteCmd::Stop => json!({"action": "stop"}),
         RemoteCmd::Clear => json!({"action": "clear"}),
-        RemoteCmd::Table => return None,
-    })
+    }
 }
 
 /// Why the agent did not answer with what was asked.
@@ -119,37 +113,6 @@ pub(crate) fn batch(data: &[u8], next: Option<&str>, missed: Option<&str>, newes
         out.push(RemoteMsg::Packets(packets));
     }
     Ok((out, more))
-}
-
-/// `/api/traffic/flows`, as far as it is the router's connection table. `None`: the agent
-/// answers from captured packets, which this reader gets by itself.
-pub(crate) fn table(v: &Value) -> Option<Result<Vec<Flow>, String>> {
-    if let Some(e) = v["error"].as_str() {
-        return Some(Err(e.into()));
-    }
-    let Some(list) = v["flows"].as_array() else { return Some(Err(BAD_ANSWER.into())) };
-    (v["source"] == "conntrack").then(|| Ok(list.iter().filter_map(flow).collect()))
-}
-
-/// One connection of the agent's answer; a count that is not there stays unknown.
-fn flow(v: &Value) -> Option<Flow> {
-    let ip = |k: &str| v[k].as_str()?.parse().ok();
-    let port = |k: &str| v[k].as_u64().and_then(|p| u16::try_from(p).ok()).unwrap_or(0);
-    let text = |k: &str| v[k].as_str().unwrap_or("");
-    let transport = [Transport::Tcp, Transport::Udp, Transport::Icmp].into_iter().find(|t| t.label() == text("transport"));
-    Some(Flow {
-        local: ip("local")?,
-        local_port: port("local_port"),
-        remote: ip("remote")?,
-        remote_port: port("remote_port"),
-        transport: transport.unwrap_or_default(),
-        proto: Proto::ALL.into_iter().find(|p| p.label() == text("proto")).unwrap_or_default(),
-        name: v["name"].as_str().map(String::from),
-        up: v["up"].as_u64(),
-        down: v["down"].as_u64(),
-        packets: v["packets"].as_u64(),
-        state: text("state").into(),
-    })
 }
 
 impl Remote {
@@ -244,7 +207,7 @@ impl Link {
     }
 
     fn command(&self, cmd: RemoteCmd) -> Result<(), String> {
-        let Some(body) = command_body(cmd) else { return Ok(()) };
+        let body = command_body(cmd);
         match cmd {
             // an agent without presets would ignore them and capture everything
             RemoteCmd::Start(p) if p != Preset::All => {
@@ -346,19 +309,6 @@ mod tests {
     }
 
     #[test]
-    fn the_connection_table_is_read_as_the_agent_wrote_it() {
-        let flow = json!({"local": "192.0.2.10", "local_port": 5000, "remote": "198.51.100.20", "remote_port": 443, "transport": "TCP",
-            "proto": "TLS", "name": null, "up": 1200, "down": null, "packets": null, "state": "ESTABLISHED", "hostname": "x"});
-        let got = table(&json!({"source": "conntrack", "error": null, "flows": [flow, {"local": "nonsense"}]})).unwrap().unwrap();
-        assert_eq!(got.len(), 1);
-        assert_eq!((got[0].transport, got[0].proto, got[0].remote_port), (Transport::Tcp, Proto::Tls, 443));
-        assert_eq!((got[0].up, got[0].down, got[0].packets, got[0].name.as_deref()), (Some(1200), None, None, None));
-        assert!(table(&json!({"source": "capture", "error": null, "flows": []})).is_none());
-        assert_eq!(table(&json!({"source": "conntrack", "error": "no table", "flows": []})), Some(Err("no table".into())));
-        assert_eq!(table(&Value::Null), Some(Err(BAD_ANSWER.into())));
-    }
-
-    #[test]
     fn answers_that_are_not_the_agents_are_refused() {
         let mut since = 7;
         assert!(status(&json!({"error": "x"}), &mut since).is_err());
@@ -399,7 +349,7 @@ mod tests {
             match m {
                 RemoteMsg::Packets(p) => got.extend(p),
                 RemoteMsg::Error(e) | RemoteMsg::Refused(e) => panic!("{e}"),
-                RemoteMsg::Status { .. } | RemoteMsg::Table(_) => {}
+                RemoteMsg::Status { .. } => {}
                 RemoteMsg::Missed(n) => panic!("missed {n}"),
             }
             got.len() >= 3

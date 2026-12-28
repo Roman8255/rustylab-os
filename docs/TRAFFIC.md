@@ -26,7 +26,7 @@ above 256 KiB cannot be read this way, and the page says so.
 
 The console in a browser is the same page against the agent it came from: no address or password field,
 `.pcap` files are uploaded (at most 64 MB) and downloaded instead of opened by path, and connections
-without a capture come from `/api/traffic/flows`.
+without a capture are the router's table from `/api/snapshot`.
 
 ```
 sample ──┐
