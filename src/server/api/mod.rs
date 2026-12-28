@@ -29,6 +29,7 @@ const FRESH: Duration = Duration::from_secs(5);
 pub(super) struct State {
     network: network::State,
     system: system::State,
+    conntrack: Cache<Option<String>>,
 }
 
 impl State {
@@ -37,6 +38,22 @@ impl State {
         self.network.firewall.clear();
         self.system.services.clear();
     }
+}
+
+/// Ports and Wi-Fi for `/api/snapshot`.
+pub(super) fn hardware(sh: &Arc<Shared>) -> Value {
+    network::hardware(sh)
+}
+
+/// Largest connection table sent to the window app. A part of one would give wrong sums.
+const TABLE_BYTES: u64 = 1 << 20;
+
+/// The kernel's connection table for `/api/snapshot`; `None` when it cannot be read.
+pub(super) fn conntrack(sh: &Shared) -> Option<String> {
+    sh.api.conntrack.get(|| {
+        let table = sh.host.try_read_bounded(super::traffic_api::TABLE, TABLE_BYTES + 1).ok();
+        table.filter(|t| t.len() as u64 <= TABLE_BYTES)
+    })
 }
 
 pub(super) fn get(sh: &Arc<Shared>, path: &str, query: &str) -> Option<Answer> {

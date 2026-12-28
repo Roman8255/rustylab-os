@@ -222,6 +222,8 @@ impl Real {
             snap.containers = self.snap.containers.take();
         }
         match (&mut snap.hw, self.snap.hw.take()) {
+            // the agent repeats a reading until there is a new one: it keeps its speeds
+            (Some(now), Some(before)) if now.at == before.at => *now = before,
             (Some(now), Some(before)) => port_speeds(&before, now),
             (none @ None, before) => *none = before,
             _ => {}
@@ -620,36 +622,8 @@ impl Client {
         }
     }
 
-    /// Ports and Wi-Fi. Several questions, so ask rarely. Clients and signal come from the
-    /// package `rpcd-mod-iwinfo`, which not every router has.
     pub fn hardware(&self) -> Hardware {
-        let wan = self.call("network.interface.wan", "status", json!({})).unwrap_or(Value::Null);
-        let wan_port = wan["device"].as_str().and_then(|d| d.split('.').next()).map(String::from);
-        let ports = self.call("network.device", "status", json!({})).map(|v| parse_ports(&v, wan_port.as_deref())).map_err(Missing::from_error);
-        let at = Instant::now();
-        let mut radios = self.call("network.wireless", "status", json!({})).map(|v| parse_radios(&v)).map_err(Missing::from_error);
-        // asking again for the next network would give the same answer
-        let mut refused = None;
-        for radio in radios.iter_mut().flatten() {
-            for net in radio.networks.iter_mut().filter(|n| !n.device.is_empty()) {
-                if let Some(why) = refused {
-                    net.stations = Err(why);
-                    continue;
-                }
-                let ask = |method: &str| self.call("iwinfo", method, json!({"device": net.device})).map_err(Missing::from_error);
-                net.stations = ask("assoclist").and_then(|v| parse_stations(&v).ok_or(Missing::Failed));
-                match net.stations {
-                    Err(why @ (Missing::NotInstalled | Missing::Denied)) => refused = Some(why),
-                    _ => if let Ok(info) = ask("info") {
-                        net.noise = dbm(&info["noise"]);
-                        if let Some(channel) = info["channel"].as_u64().filter(|c| *c > 0) {
-                            radio.channel = Some(channel.to_string());
-                        }
-                    },
-                }
-            }
-        }
-        Hardware { ports, radios, wan_port, at }
+        read_hardware(|object, method, args| self.call(object, method, args).map_err(Missing::from_error))
     }
 
     fn reload_firewall(&self) -> Result<(), String> {
@@ -760,6 +734,39 @@ impl Client {
     }
 }
 
+/// Ports and Wi-Fi. Several questions, so ask rarely. `ask` is one ubus call: the window app
+/// makes it over the network, the agent on the router itself. Clients and signal come from the
+/// package `rpcd-mod-iwinfo`, which not every router has.
+pub fn read_hardware(ask: impl Fn(&str, &str, Value) -> Result<Value, Missing>) -> Hardware {
+    let wan = ask("network.interface.wan", "status", json!({})).unwrap_or(Value::Null);
+    let wan_port = wan["device"].as_str().and_then(|d| d.split('.').next()).map(String::from);
+    let ports = ask("network.device", "status", json!({})).map(|v| parse_ports(&v, wan_port.as_deref()));
+    let at = Instant::now();
+    let mut radios = ask("network.wireless", "status", json!({})).map(|v| parse_radios(&v));
+    // asking again for the next network would give the same answer
+    let mut refused = None;
+    for radio in radios.iter_mut().flatten() {
+        for net in radio.networks.iter_mut().filter(|n| !n.device.is_empty()) {
+            if let Some(why) = refused {
+                net.stations = Err(why);
+                continue;
+            }
+            let iwinfo = |method: &str| ask("iwinfo", method, json!({"device": net.device}));
+            net.stations = iwinfo("assoclist").and_then(|v| parse_stations(&v).ok_or(Missing::Failed));
+            match net.stations {
+                Err(why @ (Missing::NotInstalled | Missing::Denied)) => refused = Some(why),
+                _ => if let Ok(info) = iwinfo("info") {
+                    net.noise = dbm(&info["noise"]);
+                    if let Some(channel) = info["channel"].as_u64().filter(|c| *c > 0) {
+                        radio.channel = Some(channel.to_string());
+                    }
+                },
+            }
+        }
+    }
+    Hardware { ports, radios, wan_port, at }
+}
+
 } // native
 
 pub fn cmd_label(cmd: &Cmd) -> String {
@@ -779,7 +786,7 @@ pub use crate::webapp::worker::Worker;
 
 native! {
 /// How often ports and Wi-Fi are asked about.
-const HARDWARE_EVERY: Duration = Duration::from_secs(10);
+pub const HARDWARE_EVERY: Duration = Duration::from_secs(10);
 
 /// Background poller. Dropping the handle (or calling `stop`) ends the thread.
 pub struct Worker {

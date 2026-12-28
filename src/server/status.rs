@@ -1,5 +1,6 @@
 //! The state of the machine and the speed test: `/api/status`.
 
+use super::api;
 use super::host::*;
 use super::Shared;
 use crate::openwrt::{self, ContainerInfo, Lease};
@@ -175,7 +176,10 @@ impl Shared {
     /// What the window app needs in a browser (`openwrt::Snapshot`). The byte counters are read
     /// now: the sampler's are up to a second old, and speeds made from two clocks would jump
     /// between nothing and double.
-    pub(super) fn snapshot_json(&self) -> Value {
+    ///
+    /// `table`: with the connection table, which is large; `?conntrack=0` leaves it out, as the
+    /// window app asks for it only now and then.
+    pub(super) fn snapshot_json(self: &Arc<Self>, table: bool) -> Value {
         // before the counters, so that waiting for the lock does not make them old
         let mut v = {
             let s = self.status.lock().unwrap();
@@ -187,6 +191,10 @@ impl Shared {
                 "containers": containers_json(s.containers.as_deref()),
             })
         };
+        v["hw"] = api::hardware(self);
+        if table {
+            v["conntrack"] = json!(api::conntrack(self));
+        }
         // our clock at this very moment: the answers arrive at uneven distances
         v["taken_ms"] = json!(self.began.elapsed().as_millis() as u64);
         let (rx, tx) = self.host.counters().unzip();
