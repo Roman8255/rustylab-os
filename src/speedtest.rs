@@ -101,10 +101,15 @@ pub fn run(url: &str, plan: Plan, on: &mut dyn FnMut(Event)) -> Result<Report, S
 
 /// One part. The answer is in milliseconds for the latency, else in Mbps.
 pub fn measure(url: &str, part: Part, plan: Plan, on: &mut dyn FnMut(Event)) -> Result<f32, String> {
+    measure_via(url, part, plan, None, on)
+}
+
+/// `measure` with the transfers sent through an HTTP proxy. The latency is always direct.
+pub fn measure_via(url: &str, part: Part, plan: Plan, proxy: Option<&str>, on: &mut dyn FnMut(Event)) -> Result<f32, String> {
     let url = url.trim_end_matches('/');
     match part {
         Part::Latency => latency(url),
-        _ => transfer(url, part, plan, on),
+        _ => transfer(url, part, plan, proxy, on),
     }
 }
 
@@ -169,8 +174,12 @@ fn request(agent: &crate::http::Agent, url: &str, part: Part, moved: &Arc<Atomic
     Ok(())
 }
 
-fn transfer(url: &str, part: Part, plan: Plan, on: &mut dyn FnMut(Event)) -> Result<f32, String> {
-    let agent = crate::http::AgentBuilder::new()
+fn transfer(url: &str, part: Part, plan: Plan, proxy: Option<&str>, on: &mut dyn FnMut(Event)) -> Result<f32, String> {
+    let mut builder = crate::http::AgentBuilder::new();
+    if let Some(proxy) = proxy {
+        builder = builder.proxy(proxy)?;
+    }
+    let agent = builder
         .timeout_connect(Duration::from_secs(5))
         .timeout_read(Duration::from_secs(8))
         .timeout_write(Duration::from_secs(8))

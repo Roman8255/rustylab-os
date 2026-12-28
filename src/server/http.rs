@@ -30,6 +30,9 @@ const NOT_KEPT: &str = "no-store";
 /// For addresses that carry a version: another content has another address.
 const KEPT: &str = "private, max-age=31536000, immutable";
 const MAX_BODY: usize = 8192;
+/// The LAN speed test sends data only to be counted: read in pieces and thrown away.
+pub(super) const LAN_UP: &str = "/api/lan-speed/up";
+pub(super) const LAN_UP_MAX: usize = 4 << 20;
 
 pub(super) struct Request {
     pub(super) method: String,
@@ -125,10 +128,15 @@ pub(super) fn read_request(stream: &TcpStream, time: Duration) -> Option<Request
     for _ in 0..64 {
         let h = line(&mut r, 8192)?;
         if h.is_empty() {
-            if len > MAX_BODY {
+            let sink = method == "POST" && path.split('?').next() == Some(LAN_UP) && len <= LAN_UP_MAX;
+            if len > MAX_BODY && !sink {
                 return None;
             }
-            let mut body = vec![0u8; len];
+            let mut body = vec![0u8; if sink { 0 } else { len }];
+            if sink {
+                let got = std::io::copy(&mut (&mut r).take(len as u64), &mut std::io::sink()).ok()?;
+                (got == len as u64).then_some(())?;
+            }
             r.read_exact(&mut body).ok()?;
             return Some(Request { method, path, auth, host, origin, json, body });
         }

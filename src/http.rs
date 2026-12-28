@@ -117,6 +117,12 @@ impl AgentBuilder {
     pub fn max_idle_connections(self, n: usize) -> Self {
         AgentBuilder { config: self.config.max_idle_connections(n).max_idle_connections_per_host(n), ..self }
     }
+    /// Through this HTTP proxy (`http://user:password@host:port`), only when asked for.
+    pub fn proxy(self, url: &str) -> Result<Self, String> {
+        // the text may hold a password: it is not repeated
+        let proxy = ureq::Proxy::new(url).map_err(|_| "the proxy address is not usable".to_string())?;
+        Ok(AgentBuilder { config: self.config.proxy(Some(proxy)), ..self })
+    }
     /// Connect only to these addresses, whatever a URL says.
     pub fn only(self, ips: Vec<IpAddr>) -> Self {
         AgentBuilder { only: Some(ips), ..self }
