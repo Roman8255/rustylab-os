@@ -135,7 +135,7 @@ fn matrix(ui: &mut Ui, st: &mut State, z: &Value) {
                     change(st, trf("Switch the rule {}?", &[text(r, "name")]), json!({"action": "toggle", "id": r["id"], "enabled": on}));
                 }
                 ui.label(raw(text(r, "name"), 13.0, p.ink).strong());
-                ui.label(raw(format!("{} → {} · {} {} {}", text(r, "src"), text(r, "dest"), text(r, "action"), text(r, "proto"), text(r, "port")), 12.5, p.ink2));
+                ui.label(raw(format!("{} > {} · {} {} {}", text(r, "src"), text(r, "dest"), text(r, "action"), text(r, "proto"), text(r, "port")), 12.5, p.ink2));
                 if r["own"] == true && link(ui, "Delete").clicked() {
                     change(st, trf("Delete the rule {}?", &[text(r, "name")]), json!({"action": "delete", "id": r["id"]}));
                 }
@@ -149,7 +149,7 @@ fn matrix(ui: &mut Ui, st: &mut State, z: &Value) {
             text_input(ui, &mut new.0, "Name", 160.0, false);
             let labels: Vec<&str> = names.clone();
             select(ui, "rule_src", &mut new.1, &labels, 90.0);
-            ui.label(raw("→", 13.0, p.ink2));
+            ui.label(raw(">", 13.0, p.ink2));
             select(ui, "rule_dest", &mut new.2, &labels, 90.0);
             select(ui, "rule_action", &mut new.3, &["Block", "Allow"], 90.0);
             text_input(ui, &mut new.4, "Port (optional)", 120.0, false);
@@ -180,7 +180,7 @@ fn unified(ui: &mut Ui, st: &mut State, zones: &Value, status: &Value, clients: 
     let mut rows: Vec<(String, &'static str, String, String, bool, Option<String>)> = Vec::new();
     if st.control.kind != 2 {
         for r in items(zones, "rules") {
-            rows.push((text(r, "name").into(), "Zone", format!("{} → {}", text(r, "src"), text(r, "dest")), format!("{} {}", text(r, "action"), text(r, "port")), r["enabled"] == true, None));
+            rows.push((text(r, "name").into(), "Zone", format!("{} > {}", text(r, "src"), text(r, "dest")), format!("{} {}", text(r, "action"), text(r, "port")), r["enabled"] == true, None));
         }
     }
     if st.control.kind != 1 {

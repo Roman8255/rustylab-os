@@ -79,9 +79,10 @@ impl Plan {
     fn is_empty(&self) -> bool {
         self.paused.is_empty() && self.down.is_empty() && self.up.is_empty()
     }
-    /// Changes when the kernel has to be written again; counting down does not.
-    fn key(&self) -> String {
-        format!("{:?}|{:?}|{:?}", self.paused.iter().map(|(m, t)| (m, t.is_some())).collect::<Vec<_>>(), self.down, self.up)
+    /// Changes when the kernel has to be written again; counting down does not. The end of a
+    /// pause is part of it: the next hour of a schedule needs a new nft timeout.
+    fn key(&self, epoch: u64) -> String {
+        format!("{:?}|{:?}|{:?}", self.paused.iter().map(|(m, t)| (m, t.map(|t| epoch + t))).collect::<Vec<_>>(), self.down, self.up)
     }
 }
 
@@ -136,7 +137,7 @@ pub(super) fn script(plan: &Plan, lan: &str) -> String {
     if !plan.up.is_empty() {
         s += &format!("  chain upload {{ type filter hook forward priority filter - 10; policy accept;\n");
         for (mac, mbps) in &plan.up {
-            // Mbit/s in KiB-free units: 1 Mbit/s = 125000 bytes/s
+            // 1 Mbit/s = 125000 bytes/s
             s += &format!("    iifname \"{lan}\" ether saddr {} limit rate over {} bytes/second drop\n", mac.to_lowercase(), u64::from(*mbps) * 125_000);
         }
         s += "  }\n";
@@ -193,7 +194,7 @@ pub(super) fn reconcile(sh: &Shared, at: Now) -> Result<(), String> {
     let h = &sh.host;
     let wishes = load(h, FILE);
     let want = plan(&wishes, at);
-    let key = want.key();
+    let key = want.key(at.epoch);
     let there = || h.runner.run_limited("nft", &["list", "table", "inet", TABLE], ASK, 64 << 10).is_ok();
     let lost = !(want.paused.is_empty() && want.up.is_empty()) && !there();
     if applied.error.is_none() && applied.key == key && !lost {
@@ -442,6 +443,16 @@ mod tests {
         assert!(s.contains("02:00:00:00:00:01 timeout 900s") && s.contains("iifname \"br-lan\" ether saddr @paused"), "{s}");
         assert_eq!(script(&Plan::default(), "br-lan"), "table inet rustylab_ctl\ndelete table inet rustylab_ctl\n");
         assert!(tc_batch(&p.down, "br-lan").contains("flower dst_mac 02:00:00:00:00:04 classid 6a10:10"));
+    }
+
+    #[test]
+    fn the_next_hour_of_a_schedule_is_written_again_and_counting_down_is_not() {
+        let w = json!({"policies": {MAC: {"enabled": true, "week": [0, 0, 3 << 22, 0, 0, 0, 0]}}});
+        let key = |at: Now| plan(w.as_object().unwrap(), at).key(at.epoch);
+        let later = Now { epoch: 1100, rest: 500, ..AT };
+        let next = Now { epoch: 1600, hour: 23, rest: 3600, ..AT };
+        assert_eq!(key(AT), key(later));
+        assert_ne!(key(AT), key(next));
     }
 
     fn router() -> Fake {
