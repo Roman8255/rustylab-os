@@ -1046,6 +1046,12 @@ fn main() {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+/// `--size 1440x1300`: a taller window shows a whole page in one screenshot.
+fn window_size(given: Option<String>) -> [f32; 2] {
+    let size = given.and_then(|v| v.split_once('x').and_then(|(w, h)| Some([w.parse().ok()?, h.parse().ok()?])));
+    size.unwrap_or([1280.0, 820.0])
+}
+
 fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--probe") {
@@ -1073,7 +1079,7 @@ fn main() -> eframe::Result {
         if let Some(v) = flag(name) { std::env::set_var(var, v); }
     }
     let shot = args.iter().position(|a| a == "--screenshot").and_then(|i| args.get(i + 1)).map(std::path::PathBuf::from);
-    let mut vb = egui::ViewportBuilder::default().with_inner_size([1280.0, 820.0]).with_min_inner_size([980.0, 640.0]).with_title("RustyLab OS");
+    let mut vb = egui::ViewportBuilder::default().with_inner_size(window_size(flag("--size"))).with_min_inner_size([980.0, 640.0]).with_title("RustyLab OS");
     // dock, taskbar and title bar
     // macOS icons keep a transparent margin around the tile, others fill the square
     #[cfg(target_os = "macos")]

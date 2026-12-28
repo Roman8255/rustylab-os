@@ -9,6 +9,7 @@ mod drive_transfer;
 pub mod events;
 pub mod floorplan;
 pub mod hardware;
+pub mod kit;
 pub mod messages;
 pub mod ops;
 pub mod overview;
