@@ -15,9 +15,15 @@ macro_rules! native {
     ($($item:item)*) => { $(#[cfg(not(target_arch = "wasm32"))] $item)* };
 }
 
+// the pages use it; the agent build has no pages
+#[cfg(feature = "gui")]
+mod agent;
 mod clock;
 mod connect;
+// the pages and the agent read the same file
+mod floorplan;
 mod openwrt;
+mod route;
 mod speedtest;
 mod traffic;
 // also in tests, where it is checked against the agent

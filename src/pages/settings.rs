@@ -1,9 +1,12 @@
 use super::body;
+use super::kit;
+use super::settings_net::look::{self, entry, line, pad, panel};
 use crate::sim::*;
 use crate::theme::{self, pal};
 use crate::widgets::*;
+use crate::widgets_controls::{checkbox, toggle};
 use crate::State;
-use egui::{Align, Layout, Ui};
+use egui::{Align, Ui};
 
 #[derive(Debug, PartialEq)]
 enum Link {
@@ -95,9 +98,17 @@ fn router_card(ui: &mut Ui, st: &mut State) {
             }
         }
     });
+    // the agent has its own password; a browser is already signed in to it
+    if !st.web && kind.is_none() && !auto {
+        ui.add_space(4.0);
+        egui::Grid::new("agent-fields").num_columns(2).spacing([14.0, 8.0]).show(ui, |ui| {
+            hinted(ui, "Router agent", &mut st.agent_url, false, "http://192.168.1.1:4180");
+            field(ui, "Agent password", &mut st.agent_pass, true);
+        });
+    }
     ui.add_space(4.0);
     if st.keychain && !auto && kind != Some(Kind::Upnp) {
-        ui.checkbox(&mut st.remember, crate::i18n::tr("Remember password"));
+        checkbox(ui, &mut st.remember, "Remember password");
     }
     muted(ui, if st.keychain && st.remember {
         "The password is kept in the macOS Keychain, and the router is connected again at start."
@@ -133,27 +144,54 @@ fn router_card(ui: &mut Ui, st: &mut State) {
     });
 }
 
-pub fn show(ui: &mut Ui, _sim: &mut Sim, st: &mut State) {
+/// The one side list of the settings is in `settings_net`; scheduled tasks, AI and the system are `ops`.
+pub fn show(ui: &mut Ui, sim: &mut Sim, st: &mut State) {
+    let at = crate::Module::Settings.idx();
+    // the search's old entry for the tokens
+    if st.settings_focus == Some(4) {
+        st.settings_focus = None;
+        st.tab[at] = super::ops::AI;
+    } else if st.settings_focus.is_some() {
+        st.tab[at] = 0;
+    }
+    super::settings_net::frame(ui, st, |ui, st| {
+        let tab = st.tab[at];
+        match tab {
+            super::ops::CRON | super::ops::AI | super::ops::SYSTEM => body(ui, |ui| super::ops::show(ui, st, tab)),
+            _ if super::settings_net::show(ui, st, tab) => {}
+            _ => general(ui, sim, st),
+        }
+    });
+}
+
+/// A row of a settings panel: its name, and the control at the end.
+fn setting(ui: &mut Ui, label: &str, control: impl FnOnce(&mut Ui)) {
     let p = pal(ui);
-    let now = ui.ctx().input(|i| i.time);
+    entry(ui, 48.0, |ui| line(ui, rt(label, 13.0, p.ink)), control);
+}
+
+/// A row with a switch.
+fn switch(ui: &mut Ui, label: &str, on: &mut bool) {
+    setting(ui, label, |ui| {
+        toggle(ui, on, label);
+    });
+}
+
+fn general(ui: &mut Ui, _sim: &mut Sim, st: &mut State) {
+    let p = pal(ui);
     body(ui, |ui| {
-        ui.label(rt("Gateway settings", 18.0, p.ink).strong());
-        ui.add_space(12.0);
+        ui.set_max_width(look::WIDTH);
+        kit::section_head(ui, "Gateway settings", "", |_| {});
         focus(ui, st, 0);
-        card(ui, |ui| {
-            title(ui, "Appearance");
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.label(rt("Theme", 13.0, p.ink2));
+        panel(ui, "Appearance", "", |_| {}, |ui| {
+            setting(ui, "Theme", |ui| {
                 let mut s = st.theme_pref;
                 if seg(ui, &mut s, &["System", "Light", "Dark"], false) {
                     st.theme_pref = s;
                     theme::apply_choice(ui.ctx(), s);
                 }
             });
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                ui.label(rt("Language", 13.0, p.ink2));
+            setting(ui, "Language", |ui| {
                 let names: Vec<&str> = crate::i18n::LANGS.iter().map(|l| l.name).collect();
                 let mut l = st.lang;
                 if seg(ui, &mut l, &names, false) {
@@ -162,27 +200,23 @@ pub fn show(ui: &mut Ui, _sim: &mut Sim, st: &mut State) {
                 }
             });
         });
-        ui.add_space(12.0);
+        ui.add_space(16.0);
         focus(ui, st, 1);
-        card(ui, |ui| {
-            title(ui, "General");
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.label(rt("Gateway name", 13.0, p.ink2));
+        panel(ui, "General", "", |_| {}, |ui| {
+            setting(ui, "Gateway name", |ui| {
                 // left empty, the router's own name is shown
                 let own = st.own_name().to_string();
                 ui.add(egui::TextEdit::singleline(&mut st.gw_name).hint_text(egui::RichText::new(own).color(p.ink3)).desired_width(220.0));
             });
-            ui.add_space(4.0);
-            ui.checkbox(&mut st.live, crate::i18n::tr("Live refresh"));
+            switch(ui, "Live refresh", &mut st.live);
             if !st.web {
-                ui.checkbox(&mut st.sample, crate::i18n::tr("Show sample data"));
-                muted(ui, "A made-up home for looking around. When off, only your router's data is shown.");
+                switch(ui, "Show sample data", &mut st.sample);
+                pad(ui, |ui| muted(ui, "A made-up home for looking around. When off, only your router's data is shown."));
             }
         });
         // a browser belongs to the router it came from: there is nothing to connect
         if !st.web {
-            ui.add_space(12.0);
+            ui.add_space(16.0);
             focus(ui, st, 2);
             focus(ui, st, 6);
             card(ui, |ui| {
@@ -192,56 +226,25 @@ pub fn show(ui: &mut Ui, _sim: &mut Sim, st: &mut State) {
                 ui.add_enabled_ui(!st.sample, |ui| router_card(ui, st));
             });
         }
-        ui.add_space(12.0);
+        ui.add_space(16.0);
         focus(ui, st, 3);
-        card(ui, |ui| {
-            title(ui, "Notifications");
-            ui.add_space(6.0);
+        panel(ui, "Notifications", "", |_| {}, |ui| {
             for (i, n) in ["New device joins the network", "Internet drops or comes back", "Container stops unexpectedly"].iter().enumerate() {
-                ui.checkbox(&mut st.notify[i], crate::i18n::tr(n));
+                switch(ui, n, &mut st.notify[i]);
             }
         });
-        // the tokens are only made-up ones
-        if st.sample {
-            ui.add_space(12.0);
-            focus(ui, st, 4);
-            card(ui, |ui| {
-                ui.horizontal(|ui| {
-                    title(ui, "AI access tokens");
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if button(ui, "Create token", true).clicked() {
-                            let n = st.tokens.len() + 1;
-                            st.tokens.push((format!("New token {n}"), "read-only · 7 days".into()));
-                            st.notify_toast(now, crate::i18n::tr("Token created (sample only — no real key is generated)"));
-                        }
-                    });
-                });
-                ui.add_space(6.0);
-                muted(ui, "Short-lived tokens let assistants read the dashboard. Shown here as sample data.");
-                ui.add_space(6.0);
-                let mut remove = None;
-                for (i, (n, d)) in st.tokens.iter().enumerate() {
-                    ui.horizontal(|ui| {
-                        ui.label(rt(n, 13.0, p.ink).strong());
-                        ui.label(rt(d, 12.5, p.ink3));
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| { if link(ui, "Revoke").clicked() { remove = Some(i); } });
-                    });
-                }
-                if let Some(i) = remove { st.tokens.remove(i); }
-            });
-        }
-        ui.add_space(12.0);
+        ui.add_space(16.0);
         focus(ui, st, 5);
-        card(ui, |ui| {
-            title(ui, "About");
-            ui.add_space(4.0);
-            kv(ui, "Version", val(ui, env!("CARGO_PKG_VERSION")));
-            let data = if st.sample { "Sample network (simulated)" } else if st.rt.is_some() { "Your router" } else { "No router connected" };
-            kv(ui, "Data", val(ui, data));
-            // the plain page works without this drawn console, also with a screen reader
-            if st.web && link(ui, "Open the light page").clicked() {
-                ui.ctx().open_url(egui::OpenUrl::same_tab("/light"));
-            }
+        panel(ui, "About", "", |_| {}, |ui| {
+            pad(ui, |ui| {
+                kv(ui, "Version", val(ui, env!("CARGO_PKG_VERSION")));
+                let data = if st.sample { "Sample network (simulated)" } else if st.rt.is_some() { "Your router" } else { "No router connected" };
+                kv(ui, "Data", val(ui, data));
+                // the plain page works without this drawn console, also with a screen reader
+                if st.web && link(ui, "Open the light page").clicked() {
+                    ui.ctx().open_url(egui::OpenUrl::same_tab("/light"));
+                }
+            });
         });
     });
     st.settings_focus = None; // also when that card is not on the page

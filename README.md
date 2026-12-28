@@ -14,7 +14,7 @@ RustyLab OS is two things at once:
 - **Network tools** – see who is on the network and how fast the line is running, look at clients, ports, radios and connections in one place, and act on it: pause a client, reconnect the WAN, flush DNS.
 - **An OS layer over OpenWrt** – OpenWrt stays the system on the router and keeps doing the routing, firewall and DHCP. RustyLab OS sits on top as one console for the gateway and the home server, containers included. It is not a firmware and does not replace OpenWrt or LuCI.
 
-It is written with [egui](https://github.com/emilk/egui); all code, drawings, colours and sample data here are original.
+It is written with [egui](https://github.com/emilk/egui)
 The interface speaks English, Slovak, Czech and German.
 
 ## Screenshots

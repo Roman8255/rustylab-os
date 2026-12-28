@@ -317,6 +317,16 @@ impl Real {
         }
     }
 
+    /// Puts the agent's history, as (seconds ago, speeds), before what was measured here.
+    pub fn backfill(&mut self, past: &[(u64, Rate)]) {
+        let have = self.hist.len() as u64;
+        let oldest = past.iter().map(|p| p.0).filter(|a| (have..1200).contains(a)).max();
+        for age in (have..=oldest.unwrap_or(0)).take_while(|_| oldest.is_some()) {
+            let rate = past.iter().find(|p| p.0 == age).map_or((None, None), |p| p.1);
+            self.hist.push_front(rate);
+        }
+    }
+
     pub fn mem_used_frac(&self) -> f32 {
         if self.snap.mem_total == 0 {
             0.0
@@ -544,6 +554,16 @@ pub fn parse_lan_status(v: &Value) -> Vec<Ipv6Addr> {
 /// Kernel thermal files hold milli-degrees.
 pub fn parse_temp(text: &str) -> Option<f32> {
     text.trim().parse::<f32>().ok().map(|m| if m > 1000.0 { m / 1000.0 } else { m })
+}
+
+/// Containers that must not be stopped from here (`locked`: the way in to this console) or only
+/// after a second yes (`guarded`: services of the household). Empty for all others.
+pub fn protection(name: &str) -> &'static str {
+    match name {
+        "caddy-tls" => "locked",
+        "home-assistant" | "go2rtc" => "guarded",
+        _ => "",
+    }
 }
 
 /// Output of `docker ps -a --format '{{.Names}}|{{.Image}}|{{.State}}|{{.Ports}}|{{.Status}}'`.

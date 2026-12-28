@@ -2,7 +2,7 @@
 use crate::icons::{self, Icon};
 use crate::sim::{fmt_rate, Sim};
 use crate::clock::SystemTime;
-use crate::theme::pal;
+use crate::theme::{self, fs, pal, Pal};
 use egui::{pos2, vec2, Align, Align2, Color32, CornerRadius, FontId, Frame, Layout, Margin, Rect, Response, RichText, Sense, Stroke, StrokeKind, Ui};
 
 pub fn rt(s: impl Into<String>, size: f32, color: Color32) -> RichText {
@@ -44,7 +44,7 @@ pub fn fit(ui: &Ui, s: &str, size: f32, max: f32) -> String {
 
 pub fn title(ui: &mut Ui, s: &str) {
     let p = pal(ui);
-    ui.label(rt(s, 15.0, p.ink).strong());
+    ui.label(rt(s, fs::BASE, p.ink).strong());
 }
 
 pub fn muted(ui: &mut Ui, s: &str) {
@@ -62,8 +62,8 @@ pub fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     let p = pal(ui);
     Frame::new()
         .fill(p.surface)
-        .stroke(Stroke::new(1.0, p.border))
-        .corner_radius(CornerRadius::same(14))
+        .stroke(Stroke::new(1.0, p.hairline))
+        .corner_radius(CornerRadius::same(theme::r::PANEL))
         .inner_margin(Margin::same(16))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -100,8 +100,8 @@ pub fn link(ui: &mut Ui, s: &str) -> Response {
 }
 
 pub fn badge(ui: &mut Ui, s: &str, fg: Color32, bg: Color32) {
-    Frame::new().fill(bg).corner_radius(CornerRadius::same(10)).inner_margin(Margin::symmetric(8, 2)).show(ui, |ui| {
-        ui.label(rt(s, 11.5, fg).strong());
+    Frame::new().fill(bg).corner_radius(CornerRadius::same(theme::r::XS)).inner_margin(Margin::symmetric(6, 2)).show(ui, |ui| {
+        ui.label(rt(s, fs::XS, fg).strong());
     });
 }
 
@@ -110,39 +110,117 @@ pub fn dot(ui: &mut Ui, color: Color32) {
     ui.painter().circle_filled(r.center(), 3.5, color);
 }
 
+// `Danger` and `seg_outline` wait for the pages still to be ported
+#[allow(dead_code)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Variant {
+    Primary,
+    Secondary,
+    Ghost,
+    Danger,
+    DangerSolid,
+}
+
+/// Fill, text and outline of a button.
+fn look(p: &Pal, v: Variant, hovered: bool) -> (Color32, Color32, Color32) {
+    let none = Color32::TRANSPARENT;
+    match v {
+        Variant::Primary => (if hovered { p.blue_hover } else { p.blue }, Color32::WHITE, none),
+        Variant::Secondary => (if hovered { p.hover } else { p.surface }, p.ink, p.border),
+        Variant::Ghost => (if hovered { p.hover } else { none }, if hovered { p.ink } else { p.ink2 }, none),
+        Variant::Danger => (if hovered { p.bad_soft } else { p.surface }, p.bad, p.bad.gamma_multiply(0.32)),
+        Variant::DangerSolid => (if hovered { p.bad_hover } else { p.bad }, Color32::WHITE, none),
+    }
+}
+
+/// A text button, 28 high. A disabled one is what `ui.add_enabled_ui` makes of it: faded and dead.
+pub fn button_as(ui: &mut Ui, s: &str, v: Variant) -> Response {
+    let text = crate::i18n::tr(s);
+    let font = FontId::proportional(fs::SM);
+    let w = ui.painter().layout_no_wrap(text.clone(), font.clone(), Color32::WHITE).size().x;
+    let (r, resp) = ui.allocate_exact_size(vec2(w + 24.0, theme::CTRL_H), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &text));
+    let (bg, fg, line) = look(pal(ui), v, resp.hovered() && ui.is_enabled());
+    ui.painter().rect(r, f32::from(theme::r::CTRL), bg, Stroke::new(1.0, line), StrokeKind::Inside);
+    ui.painter().text(r.center(), Align2::CENTER_CENTER, text, font, fg);
+    focus_ring(ui, r, f32::from(theme::r::CTRL), &resp);
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 pub fn button(ui: &mut Ui, s: &str, primary: bool) -> Response {
+    button_as(ui, s, if primary { Variant::Primary } else { Variant::Secondary })
+}
+
+/// The shadow under the chosen part of a segmented control.
+fn thumb(ui: &Ui, r: Rect, fill: Color32) {
     let p = pal(ui);
-    let (fg, bg, stroke) = if primary { (Color32::WHITE, p.blue, Stroke::NONE) } else { (p.ink, p.surface, Stroke::new(1.0, p.border)) };
-    let btn = egui::Button::new(rt(s, 13.0, fg).strong()).fill(bg).stroke(stroke).corner_radius(CornerRadius::same(9)).min_size(vec2(0.0, 32.0));
-    let r = ui.add(btn);
-    focus_ring(ui, r.rect, 9.0, &r);
-    r.on_hover_cursor(egui::CursorIcon::PointingHand)
+    let radius = CornerRadius::same(theme::r::SEG);
+    let shadow = egui::Shadow { offset: [0, 1], blur: 2, spread: 0, color: Color32::from_black_alpha(p.seg_shadow) };
+    ui.painter().add(shadow.as_shape(r, radius));
+    ui.painter().rect_filled(r, radius, fill);
 }
 
 /// Inset segmented control. Returns true when the selection changed.
 pub fn seg(ui: &mut Ui, sel: &mut usize, labels: &[&str], full: bool) -> bool {
+    seg_with(ui, sel, labels, full, crate::i18n::tr)
+}
+
+/// The same for names from outside (folders, disks), which are not translated.
+pub fn seg_raw(ui: &mut Ui, sel: &mut usize, names: &[&str]) -> bool {
+    seg_with(ui, sel, names, false, str::to_string)
+}
+
+fn seg_with(ui: &mut Ui, sel: &mut usize, labels: &[&str], full: bool, text: fn(&str) -> String) -> bool {
     let p = pal(ui);
-    let font = FontId::proportional(13.0);
-    let widths: Vec<f32> = labels.iter().map(|l| ui.painter().layout_no_wrap(crate::i18n::tr(l), font.clone(), p.ink).size().x + 28.0).collect();
-    let total = if full { ui.available_width() } else { widths.iter().sum::<f32>() + 6.0 };
-    let (rect, _) = ui.allocate_exact_size(vec2(total, 34.0), Sense::hover());
-    ui.painter().rect_filled(rect, 10.0, p.track);
-    let inner = rect.shrink(3.0);
+    let font = FontId::proportional(fs::SM);
+    let widths: Vec<f32> = labels.iter().map(|l| ui.painter().layout_no_wrap(text(l), font.clone(), p.ink).size().x + 20.0).collect();
+    let gap = 2.0;
     let n = labels.len() as f32;
+    let total = if full { ui.available_width() } else { widths.iter().sum::<f32>() + gap * (n - 1.0) + 4.0 };
+    let (rect, _) = ui.allocate_exact_size(vec2(total, theme::CTRL_H), Sense::hover());
+    ui.painter().rect(rect, f32::from(theme::r::CTRL), p.track, Stroke::new(1.0, p.ctrl_line), StrokeKind::Inside);
+    let inner = rect.shrink(2.0);
     let mut changed = false;
     let mut x = inner.left();
     for (i, l) in labels.iter().enumerate() {
-        let w = if full { inner.width() / n } else { widths[i] };
+        let w = if full { (inner.width() - gap * (n - 1.0)) / n } else { widths[i] };
         let r = Rect::from_min_size(pos2(x, inner.top()), vec2(w, inner.height()));
-        x += w;
+        x += w + gap;
         let resp = ui.interact(r, ui.scope_id().with(("seg", i, l)), Sense::click());
         if *sel == i {
-            ui.painter().rect_filled(r, 8.0, p.surface);
-            ui.painter().rect_stroke(r, 8.0, Stroke::new(1.0, p.hairline), StrokeKind::Inside);
+            thumb(ui, r, p.seg_on);
         }
-        let col = if *sel == i { p.ink } else { p.ink2 };
-        ui.painter().text(r.center(), Align2::CENTER_CENTER, crate::i18n::tr(l), font.clone(), col);
-        focus_ring(ui, r, 8.0, &resp);
+        let col = if *sel == i || resp.hovered() { p.ink } else { p.ink2 };
+        ui.painter().text(r.center(), Align2::CENTER_CENTER, text(l), font.clone(), col);
+        focus_ring(ui, r, f32::from(theme::r::SEG), &resp);
+        if resp.clicked() && *sel != i {
+            *sel = i;
+            changed = true;
+        }
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    }
+    changed
+}
+
+/// The card-inset segmented control (`.u5-seg-outline`): equal parts, the chosen one in blue.
+/// Returns true when the selection changed.
+#[allow(dead_code)]
+pub fn seg_outline(ui: &mut Ui, sel: &mut usize, labels: &[&str]) -> bool {
+    let p = pal(ui);
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 42.0), Sense::hover());
+    ui.painter().rect(rect, f32::from(theme::r::MD), p.seg_card, Stroke::new(1.0, p.hairline), StrokeKind::Inside);
+    let inner = rect.shrink(4.0);
+    let n = labels.len().max(1) as f32;
+    let w = (inner.width() - 3.0 * (n - 1.0)) / n;
+    let mut changed = false;
+    for (i, l) in labels.iter().enumerate() {
+        let r = Rect::from_min_size(pos2(inner.left() + i as f32 * (w + 3.0), inner.top()), vec2(w, inner.height()));
+        let resp = ui.interact(r, ui.scope_id().with(("seg-outline", i, l)), Sense::click());
+        if *sel == i {
+            ui.painter().rect_filled(r, f32::from(theme::r::SM), p.seg_card_on);
+        }
+        ui.painter().text(r.center(), Align2::CENTER_CENTER, crate::i18n::tr(l), FontId::proportional(fs::BASE), if *sel == i { p.blue } else { p.ink2 });
+        focus_ring(ui, r, f32::from(theme::r::SM), &resp);
         if resp.clicked() && *sel != i {
             *sel = i;
             changed = true;
@@ -159,7 +237,7 @@ pub fn tabs(ui: &mut Ui, sel: &mut usize, labels: &[&str]) {
         ui.spacing_mut().item_spacing.x = 22.0;
         for (i, l) in labels.iter().enumerate() {
             let on = *sel == i;
-            let r = ui.add(egui::Label::new(rt(*l, 13.5, if on { p.blue } else { p.ink2 })).sense(Sense::click()));
+            let r = ui.add(egui::Label::new(rt(*l, fs::BASE, if on { p.blue } else { p.ink2 })).sense(Sense::click()));
             if on {
                 let y = r.rect.bottom() + 6.0;
                 ui.painter().line_segment([pos2(r.rect.left(), y), pos2(r.rect.right(), y)], Stroke::new(2.0, p.blue));
@@ -172,15 +250,31 @@ pub fn tabs(ui: &mut Ui, sel: &mut usize, labels: &[&str]) {
     });
 }
 
+/// A round 32 px icon button, as in the top bar.
 pub fn icon_button(ui: &mut Ui, icon: Icon, active: bool, tip: &str) -> Response {
     let p = pal(ui);
     let (r, resp) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::click());
+    let text = crate::i18n::tr(tip);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &text));
     if resp.hovered() || active {
-        ui.painter().rect_filled(r, 9.0, if active { p.selected } else { p.hover });
+        ui.painter().rect_filled(r, 16.0, if active { p.selected } else { p.hover });
     }
-    icons::draw(ui.painter(), icon, r.shrink(6.0), if active { p.blue } else { p.ink2 });
-    focus_ring(ui, r.shrink(1.0), 9.0, &resp);
-    resp.on_hover_text(crate::i18n::tr(tip)).on_hover_cursor(egui::CursorIcon::PointingHand)
+    let color = if active { p.blue } else if resp.hovered() { p.ink } else { p.ink2 };
+    icons::draw(ui.painter(), icon, r.shrink(8.0), color);
+    focus_ring(ui, r.shrink(1.0), 16.0, &resp);
+    resp.on_hover_text(text).on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// A square 28 px button with one icon, in the look of `v`. `tip` names it.
+pub fn icon_action(ui: &mut Ui, icon: Icon, v: Variant, tip: &str) -> Response {
+    let (r, resp) = ui.allocate_exact_size(vec2(theme::CTRL_H, theme::CTRL_H), Sense::click());
+    let text = crate::i18n::tr(tip);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &text));
+    let (bg, fg, line) = look(pal(ui), v, resp.hovered() && ui.is_enabled());
+    ui.painter().rect(r, f32::from(theme::r::CTRL), bg, Stroke::new(1.0, line), StrokeKind::Inside);
+    icons::draw(ui.painter(), icon, r.shrink(7.0), fg);
+    focus_ring(ui, r, f32::from(theme::r::CTRL), &resp);
+    resp.on_hover_text(text).on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 pub fn progress(ui: &mut Ui, frac: f32, color: Color32, height: f32) {
@@ -227,6 +321,16 @@ pub fn ago(secs: u64) -> String {
 /// A speed for a tooltip; what was not measured is a dash, never a zero.
 pub fn rate_text(mbps: Option<f32>) -> String {
     mbps.map_or_else(|| "—".into(), fmt_rate)
+}
+
+/// The quiet grid of a mirrored speed chart: a line in the middle, dashed ones at half height.
+pub fn chart_grid(painter: &egui::Painter, ui: &Ui, rect: Rect) {
+    let line = Stroke::new(1.0, pal(ui).hairline);
+    painter.line_segment([pos2(rect.left(), rect.center().y), pos2(rect.right(), rect.center().y)], line);
+    for f in [0.25, 0.75] {
+        let y = rect.top() + rect.height() * f;
+        painter.extend(egui::Shape::dashed_line(&[pos2(rect.left(), y), pos2(rect.right(), y)], line, 3.0, 4.0));
+    }
 }
 
 /// The thin line at the hovered bar of a speed chart.
@@ -277,7 +381,7 @@ pub fn mirror_chart(ui: &mut Ui, sim: &Sim, series: impl Fn(&Sim, f64) -> (f32, 
     let shared = (p95.min(peak_u.max(peak_d)) * 1.1).max(5.0);
     let (max_u, max_d) = (shared, shared);
     let painter = ui.painter_at(rect.expand2(vec2(0.0, 2.0)));
-    painter.line_segment([pos2(rect.left(), mid), pos2(rect.right(), mid)], Stroke::new(1.0, p.hairline));
+    chart_grid(&painter, ui, rect);
     for (i, s) in samples.iter_mut().enumerate() {
         let x = rect.right() - (n - i) as f32 * 3.0 + 1.0;
         let hu = (s.0 / max_u * half).clamp(1.0, half);
@@ -338,7 +442,7 @@ pub fn arrow_text(ui: &mut Ui, up: f32, down: f32, size: f32) {
 
 pub fn th(ui: &mut Ui, s: &str) {
     let p = pal(ui);
-    ui.label(rt(s, 12.0, p.ink3));
+    ui.label(rt(s, fs::XS, p.ink3));
 }
 
 /// Label that understands ↑ and ↓: the arrows are drawn as bold round-ended shapes

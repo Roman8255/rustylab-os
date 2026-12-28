@@ -23,6 +23,19 @@ pub trait Runner: Send + Sync {
     fn run_limited(&self, cmd: &str, args: &[&str], _time: Duration, _max: u64) -> Result<String, String> {
         self.run(cmd, args)
     }
+    /// The same for a program whose exit status is not only about failure (`smartctl`): what it
+    /// printed is given also then.
+    fn run_any(&self, cmd: &str, args: &[&str], time: Duration, max: u64) -> Result<String, String> {
+        self.run_limited(cmd, args, time, max)
+    }
+    /// Starts a program that goes on by itself, also when the agent ends. Recorders just note it.
+    fn detach(&self, cmd: &str, args: &[&str]) -> Result<(), String> {
+        self.run(cmd, args).map(|_| ())
+    }
+    /// Standard output and error output of a program, each cut to its last `max` bytes. For logs.
+    fn run_both(&self, cmd: &str, args: &[&str], time: Duration, max: u64) -> Result<(String, String), String> {
+        self.run_limited(cmd, args, time, max).map(|out| (out, String::new()))
+    }
 }
 
 pub struct SysRunner;
@@ -32,17 +45,34 @@ impl Runner for SysRunner {
         self.run_limited(cmd, args, RUN_TIME, RUN_BYTES)
     }
 
+    fn detach(&self, cmd: &str, args: &[&str]) -> Result<(), String> {
+        let mut command = Command::new(cmd);
+        command.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        // a group of its own, so that what stops the agent does not reach it
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
+        let mut child = command.spawn().map_err(|e| format!("{cmd}: {e}"))?;
+        // collected when it ends; without the thread it only stays listed until we end
+        let _ = std::thread::Builder::new().spawn(move || child.wait());
+        Ok(())
+    }
+
     fn run_limited(&self, cmd: &str, args: &[&str], time: Duration, max: u64) -> Result<String, String> {
+        run_bounded(cmd, args, time, max, false)
+    }
+
+    fn run_any(&self, cmd: &str, args: &[&str], time: Duration, max: u64) -> Result<String, String> {
+        run_bounded(cmd, args, time, max, true)
+    }
+
+    fn run_both(&self, cmd: &str, args: &[&str], time: Duration, max: u64) -> Result<(String, String), String> {
         let until = Instant::now() + time;
         let mut child = Command::new(cmd).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("{cmd}: {e}"))?;
-        // Both pipes are read in threads, so a full one cannot stop the program. A service that
-        // a script leaves running keeps the pipe open: then the wait below ends, not the thread.
-        let (out, err) = (drain(child.stdout.take(), max), drain(child.stderr.take(), 64 << 10));
-        let left = || until.saturating_duration_since(Instant::now());
+        let (out, err) = (tail(child.stdout.take(), max as usize), tail(child.stderr.take(), max as usize));
         let status = loop {
             match child.try_wait().map_err(|e| format!("{cmd}: {e}"))? {
                 Some(status) => break status,
-                None if left().is_zero() => {
+                None if Instant::now() >= until => {
                     let _ = child.kill();
                     let _ = child.wait();
                     return Err(format!("{cmd} did not finish in time"));
@@ -50,24 +80,69 @@ impl Runner for SysRunner {
                 None => std::thread::sleep(Duration::from_millis(5)),
             }
         };
-        let grace = left().min(Duration::from_secs(2));
-        if status.success() {
-            let text = match out.recv_timeout(grace) {
-                Ok(text) => text,
-                // a service it started keeps the pipe open
-                Err(RecvTimeoutError::Timeout) => Vec::new(),
-                // nobody could read it: that is not an empty answer
-                Err(RecvTimeoutError::Disconnected) => return Err(format!("the answer of {cmd} could not be read")),
-            };
-            if text.len() as u64 > max {
-                return Err(format!("the answer of {cmd} is too long"));
-            }
-            Ok(String::from_utf8_lossy(&text).into_owned())
-        } else {
-            let err = String::from_utf8_lossy(&err.recv_timeout(grace).unwrap_or_default()).trim().to_string();
-            Err(if err.is_empty() { format!("{cmd} exited with {status}") } else { err })
+        if !status.success() {
+            return Err(format!("{cmd} exited with {status}"));
         }
+        let read = |r: Receiver<Vec<u8>>| r.recv_timeout(Duration::from_secs(2)).map(|t| String::from_utf8_lossy(&t).into_owned()).map_err(|_| format!("the answer of {cmd} could not be read"));
+        Ok((read(out)?, read(err)?))
     }
+}
+
+fn run_bounded(cmd: &str, args: &[&str], time: Duration, max: u64, keep_failed: bool) -> Result<String, String> {
+    let until = Instant::now() + time;
+    let mut child = Command::new(cmd).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("{cmd}: {e}"))?;
+    // Both pipes are read in threads, so a full one cannot stop the program. A service that
+    // a script leaves running keeps the pipe open: then the wait below ends, not the thread.
+    let (out, err) = (drain(child.stdout.take(), max), drain(child.stderr.take(), 64 << 10));
+    let left = || until.saturating_duration_since(Instant::now());
+    let status = loop {
+        match child.try_wait().map_err(|e| format!("{cmd}: {e}"))? {
+            Some(status) => break status,
+            None if left().is_zero() => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("{cmd} did not finish in time"));
+            }
+            None => std::thread::sleep(Duration::from_millis(5)),
+        }
+    };
+    let grace = left().min(Duration::from_secs(2));
+    if status.success() || keep_failed {
+        let text = match out.recv_timeout(grace) {
+            Ok(text) => text,
+            // a service it started keeps the pipe open
+            Err(RecvTimeoutError::Timeout) => Vec::new(),
+            // nobody could read it: that is not an empty answer
+            Err(RecvTimeoutError::Disconnected) => return Err(format!("the answer of {cmd} could not be read")),
+        };
+        if text.len() as u64 > max {
+            return Err(format!("the answer of {cmd} is too long"));
+        }
+        Ok(String::from_utf8_lossy(&text).into_owned())
+    } else {
+        let err = String::from_utf8_lossy(&err.recv_timeout(grace).unwrap_or_default()).trim().to_string();
+        Err(if err.is_empty() { format!("{cmd} exited with {status}") } else { err })
+    }
+}
+
+/// Reads a pipe to its end and hands over its last `max` bytes.
+fn tail(pipe: Option<impl Read + Send + 'static>, max: usize) -> Receiver<Vec<u8>> {
+    let (send, receive) = channel();
+    let read = move || {
+        let (mut kept, mut chunk) = (Vec::new(), [0u8; 8192]);
+        if let Some(mut pipe) = pipe {
+            while let Ok(n @ 1..) = pipe.read(&mut chunk) {
+                kept.extend_from_slice(chunk.get(..n).unwrap_or_default());
+                if kept.len() > max.saturating_mul(2) {
+                    kept.drain(..kept.len() - max);
+                }
+            }
+        }
+        kept.drain(..kept.len().saturating_sub(max));
+        let _ = send.send(kept);
+    };
+    let _ = std::thread::Builder::new().spawn(read);
+    receive
 }
 
 /// Reads a pipe to its end and hands over at most `max` + 1 bytes of it.
@@ -214,6 +289,8 @@ impl Host {
             return Err("bad MAC address".into());
         }
         let _guard = config_lock();
+        // it commits the firewall, which would spoil a change that waits to be kept
+        super::safety::check_free(self)?;
         let r = &self.runner;
         self.write_pause_rule(mac, pause).inspect_err(|_| {
             let _ = r.run("uci", &["revert", "firewall"]);
@@ -242,7 +319,7 @@ impl Host {
 
     /// The firewall lets established connections go on, so a paused device would keep its
     /// running ones: takes them out of the kernel's table. Says so when that did not work.
-    fn cut_connections(&self, mac: &str) -> Option<String> {
+    pub(super) fn cut_connections(&self, mac: &str) -> Option<String> {
         let keep = |why: &str| Some(format!("Paused. Connections that are already open may go on: {why}"));
         let mut ips = self.runner.run("ip", &["neigh", "show"]).map(|t| parse_neigh(&t, mac)).unwrap_or_default();
         let leases = self.read("/tmp/dhcp.leases").map(|t| openwrt::parse_leases(&t)).unwrap_or_default();
@@ -268,6 +345,14 @@ impl Host {
         if !valid_container(name) || !["start", "stop", "restart"].contains(&action) {
             return Err("bad container request".into());
         }
+        if action != "start" {
+            // `name` may be an id: ask Docker what the container is called
+            let shown = self.runner.run("docker", &["inspect", "--type", "container", "--format", "{{.Name}}", name])?;
+            let called = shown.trim().trim_start_matches('/');
+            if openwrt::protection(if called.is_empty() { name } else { called }) == "locked" {
+                return Err("The management entry is protected.".into());
+            }
+        }
         self.runner.run("docker", &[action, name]).map(|_| ())
     }
 
@@ -290,6 +375,21 @@ impl Host {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_detached_program_runs_on_by_itself() {
+        let file = std::env::temp_dir().join(format!("rustylab-detach-{}", std::process::id()));
+        let _ = std::fs::remove_file(&file);
+        let began = Instant::now();
+        SysRunner.detach("sh", &["-c", "sleep 1; : > \"$0\"", file.to_str().unwrap()]).unwrap();
+        assert!(began.elapsed() < Duration::from_millis(900));
+        while !file.exists() {
+            assert!(began.elapsed() < Duration::from_secs(20));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        std::fs::remove_file(&file).unwrap();
+        assert!(SysRunner.detach("/no/such/program", &[]).is_err());
+    }
 
     #[test]
     fn a_command_is_ended_and_its_answer_limited() {
