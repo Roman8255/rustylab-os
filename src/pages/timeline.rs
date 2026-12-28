@@ -24,6 +24,15 @@ pub fn show(ui: &mut Ui, sim: &mut Sim, st: &mut State) {
             ui.painter().rect_filled(Rect::from_min_max(pos2(x, mid - hu), pos2(x + 2.0, mid)), 0.0, p.up.gamma_multiply(0.85));
             ui.painter().rect_filled(Rect::from_min_max(pos2(x, mid), pos2(x + 2.0, mid + hd)), 0.0, p.down.gamma_multiply(0.85));
         }
+        if let Some(pt) = resp.hover_pos() {
+            let i = (((pt.x - r.left()) / 3.0).max(0.0) as usize).min(n.saturating_sub(1));
+            let tt = i as f64 * 24.0 * 3600.0 / n as f64;
+            let (u, d) = sim.wan(tt);
+            chart_marker(ui.painter(), ui, r.left() + i as f32 * 3.0 + 1.0, r);
+            // the day ends now: a time later than the clock was yesterday
+            let now = sim.start_clock as f64 + sim.time - T0;
+            chart_tip(ui, Some(hms(tt as u32)), (now - tt).rem_euclid(24.0 * 3600.0) as u64, Some(u), Some(d));
+        }
         let x = r.left() + r.width() * st.tl_pos;
         ui.painter().line_segment([pos2(x, r.top()), pos2(x, r.bottom())], Stroke::new(2.0, p.ink));
         ui.painter().circle_filled(pos2(x, r.top()), 5.0, p.ink);

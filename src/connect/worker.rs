@@ -1,6 +1,6 @@
 //! Polls one connector in the background and keeps the speed history. No window code here.
 use super::Status;
-use crate::clock::Instant;
+use crate::clock::{Instant, SystemTime};
 use std::collections::VecDeque;
 native! {
     use super::{Config, Connector, Kind};
@@ -21,6 +21,9 @@ pub struct Live {
     pub status: Option<Status>,
     /// One entry per poll, newest last.
     pub hist: VecDeque<Rate>,
+    /// When each entry of `hist` was measured. Polls are uneven and can stop for a while, so the
+    /// place in `hist` says nothing about the time.
+    pub when: VecDeque<SystemTime>,
     pub error: Option<String>,
     last: Option<(Option<u64>, Option<u64>, Instant)>,
 }
@@ -56,8 +59,11 @@ impl Live {
             }
         };
         self.hist.push_back(rate);
+        // by the wall clock, which also runs while the computer sleeps
+        self.when.push_back(SystemTime::now() - Instant::now().saturating_duration_since(at));
         while self.hist.len() > HISTORY {
             self.hist.pop_front();
+            self.when.pop_front();
         }
     }
 
@@ -154,6 +160,18 @@ mod tests {
         live.update(Ok(counters(Some(9_000_000), Some(9_000_000))), at(8));
         assert_eq!(live.rate(), (None, None), "no speed across a gap");
         assert_eq!(live.hist.len(), 5);
+    }
+
+    #[test]
+    fn every_sample_keeps_its_own_time() {
+        let (mut live, t) = (Live::default(), Instant::now() - Duration::from_secs(1000));
+        for s in [0, 2, 600] {
+            live.update(Err("gone".into()), t + Duration::from_secs(s));
+        }
+        let gap = |a: usize, b: usize| live.when[b].duration_since(live.when[a]).unwrap().as_secs_f32().round();
+        assert_eq!((live.when.len(), gap(0, 1), gap(1, 2)), (3, 2.0, 598.0));
+        (0..HISTORY).for_each(|_| live.update(Err("gone".into()), t));
+        assert_eq!((live.when.len(), live.hist.len()), (HISTORY, HISTORY));
     }
 
     struct Scripted(u32);

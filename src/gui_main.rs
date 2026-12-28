@@ -112,7 +112,7 @@ pub struct State {
     /// This system has a safe for passwords.
     pub keychain: bool,
     /// The live values of the running or last test, download and upload, oldest first.
-    pub speed_trace: [Vec<f32>; 2],
+    pub speed_trace: [Vec<(f32, clock::SystemTime)>; 2],
     /// Why the router could not run the test and this computer did.
     pub speed_note: Option<String>,
     pub toast: Option<(String, f64)>,
@@ -236,7 +236,7 @@ impl State {
     /// One sample for the chart of the test; the latency has no speed to draw.
     pub fn trace_speed(&mut self, part: speedtest::Part, mbps: f32) {
         let i = match part { speedtest::Part::Download => 0, speedtest::Part::Upload => 1, speedtest::Part::Latency => return };
-        if self.speed_trace[i].len() < 600 { self.speed_trace[i].push(mbps); }
+        if self.speed_trace[i].len() < 600 { self.speed_trace[i].push((mbps, clock::SystemTime::now())); }
     }
 
     /// A test on the router tells no live speed; the WAN counters read during it do.
@@ -1374,6 +1374,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(file.parent().unwrap());
     }
 
+    /// The speeds of the test's chart, without their times.
+    fn traced(st: &State) -> [Vec<f32>; 2] {
+        st.speed_trace.clone().map(|side| side.iter().map(|s| s.0).collect())
+    }
+
     #[test]
     fn speed_samples_are_kept_for_the_chart() {
         use speedtest::{Event, Part};
@@ -1381,7 +1386,7 @@ mod tests {
         for (part, live) in [(Part::Latency, Some(3.0)), (Part::Download, None), (Part::Download, Some(90.0)), (Part::Upload, Some(20.0))] {
             st.on_speed(Event::Progress(part, live));
         }
-        assert_eq!(st.speed_trace, [vec![90.0], vec![20.0]], "a missing value is no sample");
+        assert_eq!(traced(&st), [vec![90.0], vec![20.0]], "a missing value is no sample");
     }
 
     #[test]
@@ -1393,7 +1398,7 @@ mod tests {
             st.speed = SpeedPhase::Running { router, part, live: None };
             st.trace_router(Some(30.0), Some(200.0));
         }
-        assert_eq!(st.speed_trace, [vec![200.0], vec![30.0]]);
+        assert_eq!(traced(&st), [vec![200.0], vec![30.0]]);
     }
 
     #[test]

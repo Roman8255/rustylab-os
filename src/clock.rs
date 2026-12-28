@@ -3,6 +3,33 @@
 pub use std::time::Instant;
 #[cfg(target_arch = "wasm32")]
 pub use web_time::Instant;
+#[cfg(all(feature = "gui", not(target_arch = "wasm32")))]
+pub use std::time::SystemTime;
+#[cfg(all(feature = "gui", target_arch = "wasm32"))]
+pub use web_time::SystemTime;
+
+/// Hour, minute and second of `t` on the clock on the wall where the window is: of this computer,
+/// or of the browser. `None` if the system cannot say.
+#[cfg(all(feature = "gui", target_arch = "wasm32"))]
+pub fn time_of_day(t: SystemTime) -> Option<(u32, u32, u32)> {
+    let ms = t.duration_since(web_time::UNIX_EPOCH).ok()?.as_millis() as f64;
+    let d = js_sys::Date::new(&ms.into());
+    Some((d.get_hours(), d.get_minutes(), d.get_seconds()))
+}
+#[cfg(all(feature = "gui", not(target_arch = "wasm32")))]
+pub fn time_of_day(t: SystemTime) -> Option<(u32, u32, u32)> {
+    let secs = t.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as libc::time_t;
+    // SAFETY: `tm` is plain data that the call fills; both pointers live through the call
+    let tm = unsafe {
+        let mut tm: libc::tm = std::mem::zeroed();
+        #[cfg(unix)]
+        let ok = !libc::localtime_r(&secs, &mut tm).is_null();
+        #[cfg(windows)]
+        let ok = libc::localtime_s(&mut tm, &secs) == 0;
+        ok.then_some(tm)?
+    };
+    Some((tm.tm_hour as u32, tm.tm_min as u32, tm.tm_sec as u32))
+}
 
 /// Puts readings on our clock at the distance they had on the clock of the machine that took them.
 /// The way here takes longer for one than for the next, and a browser may draw late; a speed made

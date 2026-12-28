@@ -728,3 +728,7 @@ they could not be ended ({}). The program conntrack is needed for that. => nedal
 Containers are not being reported right now. => Kontajnery sa momentálne neuvádzajú.
 Ports and Wi-Fi are not being reported right now. => Porty a Wi-Fi sa momentálne neuvádzajú.
 Wired or unknown => Káblové alebo neznáme
+{} min ago => pred {} min
+{} h {} min ago => pred {} h {} min
+Upload {} => Nahrávanie {}
+Download {} => Sťahovanie {}
