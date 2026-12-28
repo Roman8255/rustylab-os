@@ -67,10 +67,30 @@ impl Live {
         }
     }
 
+    /// Adds what was measured while we did not look (the agent's history) where no poll of ours
+    /// is near, so that taking it in twice changes nothing.
+    pub fn backfill(&mut self, past: &[(u64, Rate)], now: SystemTime) {
+        const NEAR: std::time::Duration = std::time::Duration::from_secs(3);
+        let mine: Vec<(SystemTime, Rate)> = self.when.iter().copied().zip(self.hist.iter().copied()).collect();
+        let near = |t: SystemTime| mine.iter().any(|(m, _)| m.duration_since(t).unwrap_or_else(|e| e.duration()) < NEAR);
+        let mut all = mine.clone();
+        all.extend(past.iter().map(|(age, rate)| (now - std::time::Duration::from_secs(*age), *rate)).filter(|p| !near(p.0)));
+        all.sort_by_key(|p| p.0);
+        let skip = all.len().saturating_sub(HISTORY);
+        (self.when, self.hist) = all.into_iter().skip(skip).unzip();
+    }
+
     /// The speed measured by the newest poll.
     pub fn rate(&self) -> Rate {
         self.hist.back().copied().unwrap_or((None, None))
     }
+}
+
+/// The points of the agent's `/api/history/wan` in steps of a second, as (age, speeds).
+pub fn past(v: &serde_json::Value) -> Vec<(u64, Rate)> {
+    let speed = |v: &serde_json::Value| v.as_f64().map(|n| n as f32);
+    let points = v["points"].as_array().filter(|_| v["step"] == 1);
+    points.into_iter().flatten().filter_map(|p| Some((p[0].as_u64().filter(|a| *a < 86_400)?, (speed(&p[1]), speed(&p[2]))))).collect()
 }
 
 native! {
@@ -140,6 +160,19 @@ impl Drop for Worker {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_agents_history_fills_the_chart_once() {
+        let mut live = Live::default();
+        live.update(Err("x".into()), Instant::now());
+        let v = serde_json::json!({"step": 1, "points": [[20, 1.0, 2.0], [19, null, null], [0, 5.0, 5.0]]});
+        let now = SystemTime::now();
+        live.backfill(&past(&v), now);
+        live.backfill(&past(&v), now);
+        assert_eq!(live.hist, [(Some(1.0), Some(2.0)), (None, None), (None, None)]);
+        assert_eq!(live.when.len(), 3);
+        assert!(past(&serde_json::json!({"step": 60, "points": [[0, 1, 1]]})).is_empty());
+    }
+
     use super::*;
 
     fn counters(rx: Option<u64>, tx: Option<u64>) -> Status {

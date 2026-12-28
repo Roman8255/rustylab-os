@@ -349,6 +349,8 @@ struct App {
     frame: u32,
     shot: Option<std::path::PathBuf>,
     shot_requested: bool,
+    /// The agent's latest speed history and when it came.
+    past: (serde_json::Value, clock::Instant),
     worker: Option<openwrt::Worker>,
     /// The clock of the router agent, when it tells it.
     router_clock: clock::Elsewhere,
@@ -417,7 +419,7 @@ impl App {
 
     fn with_state(st: State) -> Self {
         App {
-            sample_sim: Sim::new(), sim: Sim::empty(), st, last: Instant::now(), frame: 0, shot: None, shot_requested: false, worker: None, router_clock: Default::default(),
+            sample_sim: Sim::new(), sim: Sim::empty(), st, past: (Default::default(), Instant::now()), last: Instant::now(), frame: 0, shot: None, shot_requested: false, worker: None, router_clock: Default::default(),
             memory: Default::default(), speed_rx: None, held: Held::default(), watch: Default::default(), store: None,
             #[cfg(not(target_arch = "wasm32"))]
             other: None,
@@ -718,6 +720,24 @@ impl App {
         }
     }
 
+    /// The speed chart of the router starts with what its agent saw, also before we looked.
+    fn fill_history(&mut self) {
+        // a connector reads another router, whose history the agent does not have
+        if self.st.sample || !self.st.live || !matches!(self.st.rt, Some((None, _))) { return; }
+        let agent::Reply::Ready(v) = self.st.agent.get("/api/history/wan?secs=1200", std::time::Duration::from_secs(30)) else { return };
+        // an answer is taken in when it comes: its ages are counted from then
+        let fresh = *v != self.past.0;
+        if fresh { self.past = (v.clone(), clock::Instant::now()); }
+        let Some((_, live)) = &mut self.st.rt else { return };
+        let Some(real) = &mut self.sim.real else { return };
+        // again after the first poll, and when the router was connected anew
+        if !fresh && live.hist.len() >= connect::worker::HISTORY.min(self.past.0["points"].as_array().map_or(0, Vec::len)) { return; }
+        let since = self.past.1.elapsed().as_secs();
+        let past: Vec<_> = connect::worker::past(&self.past.0).into_iter().map(|(age, rate)| (age + since, rate)).collect();
+        live.backfill(&past, clock::SystemTime::now());
+        real.backfill(&past);
+    }
+
     fn tick(&mut self, ctx: &egui::Context) {
         // under "System" the theme can change at any time
         self.st.dark = ctx.theme() == egui::Theme::Dark;
@@ -737,6 +757,7 @@ impl App {
             self.other_link(ctx);
         }
         self.router_link(ctx);
+        self.fill_history();
         self.speed_test(ctx);
         // drains the agent link and feeds sample traffic even while another page is open
         let sample = self.st.sample;
