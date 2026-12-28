@@ -250,6 +250,7 @@ fn staging_leaves_the_live_file_alone() {
     let e = stage_uci(&h, "dhcp", &[("set", "dhcp.lan.limit=100")]).unwrap();
     assert_eq!((e.before.as_str(), text(&h, "dhcp").as_str()), ("old dhcp\n", "old dhcp\n"));
     assert_eq!(count(&f, "uci -c "), 2);
+    assert!(f.ran.lock().unwrap().iter().all(|l| l.ends_with(" set rustylabstage.lan.limit=100") || l.ends_with(" commit rustylabstage")));
     assert!(!std::fs::read_dir(h.root.join("tmp")).unwrap().flatten().any(|d| d.file_name().to_string_lossy().starts_with("rustylab-stage")));
 }
 
@@ -310,4 +311,40 @@ fn the_guard_rolls_back_and_ends() {
     uptime(&h, 1500);
     running.join().unwrap().unwrap();
     assert_old(&h);
+}
+
+/// Stuck changes are looked at every few seconds: that must not wear the flash.
+#[cfg(unix)]
+#[test]
+fn a_stuck_change_is_not_written_again_and_can_be_dismissed() {
+    use std::os::unix::fs::MetadataExt;
+    let inode = |h: &Host| std::fs::metadata(journal_path(h)).unwrap().ino();
+    let still = |h: &Host| {
+        let before = inode(h);
+        for _ in 0..3 {
+            assert!(recover(h).is_err());
+        }
+        assert_eq!(inode(h), before);
+    };
+
+    let (h, f) = router("stuck");
+    *f.fail.lock().unwrap() = "/etc/init.d/".into();
+    apply(&h, &both(), &["network"]).unwrap_err();
+    still(&h); // waiting for the next try
+    for s in [1100, 1300] {
+        uptime(&h, s);
+        assert!(recover(&h).is_err());
+    }
+    assert!(status(&h).unwrap().manual);
+    still(&h);
+
+    // a file that is gone counts as changed elsewhere
+    let (h, _f) = router("gone");
+    let p = apply(&h, &both(), &[]).unwrap();
+    std::fs::remove_file(config_path(&h, "dhcp")).unwrap();
+    assert_eq!(revert(&h, &p.id), Err(Error::Drift));
+    uptime(&h, 1100);
+    still(&h);
+    assert!(status(&h).unwrap().manual);
+    dismiss(&h, &p.id).unwrap();
 }
