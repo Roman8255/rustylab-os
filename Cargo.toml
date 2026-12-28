@@ -32,7 +32,9 @@ getrandom = "0.4"
 js-sys = "0.3"
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
-web-sys = { version = "0.3", features = ["AbortSignal", "Document", "Element", "Headers", "HtmlCanvasElement", "Navigator", "RequestInit", "Response", "Window"] }
+web-sys = { version = "0.3", features = ["AbortSignal", "Blob", "BlobPropertyBag", "Document", "Element", "File", "FileList", "Headers", "HtmlAnchorElement", "HtmlCanvasElement", "HtmlElement", "HtmlInputElement", "Navigator", "Node", "RequestInit", "Response", "Url", "Window"] }
+# a dropped file is measured before it is read
+egui = { version = "0.38.1", features = ["web_file"] }
 web-time = "1.1"
 
 [target.'cfg(target_os = "macos")'.dependencies]

@@ -1,10 +1,10 @@
 //! The "Statistics" tab: traffic over time, findings, devices, protocols and names.
-use super::{body, cell, device_of, empty_flows, expand_home, fmt_bytes, label_cell, origin, txt, up_down, Source, TrafficState};
+use super::{body, cell, device_of, empty_flows, fmt_bytes, label_cell, origin, txt, up_down, Source, TrafficState};
 use crate::i18n::{tr, trf};
 use crate::sim::Sim;
 use crate::theme::pal;
 use crate::traffic::flows::DeviceActivity;
-use crate::traffic::insight::{category, write_new, Finding, Insight, Severity, SERIES_SECS};
+use crate::traffic::insight::{category, Finding, Insight, Severity, SERIES_SECS};
 use crate::traffic::Proto;
 use crate::widgets::*;
 use crate::State;
@@ -183,11 +183,13 @@ fn detail(ui: &mut Ui, sim: &Sim, t: &TrafficState, ip: IpAddr) -> bool {
 }
 
 /// One file to write to, and the buttons that write it. An existing file is kept.
-fn export_row(ui: &mut Ui, state: &mut InsightUi, buttons: &[&str]) -> Option<usize> {
+fn export_row(ui: &mut Ui, state: &mut InsightUi, buttons: &[&str], web: bool) -> Option<usize> {
     let p = pal(ui);
     let mut pressed = None;
     ui.horizontal_wrapped(|ui| {
-        ui.add(egui::TextEdit::singleline(&mut state.csv_path).hint_text(tr("Export to file, e.g. ~/traffic.csv")).desired_width(280.0).min_size(vec2(0.0, 32.0)));
+        if !web {
+            ui.add(egui::TextEdit::singleline(&mut state.csv_path).hint_text(tr("Export to file, e.g. ~/traffic.csv")).desired_width(280.0).min_size(vec2(0.0, 32.0)));
+        }
         for (i, label) in buttons.iter().enumerate() {
             if button(ui, label, false).clicked() {
                 pressed = Some(i);
@@ -200,7 +202,19 @@ fn export_row(ui: &mut Ui, state: &mut InsightUi, buttons: &[&str]) -> Option<us
     pressed
 }
 
-fn export(state: &mut InsightUi, csv: String) {
+/// `name`: what a browser saves the download under; on a computer the typed path counts.
+#[cfg(target_arch = "wasm32")]
+fn export(state: &mut InsightUi, name: &str, csv: String) {
+    state.note = Some(match crate::webapp::files::download(name, "text/csv;charset=utf-8", csv.as_bytes()) {
+        Ok(()) => (trf("Exported to {}", &[name]), false),
+        Err(e) => (trf("Could not save: {}", &[&tr(&e)]), true),
+    });
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn export(state: &mut InsightUi, _name: &str, csv: String) {
+    use super::expand_home;
+    use crate::traffic::insight::write_new;
     let path = state.csv_path.trim().to_string();
     state.note = Some(if path.is_empty() {
         (tr("Type where to save the file first."), true)
@@ -214,10 +228,10 @@ fn export(state: &mut InsightUi, csv: String) {
 }
 
 /// "Export CSV" of the connections shown.
-pub(super) fn export_connections(ui: &mut Ui, t: &mut TrafficState) {
-    if export_row(ui, &mut t.insight_ui, &["Export connections (CSV)"]).is_some() {
+pub(super) fn export_connections(ui: &mut Ui, t: &mut TrafficState, web: bool) {
+    if export_row(ui, &mut t.insight_ui, &["Export connections (CSV)"], web).is_some() {
         let flows = t.flow_cache.as_ref().map_or(&[][..], |c| &c.flows);
-        export(&mut t.insight_ui, crate::traffic::insight::connections_csv(flows));
+        export(&mut t.insight_ui, "connections.csv", crate::traffic::insight::connections_csv(flows));
     }
 }
 
@@ -333,7 +347,7 @@ pub(super) fn statistics(ui: &mut Ui, sim: &Sim, st: &mut State) {
             ui.add_space(10.0);
             card(ui, |ui| {
                 title(ui, "Export");
-                pressed = export_row(ui, &mut st.traffic.insight_ui, &["Export devices (CSV)", "Export findings (CSV)"]);
+                pressed = export_row(ui, &mut st.traffic.insight_ui, &["Export devices (CSV)", "Export findings (CSV)"], st.web);
             });
         }
         let t = &mut st.traffic;
@@ -344,7 +358,7 @@ pub(super) fn statistics(ui: &mut Ui, sim: &Sim, st: &mut State) {
             } else {
                 insight.findings_csv()
             };
-            export(&mut t.insight_ui, csv);
+            export(&mut t.insight_ui, if which == 0 { "devices.csv" } else { "findings.csv" }, csv);
         }
         if close {
             t.insight_ui.selected = None;
@@ -394,9 +408,9 @@ mod tests {
         let file = std::env::temp_dir().join(format!("rustylab-stats-{}.csv", std::process::id()));
         let _ = std::fs::remove_file(&file);
         st.traffic.insight_ui.csv_path = file.display().to_string();
-        export(&mut st.traffic.insight_ui, "a".into());
+        export(&mut st.traffic.insight_ui, "x.csv", "a".into());
         assert_eq!(st.traffic.insight_ui.note.as_ref().map(|n| n.1), Some(false));
-        export(&mut st.traffic.insight_ui, "b".into());
+        export(&mut st.traffic.insight_ui, "x.csv", "b".into());
         assert_eq!(st.traffic.insight_ui.note.as_ref().map(|n| n.1), Some(true));
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "a");
         std::fs::remove_file(&file).unwrap();
