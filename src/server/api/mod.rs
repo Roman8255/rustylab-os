@@ -8,6 +8,7 @@
 //! fields, reasons are fixed texts.
 
 mod network;
+mod safety;
 mod system;
 #[cfg(test)]
 mod testing;
@@ -29,6 +30,8 @@ const FRESH: Duration = Duration::from_secs(5);
 pub(super) struct State {
     network: network::State,
     system: system::State,
+    /// One-time confirmation tokens, see `server::safety`.
+    pub(super) tokens: super::safety::Tokens,
     conntrack: Cache<Option<String>>,
 }
 
@@ -57,11 +60,12 @@ pub(super) fn conntrack(sh: &Shared) -> Option<String> {
 }
 
 pub(super) fn get(sh: &Arc<Shared>, path: &str, query: &str) -> Option<Answer> {
-    network::get(sh, path).or_else(|| system::get(sh, path, query))
+    network::get(sh, path).or_else(|| system::get(sh, path, query)).or_else(|| safety::get(sh, path))
 }
 
-pub(super) fn post(sh: &Arc<Shared>, path: &str, body: &Value) -> Option<Result<(), String>> {
-    system::post(sh, path, body)
+/// `from`: who asks, for `server::safety::Tokens::consume`.
+pub(super) fn post(sh: &Arc<Shared>, path: &str, body: &Value, _from: std::net::IpAddr) -> Option<Result<(), String>> {
+    system::post(sh, path, body).or_else(|| safety::post(sh, path, body))
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
