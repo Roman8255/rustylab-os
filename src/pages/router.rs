@@ -256,6 +256,8 @@ fn client_table(ui: &mut Ui, list: &[&Client], paused: Option<&[String]>, traffi
     let (snap, fresh) = wifi;
     let on_air = traffic && super::router_devices::stations(snap).next().is_some();
     let station = |c: &Client| super::router_devices::station(snap, &c.mac).map(|(_, s)| s);
+    // not every driver counts: a column nobody can fill is left out
+    let (rates, bytes) = super::router_devices::counted(super::router_devices::stations(snap).map(|(_, s)| s));
     let mut cols = vec![
         col("Connection", 2, p.ink2, &|c| or_dash(&c.link)),
         col("Address", 8, p.ink2, &|c| or_dash(&c.ip)),
@@ -264,10 +266,12 @@ fn client_table(ui: &mut Ui, list: &[&Client], paused: Option<&[String]>, traffi
     if on_air {
         use super::router_devices::{now, rate};
         cols.push(col("Signal", 5, p.ink2, &|c| station(c).and_then(|s| s.signal).map_or_else(|| "—".into(), |d| format!("{d} dBm"))));
-        cols.push(col("Download now", 7, p.down, &|c| rate(station(c).and_then(|s| now(s, fresh).1))));
-        cols.push(col("Upload now", 6, p.up, &|c| rate(station(c).and_then(|s| now(s, fresh).0))));
+        if rates {
+            cols.push(col("Download now", 7, p.down, &|c| rate(station(c).and_then(|s| now(s, fresh).1))));
+            cols.push(col("Upload now", 6, p.up, &|c| rate(station(c).and_then(|s| now(s, fresh).0))));
+        }
     }
-    if traffic {
+    if traffic && (!on_air || bytes) {
         let (down, up) = if on_air { ("Down since joining", "Up since joining") } else { ("Download", "Upload") };
         cols.push(col(down, 4, p.down, &|c| size(c.rx_bytes)));
         cols.push(col(up, 3, p.up, &|c| size(c.tx_bytes)));
@@ -360,9 +364,9 @@ fn clients(ui: &mut Ui, s: &Status, wifi: (Option<&Snapshot>, bool), query: &str
             return;
         }
         client_table(ui, &list, paused, true, wifi, cmds);
-        if super::router_devices::stations(snap).next().is_some() {
+        if super::router_devices::counted(super::router_devices::stations(snap).map(|(_, s)| s)) != (false, false) {
             ui.add_space(6.0);
-            muted(ui, "Signal, speed and traffic are known for Wi-Fi devices only.");
+            muted(ui, "Speed and traffic are known for Wi-Fi devices only.");
         }
     });
 }
@@ -534,6 +538,7 @@ fn dashboard(ui: &mut Ui, sim: &Sim, st: &mut State) {
             });
         }
         super::router_stats::internet(ui, snap);
+        super::router_stats::latency(ui, snap);
         if let Some(all) = snap.and_then(|s| s.containers.as_ref()) {
             ui.add_space(8.0);
             hline(ui);

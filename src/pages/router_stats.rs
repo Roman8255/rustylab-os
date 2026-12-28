@@ -10,9 +10,9 @@ use egui::{vec2, Layout, Rect, Sense, Ui};
 pub(super) const DAY: u64 = 86_400;
 
 pub(super) fn rows(ui: &mut Ui, snap: Option<&Snapshot>) {
-    let Some(m) = snap.map(|s| &s.metrics) else { return };
-    machine(ui, m);
-    latency(ui, m);
+    if let Some(s) = snap {
+        machine(ui, &s.metrics);
+    }
 }
 
 /// Processor, connections and storage.
@@ -30,7 +30,8 @@ pub(super) fn machine(ui: &mut Ui, m: &Metrics) {
 }
 
 /// One dot per host, like the sample page, with the host's name under it.
-fn latency(ui: &mut Ui, m: &Metrics) {
+pub(super) fn latency(ui: &mut Ui, snap: Option<&Snapshot>) {
+    let Some(m) = snap.map(|s| &s.metrics) else { return };
     if m.pings.is_empty() {
         return;
     }

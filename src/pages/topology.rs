@@ -117,16 +117,20 @@ pub fn real(ui: &mut Ui, sim: &Sim, st: &mut State) {
         let label = |ui: &Ui, name: &str| if name.is_empty() { crate::i18n::tr("Wired or unknown") } else { fit(ui, name, 12.5, 150.0) };
         // as wide as the longest text needs, so that no translation leaves its box
         let group_w = groups.iter().map(|(name, all)| text_width(ui, &label(ui, name), 12.5).max(text_width(ui, &count(all.len()), 11.0)) + 58.0).fold(NODE, f32::max).ceil();
-        let leaf_w = if any_rate { 370.0 } else { 230.0 };
-        let gap = NODE / 2.0 + group_w / 2.0 + 24.0;
-        let fixed = 100.0 + group_w / 2.0 + 40.0 + leaf_w + 16.0;
+        let leaf_w = if any_rate { 410.0 } else { 230.0 };
+        let rate = super::router_devices::rate;
+        // the two speeds of the line make this box wider than the others
+        let speeds = format!("{}  /  {}", rate(up), rate(down));
+        let inet_w = (text_width(ui, &speeds, 11.0) + 58.0).max(NODE).ceil();
+        let inet_x = (inet_w / 2.0 + 12.0).max(100.0);
+        let gap = NODE / 2.0 + group_w.max(inet_w) / 2.0 + 24.0;
+        let fixed = inet_x + group_w / 2.0 + 40.0 + leaf_w + 16.0;
         let size = vec2(ui.available_width().max(fixed + 2.0 * gap), ui.available_height().max(total + 60.0));
         let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
         let colw = ((rect.width() - fixed) / 2.0).max(gap);
         let cy = rect.center().y;
-        let (inet, gw) = (pos2(rect.left() + 100.0, cy), pos2(rect.left() + 100.0 + colw, cy));
-        let rate = super::router_devices::rate;
-        node(ui, inet, &crate::i18n::tr("Internet"), &format!("{}  /  {}", rate(up), rate(down)), icons::Kind::Nas);
+        let (inet, gw) = (pos2(rect.left() + inet_x, cy), pos2(rect.left() + inet_x + colw, cy));
+        wide_node(ui, inet, inet_w, &crate::i18n::tr("Internet"), &speeds, icons::Kind::Nas);
         let router = fit(ui, s.model.as_deref().unwrap_or("Router"), 12.5, 96.0);
         node(ui, gw, &router, s.wan_ip.as_deref().unwrap_or("—"), icons::Kind::Ap);
         // a line, with dots only when something is known to flow
@@ -137,7 +141,7 @@ pub fn real(ui: &mut Ui, sim: &Sim, st: &mut State) {
                 ui.painter().add(egui::Shape::line(vec![a, pos2(mid, a.y), pos2(mid, b.y), b], Stroke::new(1.5, p.border)));
             }
         };
-        line(ui, pos2(inet.x + NODE / 2.0, cy), pos2(gw.x - NODE / 2.0, cy), down);
+        line(ui, pos2(inet.x + inet_w / 2.0, cy), pos2(gw.x - NODE / 2.0, cy), down);
         let mut y = cy - total / 2.0;
         for (name, all) in &groups {
             let h = height(all.len());
