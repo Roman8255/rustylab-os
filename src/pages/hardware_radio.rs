@@ -33,6 +33,8 @@ struct Radio {
     /// `None` while it was not scanned.
     neighbours: Option<Vec<Value>>,
     networks: Vec<WifiNetwork>,
+    /// Whether the list of networks was read, so that an empty one means there are none.
+    listed: bool,
 }
 
 impl Radio {
@@ -40,7 +42,7 @@ impl Radio {
         Radio {
             name: word(r, "name").into(), band: r["band"].as_str().map(String::from), up: None, channel: r["channel"].as_u64().map(|c| c.to_string()),
             width: r["width"].as_str().map(String::from), txpower: r["txpower_dbm"].as_i64(), noise: r["noise_dbm"].as_i64(), bitrate: r["bitrate_mbps"].as_f64(),
-            neighbours: r["neighbours"].as_array().cloned(), networks: Vec::new(),
+            neighbours: r["neighbours"].as_array().cloned(), networks: Vec::new(), listed: false,
         }
     }
 
@@ -92,6 +94,7 @@ fn radios(sim: &Sim, st: &State, answer: Option<&Value>) -> Vec<Radio> {
         });
         let to = &mut all[at];
         to.up = r.up;
+        to.listed = true;
         to.band = to.band.take().or(r.band.map(String::from));
         to.channel = to.channel.take().or_else(|| r.channel.clone());
         to.width = to.width.take().or_else(|| r.width_mhz.map(|w| format!("{w} MHz")));
@@ -108,7 +111,7 @@ fn clients(sim: &Sim, st: &State, radios: &[Radio]) -> Vec<Client> {
             .iter()
             .filter(|d| d.band != Band::Wired)
             .map(|d| Client {
-                name: d.name.into(), address: d.ip.into(), network: sim.aps.get(d.ap).map_or_else(String::new, |a| a.name.into()), radio: String::new(), band: d.band.label().into(),
+                name: d.name.into(), address: d.ip.into(), network: sim.aps.get(d.ap.wrapping_sub(1)).map_or_else(String::new, |a| a.name.into()), radio: String::new(), band: d.band.label().into(),
                 signal: Some(d.dbm), link: (None, None), now: (Some(d.up), Some(d.down)), total: (None, None), uplink: false,
             })
             .collect();
@@ -246,7 +249,7 @@ fn table(ui: &mut Ui, radios: &[Radio], answer: Option<&Value>, act: &mut Option
                                     (_, true) => format!("{} · {}", r.name, tr("uplink")),
                                     _ => r.name.clone(),
                                 },
-                                None => r.name.clone(),
+                                None => String::new(),
                             };
                             ui.add(egui::Label::new(raw(under, 11.0, p.ink3)).truncate());
                         });
@@ -294,7 +297,7 @@ fn notes(ui: &mut Ui, radios: &[Radio]) {
     let p = pal(ui);
     let mut said: Vec<String> = Vec::new();
     for r in radios {
-        if r.networks.is_empty() && r.neighbours.is_none() {
+        if r.listed && r.networks.is_empty() {
             said.push(format!("{}: {}", r.name, tr("No network is set up on this radio.")));
         }
         for n in &r.networks {
@@ -473,7 +476,8 @@ fn health(ui: &mut Ui, clients: &[Client]) {
 fn client_table(ui: &mut Ui, st: &mut State, clients: &[Client]) {
     let p = pal(ui);
     let mut bands: Vec<&str> = clients.iter().map(|c| c.band.as_str()).collect();
-    bands.sort_unstable_by(|a, b| b.cmp(a));
+    // the faster band first, others after them
+    bands.sort_unstable_by_key(|b| (["6 GHz", "5 GHz", "2.4 GHz"].iter().position(|x| x == b).unwrap_or(3), *b));
     bands.dedup();
     let weak = |c: &&Client| c.signal.is_some_and(|s| s < WEAK);
     let mut names = vec![trf("All {}", &[&clients.len().to_string()])];

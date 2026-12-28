@@ -27,6 +27,8 @@ fn first_services() -> Vec<Value> {
 impl Sample {
     pub(super) fn data(&mut self, sim: &Sim, port: &str) -> Data {
         let t = sim.time;
+        // the sample home has been scanned before the page opens
+        self.scanned.get_or_insert(t);
         let ports: Vec<Value> = (0..6)
             .map(|i| {
                 let (up, down) = sim.wan(t + i as f64);
