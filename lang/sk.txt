@@ -703,3 +703,5 @@ This network is off. => Táto sieť je vypnutá.
 Connected devices and their signal need the package rpcd-mod-iwinfo on the router. => Na pripojené zariadenia a ich signál treba na routeri balík rpcd-mod-iwinfo.
 Link rate up => Rýchlosť spojenia hore
 Link rate down => Rýchlosť spojenia dole
+Light page => Ľahká stránka
+This page is not in the browser yet. => Táto stránka v prehliadači zatiaľ nie je.

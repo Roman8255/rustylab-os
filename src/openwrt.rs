@@ -2,14 +2,20 @@
 //! (`uhttpd-mod-ubus` + `rpcd`, plain HTTP on the LAN): reads status and sends commands.
 //! Also contains a tiny stand-in router (`--mock-openwrt <port>`) so everything can be
 //! tested in Docker without hardware.
-use crate::speedtest::{self, Part};
-use serde_json::{json, Value};
+use crate::clock::Instant;
+use crate::speedtest;
+use serde_json::Value;
 use std::collections::VecDeque;
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{Ipv6Addr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::net::Ipv6Addr;
+native! {
+    use crate::speedtest::Part;
+    use serde_json::json;
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{mpsc, Arc, Mutex};
+    use std::time::Duration;
+}
 
 pub const NULL_SESSION: &str = "00000000000000000000000000000000";
 const PAUSE_PREFIX: &str = "rustylab_pause_";
@@ -128,6 +134,8 @@ pub struct Hardware {
 
 #[derive(Clone, Debug, Default)]
 pub struct Snapshot {
+    /// When the counters were read, in milliseconds of the router's own clock. Only the agent says it.
+    pub taken_ms: Option<u64>,
     pub hostname: String,
     pub model: String,
     pub release: String,
@@ -193,8 +201,12 @@ pub struct Real {
 
 impl Real {
     pub fn new(snap: Snapshot) -> Self {
+        Self::read_at(snap, Instant::now())
+    }
+
+    pub fn read_at(snap: Snapshot, at: Instant) -> Self {
         let mut r = Real { snap: Snapshot::default(), rate: (None, None), hist: VecDeque::new(), last: None, last_push: 0.0 };
-        r.update(snap, Instant::now());
+        r.update(snap, at);
         r
     }
 
@@ -493,6 +505,7 @@ pub fn paused_from_sections(v: &Value) -> Vec<String> {
         .collect()
 }
 
+native! {
 pub struct Client {
     base: String,
     sid: String,
@@ -592,7 +605,7 @@ impl Client {
         let conntrack = if with_docker { self.exec("/bin/cat", &["/proc/net/nf_conntrack"]).ok() } else { None };
         // last, so that the slow questions above do not come between the counters and their time
         let (rx_bytes, tx_bytes) = self.wan_counters(&wan);
-        Ok(Snapshot { hostname, model, release, uptime_s, load1, mem_total, mem_free, leases, rx_bytes, tx_bytes, wan_ip, hw: None, temp_c, paused, containers, conntrack, conntrack_asked: with_docker, lan6, offload })
+        Ok(Snapshot { taken_ms: None, hostname, model, release, uptime_s, load1, mem_total, mem_free, leases, rx_bytes, tx_bytes, wan_ip, hw: None, temp_c, paused, containers, conntrack, conntrack_asked: with_docker, lan6, offload })
     }
 
     /// (received, sent) bytes of the WAN device. When the device changes, for example after a
@@ -747,6 +760,8 @@ impl Client {
     }
 }
 
+} // native
+
 pub fn cmd_label(cmd: &Cmd) -> String {
     match cmd {
         Cmd::Reboot => "Restart gateway".into(),
@@ -758,6 +773,11 @@ pub fn cmd_label(cmd: &Cmd) -> String {
     }
 }
 
+/// In a browser the same thing asks the agent.
+#[cfg(target_arch = "wasm32")]
+pub use crate::webapp::worker::Worker;
+
+native! {
 /// How often ports and Wi-Fi are asked about.
 const HARDWARE_EVERY: Duration = Duration::from_secs(10);
 
@@ -1143,6 +1163,8 @@ pub fn serve_mock_state(bind: &str) -> std::io::Result<(std::net::SocketAddr, Ar
 pub fn serve_mock(bind: &str) -> std::io::Result<std::net::SocketAddr> {
     serve_mock_state(bind).map(|(a, _)| a)
 }
+
+} // native
 
 #[cfg(test)]
 mod tests {

@@ -2280,11 +2280,16 @@ dependencies = [
  "egui",
  "getrandom",
  "image",
+ "js-sys",
  "md-5",
  "num-bigint",
  "security-framework",
  "serde_json",
  "ureq",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "web-time",
  "winit",
 ]
 
