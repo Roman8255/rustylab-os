@@ -50,6 +50,10 @@ pub struct View {
     pub(super) kind: usize,
     pub(super) search: String,
     pub(super) sort: usize,
+    /// The form for a new zone rule is open.
+    pub(super) adding: bool,
+    /// The device whose limits the policy page shows.
+    pub(super) picked: String,
 }
 
 /// The answer for `path`: from the sample home, or the agent's latest. `Err(None)`: on its way.
