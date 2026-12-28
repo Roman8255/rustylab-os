@@ -7,7 +7,7 @@
 //! or logged: Wi-Fi status and error texts can contain passwords. Answers are built from named
 //! fields, reasons are fixed texts. The one exception are a container's logs (`docker.rs`).
 
-mod autopilot;
+pub(super) mod autopilot;
 pub(super) mod docker;
 pub(super) mod proxy;
 mod proxy_traffic;
