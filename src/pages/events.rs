@@ -1,10 +1,11 @@
 //! The event log of the Time machine and the audit log of Settings, from the router agent's
 //! `/api/timeline` and `/api/audit`.
 
+use super::settings_net::look::{entry, line, pad, panel};
 use crate::i18n::{tr, trf};
 use crate::theme::{fs, pal};
 use crate::widgets::*;
-use crate::widgets_controls::select;
+use crate::widgets_controls::{empty_state, select};
 use crate::State;
 use egui::Ui;
 use serde_json::{json, Value};
@@ -89,12 +90,7 @@ fn list(ui: &mut Ui, rows: &[Row]) {
         ui.horizontal(|ui| {
             ui.set_min_height(28.0);
             ui.add_sized([120.0, 18.0], egui::Label::new(raw(day_and_time(r.ago), fs::SM, p.ink3)));
-            dot(ui, match r.level.as_str() {
-                "warn" => p.warn,
-                "critical" => p.bad,
-                "notice" => p.blue,
-                _ => p.offline,
-            });
+            dot(ui, level_color(&p, &r.level));
             ui.label(rt(&r.text, fs::BASE, p.ink));
             if r.times > 1 {
                 ui.label(raw(format!("×{}", r.times), fs::SM, p.ink2));
@@ -162,13 +158,61 @@ pub fn log(ui: &mut Ui, st: &mut State) {
     }
 }
 
+/// The audit log of Settings, as a panel of two-line rows.
 pub fn audit(ui: &mut Ui, st: &mut State) {
-    select(ui, "audit-span", &mut st.events.audit_span, &SPAN_NAMES, 120.0);
-    ui.add_space(6.0);
-    let path = format!("/api/audit?days={}", SPANS[st.events.audit_span.min(3)]);
-    let answer = if st.sample { Some(sample()) } else { ask_agent(ui, st, &path) };
-    if let Some(answer) = answer {
-        list(ui, &rows(&answer, if st.sample { "operation" } else { "" }));
+    let span = st.events.audit_span;
+    let mut picked = span;
+    panel(ui, "Audit log", "", |ui| {
+        seg(ui, &mut picked, &SPAN_NAMES, false);
+    }, |ui| {
+        pad(ui, |ui| muted(ui, "What was changed from this console."));
+        let path = format!("/api/audit?days={}", SPANS[span.min(3)]);
+        let answer = if st.sample {
+            sample()
+        } else if let crate::agent::Reply::Ready(v) = st.agent.get(&path, Duration::from_secs(10)) {
+            v.clone()
+        } else {
+            // says why there is no answer
+            return pad(ui, |ui| {
+                ask_agent(ui, st, &path);
+            });
+        };
+        entries(ui, &rows(&answer, if st.sample { "operation" } else { "" }));
+    });
+    st.events.audit_span = picked;
+}
+
+fn entries(ui: &mut Ui, rows: &[Row]) {
+    let p = pal(ui);
+    if rows.is_empty() {
+        pad(ui, |ui| {
+            empty_state(ui, crate::icons::Icon::Clock, "No events in this time.", None);
+        });
+    }
+    for r in rows.iter().take(100) {
+        entry(ui, 52.0, |ui| {
+            ui.horizontal(|ui| {
+                dot(ui, level_color(&p, &r.level));
+                ui.label(rt(&r.text, fs::BASE, p.ink));
+                if r.times > 1 {
+                    ui.label(raw(format!("×{}", r.times), fs::SM, p.ink2));
+                }
+            });
+            let under = if r.detail.is_empty() { day_and_time(r.ago) } else { format!("{} / {}", day_and_time(r.ago), r.detail) };
+            ui.horizontal(|ui| {
+                ui.add_space(16.0);
+                line(ui, raw(under, fs::SM, p.ink3));
+            });
+        }, |_| {});
+    }
+}
+
+fn level_color(p: &crate::theme::Pal, level: &str) -> egui::Color32 {
+    match level {
+        "warn" => p.warn,
+        "critical" => p.bad,
+        "notice" => p.blue,
+        _ => p.offline,
     }
 }
 
