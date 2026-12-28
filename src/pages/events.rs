@@ -1,4 +1,4 @@
-//! The event log of the Time machine and the audit log of Settings, from the router agent's
+//! What the Time machine and the audit log of Settings read, from the router agent's
 //! `/api/timeline` and `/api/audit`.
 
 use crate::i18n::{tr, trf};
@@ -10,17 +10,19 @@ use egui::Ui;
 use serde_json::{json, Value};
 use std::time::Duration;
 
-const KINDS: [&str; 7] = ["All", "Devices on/off", "Roaming & addresses", "Broadband", "Auto routing", "Operations", "System & security"];
-const CATEGORIES: [&str; 7] = ["", "device", "address", "wan", "autopilot", "operation", "system"];
-const SPANS: [u64; 4] = [1, 7, 30, 90];
-const SPAN_NAMES: [&str; 4] = ["Last 24 h", "7 days", "30 days", "90 days"];
+pub(super) const SPANS: [u64; 4] = [1, 7, 30, 90];
+pub(super) const SPAN_NAMES: [&str; 4] = ["Last 24 h", "7 days", "30 days", "90 days"];
 /// The same line again within this time is counted, not repeated.
 const REPEAT_S: u64 = 600;
 
 #[derive(Default)]
 pub struct Events {
-    kind: usize,
-    span: usize,
+    /// The Time machine: chosen kind and span, its device filter, the open row and the row to show.
+    pub(super) kind: usize,
+    pub(super) span: usize,
+    pub(super) query: String,
+    pub(super) open: Option<String>,
+    pub(super) jump: Option<usize>,
     audit_span: usize,
 }
 
@@ -52,17 +54,18 @@ pub fn day_and_time(ago: u64) -> String {
     }
 }
 
-struct Row {
-    ago: u64,
-    level: String,
-    text: String,
-    detail: String,
-    mac: String,
-    times: usize,
+pub(super) struct Row {
+    pub(super) ago: u64,
+    pub(super) category: String,
+    pub(super) level: String,
+    pub(super) text: String,
+    pub(super) detail: String,
+    pub(super) mac: String,
+    pub(super) times: usize,
 }
 
 /// Newest first; the same line in quick succession becomes one.
-fn rows(answer: &Value, category: &str) -> Vec<Row> {
+pub(super) fn rows(answer: &Value, category: &str) -> Vec<Row> {
     let now = answer["now"].as_u64().unwrap_or(0);
     let mut out: Vec<Row> = Vec::new();
     for e in answer["entries"].as_array().into_iter().flatten() {
@@ -74,7 +77,7 @@ fn rows(answer: &Value, category: &str) -> Vec<Row> {
         let (text, detail) = (word("text"), word("detail"));
         match out.last_mut() {
             Some(r) if r.text == text && r.detail == detail && ago.saturating_sub(r.ago) <= REPEAT_S * r.times as u64 => r.times += 1,
-            _ => out.push(Row { ago, level: word("level"), text, detail, mac: word("mac"), times: 1 }),
+            _ => out.push(Row { ago, category: word("category"), level: word("level"), text, detail, mac: word("mac"), times: 1 }),
         }
     }
     out
@@ -116,50 +119,6 @@ fn sample() -> Value {
         e(52000, "autopilot", "notice", "Auto routing switched a group", ""),
         e(80000, "system", "info", "Agent started", ""),
     ]})
-}
-
-/// The event log below the Time machine.
-pub fn log(ui: &mut Ui, st: &mut State) {
-    title(ui, "Event log");
-    ui.add_space(6.0);
-    ui.horizontal(|ui| {
-        select(ui, "event-kind", &mut st.events.kind, &KINDS, 190.0);
-        select(ui, "event-span", &mut st.events.span, &SPAN_NAMES, 120.0);
-        if st.route_mac.is_some() && link(ui, "All devices").clicked() {
-            st.route_mac = None;
-        }
-    });
-    ui.add_space(6.0);
-    let days = SPANS[st.events.span.min(3)];
-    let mut path = format!("/api/timeline?days={days}");
-    if let Some(mac) = &st.route_mac {
-        path += &format!("&mac={mac}");
-    }
-    let answer = if st.sample { Some(sample()) } else { ask_agent(ui, st, &path) };
-    let Some(answer) = answer else { return };
-    let rows = rows(&answer, CATEGORIES[st.events.kind.min(6)]);
-    list(ui, &rows);
-    // one device's events
-    let mut devices: Vec<&str> = rows.iter().map(|r| r.mac.as_str()).filter(|m| !m.is_empty()).collect();
-    devices.sort_unstable();
-    devices.dedup();
-    if st.route_mac.is_none() && !devices.is_empty() {
-        ui.add_space(6.0);
-        ui.horizontal_wrapped(|ui| {
-            muted(ui, "Only one device:");
-            for mac in devices.into_iter().take(12) {
-                if ui.link(mac).clicked() {
-                    st.route_mac = Some(mac.to_string());
-                }
-            }
-        });
-    }
-    if answer["cut"] == true {
-        muted(ui, "Only the newest 200 events are shown.");
-    }
-    if st.events.span < 3 && button(ui, "Load more days", false).clicked() {
-        st.events.span += 1;
-    }
 }
 
 pub fn audit(ui: &mut Ui, st: &mut State) {

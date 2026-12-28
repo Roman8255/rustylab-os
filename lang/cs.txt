@@ -1653,3 +1653,14 @@ Network shares are not available => Síťová sdílení nejsou dostupná
 {} shared folders / {} connected => Sdílené složky: {} / připojení: {}
 Shared folders => Sdílené složky
 No preview => Bez náhledu
+# Time machine
+Filter devices => Filtrovat zařízení
+Only this device => Jen toto zařízení
+IP => IP
+Event => Událost
+{} entries => Záznamy: {}
+Got address => Dostalo adresu
+Lease ended => Pronájem skončil
+New address => Nová adresa
+Measured for {} => Naměřeno: {}
+All events => Všechny události
