@@ -1,5 +1,7 @@
 pub mod clients;
 pub mod console;
+pub mod control;
+mod control_sample;
 pub mod docker;
 pub mod drive;
 pub mod hardware;
@@ -35,6 +37,12 @@ pub fn show(ui: &mut egui::Ui, sim: &mut Sim, st: &mut State) {
         // the agent tells more about containers than the router's own list
         if st.module == Module::Docker && st.agent.is_on() {
             return docker::show(ui, sim, st);
+        }
+        if st.agent.is_on() && matches!(st.module, Module::Clients) {
+            return clients::show(ui, sim, st, 0);
+        }
+        if st.agent.is_on() && st.module == Module::Policy {
+            return policy::show(ui, sim, st, tab);
         }
         return router::real(ui, sim, st);
     }
