@@ -1,8 +1,10 @@
 use super::body;
+use super::kit;
+use super::settings_net::look::{self, entry, line, pad, panel};
 use crate::sim::*;
 use crate::theme::{self, pal};
 use crate::widgets::*;
-use crate::widgets_controls::checkbox;
+use crate::widgets_controls::{checkbox, toggle};
 use crate::State;
 use egui::{Align, Ui};
 
@@ -162,26 +164,34 @@ pub fn show(ui: &mut Ui, sim: &mut Sim, st: &mut State) {
     });
 }
 
+/// A row of a settings panel: its name, and the control at the end.
+fn setting(ui: &mut Ui, label: &str, control: impl FnOnce(&mut Ui)) {
+    let p = pal(ui);
+    entry(ui, 48.0, |ui| line(ui, rt(label, 13.0, p.ink)), control);
+}
+
+/// A row with a switch.
+fn switch(ui: &mut Ui, label: &str, on: &mut bool) {
+    setting(ui, label, |ui| {
+        toggle(ui, on, label);
+    });
+}
+
 fn general(ui: &mut Ui, _sim: &mut Sim, st: &mut State) {
     let p = pal(ui);
     body(ui, |ui| {
-        ui.label(rt("Gateway settings", 18.0, p.ink).strong());
-        ui.add_space(12.0);
+        ui.set_max_width(look::WIDTH);
+        kit::section_head(ui, "Gateway settings", "", |_| {});
         focus(ui, st, 0);
-        card(ui, |ui| {
-            title(ui, "Appearance");
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.label(rt("Theme", 13.0, p.ink2));
+        panel(ui, "Appearance", "", |_| {}, |ui| {
+            setting(ui, "Theme", |ui| {
                 let mut s = st.theme_pref;
                 if seg(ui, &mut s, &["System", "Light", "Dark"], false) {
                     st.theme_pref = s;
                     theme::apply_choice(ui.ctx(), s);
                 }
             });
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                ui.label(rt("Language", 13.0, p.ink2));
+            setting(ui, "Language", |ui| {
                 let names: Vec<&str> = crate::i18n::LANGS.iter().map(|l| l.name).collect();
                 let mut l = st.lang;
                 if seg(ui, &mut l, &names, false) {
@@ -190,27 +200,23 @@ fn general(ui: &mut Ui, _sim: &mut Sim, st: &mut State) {
                 }
             });
         });
-        ui.add_space(12.0);
+        ui.add_space(16.0);
         focus(ui, st, 1);
-        card(ui, |ui| {
-            title(ui, "General");
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.label(rt("Gateway name", 13.0, p.ink2));
+        panel(ui, "General", "", |_| {}, |ui| {
+            setting(ui, "Gateway name", |ui| {
                 // left empty, the router's own name is shown
                 let own = st.own_name().to_string();
                 ui.add(egui::TextEdit::singleline(&mut st.gw_name).hint_text(egui::RichText::new(own).color(p.ink3)).desired_width(220.0));
             });
-            ui.add_space(4.0);
-            checkbox(ui, &mut st.live, "Live refresh");
+            switch(ui, "Live refresh", &mut st.live);
             if !st.web {
-                checkbox(ui, &mut st.sample, "Show sample data");
-                muted(ui, "A made-up home for looking around. When off, only your router's data is shown.");
+                switch(ui, "Show sample data", &mut st.sample);
+                pad(ui, |ui| muted(ui, "A made-up home for looking around. When off, only your router's data is shown."));
             }
         });
         // a browser belongs to the router it came from: there is nothing to connect
         if !st.web {
-            ui.add_space(12.0);
+            ui.add_space(16.0);
             focus(ui, st, 2);
             focus(ui, st, 6);
             card(ui, |ui| {
@@ -220,27 +226,25 @@ fn general(ui: &mut Ui, _sim: &mut Sim, st: &mut State) {
                 ui.add_enabled_ui(!st.sample, |ui| router_card(ui, st));
             });
         }
-        ui.add_space(12.0);
+        ui.add_space(16.0);
         focus(ui, st, 3);
-        card(ui, |ui| {
-            title(ui, "Notifications");
-            ui.add_space(6.0);
+        panel(ui, "Notifications", "", |_| {}, |ui| {
             for (i, n) in ["New device joins the network", "Internet drops or comes back", "Container stops unexpectedly"].iter().enumerate() {
-                checkbox(ui, &mut st.notify[i], n);
+                switch(ui, n, &mut st.notify[i]);
             }
         });
-        ui.add_space(12.0);
+        ui.add_space(16.0);
         focus(ui, st, 5);
-        card(ui, |ui| {
-            title(ui, "About");
-            ui.add_space(4.0);
-            kv(ui, "Version", val(ui, env!("CARGO_PKG_VERSION")));
-            let data = if st.sample { "Sample network (simulated)" } else if st.rt.is_some() { "Your router" } else { "No router connected" };
-            kv(ui, "Data", val(ui, data));
-            // the plain page works without this drawn console, also with a screen reader
-            if st.web && link(ui, "Open the light page").clicked() {
-                ui.ctx().open_url(egui::OpenUrl::same_tab("/light"));
-            }
+        panel(ui, "About", "", |_| {}, |ui| {
+            pad(ui, |ui| {
+                kv(ui, "Version", val(ui, env!("CARGO_PKG_VERSION")));
+                let data = if st.sample { "Sample network (simulated)" } else if st.rt.is_some() { "Your router" } else { "No router connected" };
+                kv(ui, "Data", val(ui, data));
+                // the plain page works without this drawn console, also with a screen reader
+                if st.web && link(ui, "Open the light page").clicked() {
+                    ui.ctx().open_url(egui::OpenUrl::same_tab("/light"));
+                }
+            });
         });
     });
     st.settings_focus = None; // also when that card is not on the page
