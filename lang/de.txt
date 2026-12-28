@@ -1844,3 +1844,14 @@ No client is weak. => Kein Client ist schwach.
 All {} => Alle {}
 Weak {} => Schwach {}
 Wireless client signal => Signal der WLAN-Clients
+# Time machine
+Filter devices => Geräte filtern
+Only this device => Nur dieses Gerät
+IP => IP
+Event => Ereignis
+{} entries => Einträge: {}
+Got address => Adresse erhalten
+Lease ended => Lease abgelaufen
+New address => Neue Adresse
+Measured for {} => Gemessen: {}
+All events => Alle Ereignisse

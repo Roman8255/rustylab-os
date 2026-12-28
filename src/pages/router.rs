@@ -142,8 +142,8 @@ pub fn available(sim: &Sim, st: &State, m: Module) -> bool {
         Module::Docker => kind.is_none() && sim.real.as_ref().is_none_or(|r| r.had_containers || r.snap.containers.is_some()),
         Module::Hardware => kind.is_none() && sim.real.as_ref().is_none_or(|r| r.had_hw || r.snap.hw.is_some()),
         Module::Console | Module::Topology => kind.is_none(),
-        // only the agent keeps a history; without one there is nothing to go back through
-        Module::Timeline => kind.is_none() && sim.real.as_ref().is_none_or(|r| r.snap.history.as_ref().is_some_and(super::timeline::measured)),
+        // the agent keeps the event log and the history; without it only a history already read is left
+        Module::Timeline => kind.is_none() && (st.agent.is_on() || sim.real.as_ref().is_none_or(|r| r.snap.history.as_ref().is_some_and(super::timeline::measured))),
         _ => false,
     }
 }
