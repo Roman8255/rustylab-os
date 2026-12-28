@@ -1,7 +1,11 @@
 pub mod clients;
 pub mod console;
+pub mod control;
+mod control_sample;
 pub mod docker;
 pub mod drive;
+mod drive_sample;
+mod drive_transfer;
 pub mod hardware;
 pub mod messages;
 pub mod overview;
@@ -41,6 +45,17 @@ pub fn show(ui: &mut egui::Ui, sim: &mut Sim, st: &mut State) {
         if st.module == Module::Proxy && st.agent.is_on() {
             return proxy::show(ui, sim, st, tab);
         }
+        // an agent that does not answer must not hide the router's own list
+        let agent_failed = st.rt.is_some() && st.agent.is_on() && st.module == Module::Clients && matches!(st.agent.get("/api/clients", std::time::Duration::from_secs(5)), crate::agent::Reply::Failed(_));
+        if st.agent.is_on() && st.module == Module::Clients && !agent_failed {
+            return clients::show(ui, sim, st, 0);
+        }
+        if st.agent.is_on() && st.module == Module::Policy {
+            return policy::show(ui, sim, st, tab);
+        }
+        if st.module == Module::Drive && st.agent.is_on() {
+            return drive::show(ui, st);
+        }
         return router::real(ui, sim, st);
     }
     match st.module {
@@ -54,7 +69,7 @@ pub fn show(ui: &mut egui::Ui, sim: &mut Sim, st: &mut State) {
         Module::Policy => policy::show(ui, sim, st, tab),
         Module::Speed => speed::show(ui, sim, st),
         Module::Docker => docker::show(ui, sim, st),
-        Module::Drive => drive::show(ui, sim, st),
+        Module::Drive => drive::show(ui, st),
         Module::Console => console::show(ui, sim, st),
         Module::Settings => settings::show(ui, sim, st),
     }
