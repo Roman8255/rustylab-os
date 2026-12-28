@@ -104,6 +104,12 @@ fn category(kind: Option<Kind>) -> (u8, &'static str, &'static str) {
     }
 }
 
+/// Sum of the measured parts; `None` when none was. A lower bound: for the dots, never shown.
+fn part<'a>(all: impl Iterator<Item = &'a Device>) -> Rates {
+    let add = |sum: Option<f32>, x: Option<f32>| x.map(|x| sum.unwrap_or(0.0) + x).or(sum);
+    all.fold((None, None), |(u, d), x| (add(u, x.rates.0), add(d, x.rates.1)))
+}
+
 /// Sum of the parts, only when every part was measured.
 fn sum<'a>(all: impl Iterator<Item = &'a Device>) -> Rates {
     all.fold((Some(0.0), Some(0.0)), |(u, d), x| (u.zip(x.rates.0).map(|(a, b)| a + b), d.zip(x.rates.1).map(|(a, b)| a + b)))
@@ -131,8 +137,8 @@ pub fn show_sample(ui: &mut Ui, sim: &mut Sim, st: &mut State) {
     draw(ui, &input, st);
 }
 
-/// The connected router with the devices it gave an address. Dots move only on lines whose speed
-/// is known: the one to the internet, and those whose every device was measured.
+/// The connected router with the devices it gave an address. Dots move only on lines with a
+/// measured speed; a group's figures are shown only when every device in it was measured.
 pub fn real(ui: &mut Ui, sim: &Sim, st: &mut State) {
     let Some((_, live)) = &st.rt else { return };
     let empty = crate::connect::Status::default();
@@ -184,6 +190,8 @@ struct Node {
     look: Look,
     count: usize,
     rates: Rates,
+    /// What moves the dots on the link to it: for a group, what its measured devices add up to.
+    flow: Rates,
     /// Set on a node with children: its key and whether they are shown.
     toggle: Option<(String, bool)>,
     mac: Option<String>,
@@ -207,7 +215,7 @@ fn tree(input: &Input, view: &View) -> Vec<Node> {
     let count = |n: usize| trf("{} clients", &[&n.to_string()]);
     let mut nodes = Vec::new();
     let add = |nodes: &mut Vec<Node>, id: String, parent: Option<usize>, title: String, sub: String, look: Look, rates: Rates| {
-        nodes.push(Node { id, title, sub, look, count: 0, rates, toggle: None, mac: None, parent, rect: Rect::NOTHING, anchor: egui::Pos2::ZERO });
+        nodes.push(Node { id, title, sub, look, count: 0, rates, flow: rates, toggle: None, mac: None, parent, rect: Rect::NOTHING, anchor: egui::Pos2::ZERO });
         nodes.len() - 1
     };
     let internet = add(&mut nodes, "internet".into(), None, tr("Internet"), String::new(), Look::Internet, input.wan);
@@ -230,6 +238,7 @@ fn tree(input: &Input, view: &View) -> Vec<Node> {
                 let open = searching || !view.flipped.contains(&key);
                 let n = add(&mut nodes, key.clone(), Some(gateway), name, count(mine.len()), Look::Ap, sum(mine.iter().copied()));
                 nodes[n].toggle = Some((key, open));
+                nodes[n].flow = part(mine.iter().copied());
                 if !open {
                     continue;
                 }
@@ -266,6 +275,7 @@ fn tree(input: &Input, view: &View) -> Vec<Node> {
             };
             let g = add(&mut nodes, key.clone(), Some(parent), label, String::new(), Look::Group(icon, warm), sum(all.iter().copied()));
             nodes[g].count = all.len();
+            nodes[g].flow = part(all.iter().copied());
             nodes[g].toggle = Some((key, open));
             if !open {
                 continue;
@@ -419,7 +429,7 @@ fn links(ui: &Ui, nodes: &[Node], vertical: bool, lit: &[usize], flows: &mut Has
         let n = &nodes[i];
         let dimmed = !lit.is_empty() && !lit.contains(&i);
         // nothing measured: no dots and nothing left to fade out
-        let flow = (n.rates != (None, None)).then(|| Flow::of(flows.get(&n.id).copied(), n.rates, dt));
+        let flow = (n.flow != (None, None)).then(|| Flow::of(flows.get(&n.id).copied(), n.flow, dt));
         tube::tube(ui.painter(), path, flow.map_or(0.0, |f| f.rate), p.blue, dark, if dimmed { 0.25 } else { 1.0 });
         let Some(flow) = flow else { continue };
         if !dimmed {
@@ -790,4 +800,19 @@ fn draw(ui: &mut Ui, input: &Input, st: &mut State) {
 fn fitting(content: Rect, viewport: egui::Vec2, min_zoom: f32) -> Rect {
     let zoom = (viewport.x / content.width()).min(viewport.y / content.height()).clamp(min_zoom, 1.0);
     Rect::from_center_size(content.center(), viewport / zoom)
+}
+
+#[cfg(test)]
+mod part_tests {
+    use super::*;
+
+    #[test]
+    fn a_partly_measured_group_moves_but_shows_no_total() {
+        let device = |n: u8, rates| Device { name: format!("d{n}"), ip: format!("10.0.0.{n}"), mac: n.to_string(), kind: None, ap: None, link_key: "wifi".into(), link: "Wi-Fi".into(), rates };
+        let input = Input { gateway: "r".into(), gateway_sub: String::new(), wan: (None, None), group: 1, aps: Vec::new(), devices: vec![device(2, (Some(1.0), Some(8.0))), device(3, (None, None))] };
+        let nodes = tree(&input, &View::default());
+        let group = nodes.iter().find(|n| matches!(n.look, Look::Group(..))).unwrap();
+        assert_eq!((group.rates, group.flow), ((None, None), (Some(1.0), Some(8.0))));
+        assert_eq!(part(input.devices[1..].iter()), (None, None));
+    }
 }

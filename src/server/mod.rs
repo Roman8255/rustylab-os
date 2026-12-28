@@ -110,7 +110,7 @@ fn handle(stream: TcpStream, from: IpAddr, sh: Arc<Shared>) {
         Verdict::Wait(s) => return refuse(&stream, 429, &format!("too many wrong passwords, try again in {s} s"), &format!("Retry-After: {s}\r\n")),
     }
     // long bodies only now, and only for the requests that have lists of names
-    let sink = req.method == "POST" && req.path.split('?').next() == Some(http::LAN_UP) && req.len <= http::LAN_UP_MAX;
+    let sink = req.method == "POST" && req.path.split('?').next() == Some(http::LAN_UP) && req.len > 8192 && req.len <= http::LAN_UP_MAX;
     let read = if sink { req.binary || rest.discard(req.len) } else { req.binary || ((req.len <= 8192 || req.path.starts_with("/api/files/")) && rest.body(&mut req)) };
     if !read {
         refuse(&stream, 400, "bad request", "");
