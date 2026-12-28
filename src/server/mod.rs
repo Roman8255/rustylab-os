@@ -68,12 +68,20 @@ impl Shared {
     /// `port` is our own: capture leaves it out.
     fn new(host: Host, password: String, port: u16) -> Shared {
         let traffic = capture::Capture::new(host.capture.clone(), &host.lan, port, capture::MAX_RUN);
+        // A router's memory is small: its buffer is bounded, a sixteenth of what is free.
+        let budget = capture_budget(host.read("/proc/meminfo").as_deref().unwrap_or(""));
+        *traffic.store.lock().unwrap_or_else(|e| e.into_inner()) = crate::traffic::flows::Store::new(budget / 1024, budget);
         let speed = Mutex::new(Speed { url: speedtest::base_url(), plan: speedtest::Plan::default(), running: None, last: None });
         let uptime = host.read("/proc/uptime").and_then(|t| t.split_whitespace().next()?.parse::<f64>().ok()).filter(|u| *u >= 0.0);
         let boot = host.read("/proc/sys/kernel/random/boot_id").unwrap_or_default().trim().to_string();
         let history = uptime.map(|now| history::load(&host, now, &boot)).unwrap_or_default();
         Shared { speed, host, password, status: Mutex::default(), traffic, guard: Mutex::default(), api: Default::default(), history: Mutex::new(history), booted: (uptime, boot), began: Instant::now() }
     }
+}
+
+/// Bytes of captured packets the agent keeps until they are fetched.
+fn capture_budget(meminfo: &str) -> usize {
+    (host::parse_meminfo(meminfo).1.unwrap_or(128 << 20) / 16).clamp(8 << 20, 64 << 20) as usize
 }
 
 fn refuse(stream: &TcpStream, code: u16, error: &str, extra: &str) {

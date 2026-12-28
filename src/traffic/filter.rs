@@ -59,6 +59,8 @@ enum Expr {
     Longer(u64),
     Shorter(u64),
     Word(String),
+    /// A reset, an error answer or a refusal.
+    Problem,
     /// A field of the detail tree on its own: it is there (a flag: it is set).
     Has(String),
     Compare(String, Op, String),
@@ -371,6 +373,7 @@ impl Parser {
             }
             _ => match filter_fields::proto_word(&word) {
                 Some(proto) => Expr::Proto(proto),
+                None if word.eq_ignore_ascii_case("problem") => Expr::Problem,
                 None => Expr::Word(word),
             },
         })
@@ -399,6 +402,7 @@ impl Expr {
             Expr::Any(parts) => parts.iter().any(|e| e.matches(p, tree)),
             Expr::Not(e) => !e.matches(p, tree),
             Expr::Proto(x) => d.proto == *x,
+            Expr::Problem => d.problem,
             Expr::Transport(x) => d.transport == *x,
             Expr::Ip(n) => n.contains(d.src_ip) || n.contains(d.dst_ip),
             Expr::Src(n) => n.contains(d.src_ip),
