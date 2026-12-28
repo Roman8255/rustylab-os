@@ -79,7 +79,9 @@ fn head(ui: &mut Ui, sim: &mut Sim, st: &mut State, c: &Value, status: &Value) {
         if ui.available_width() > 130.0 * figures.len() as f32 + 60.0 {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 for (label, value) in figures.iter().rev() {
-                    ui.allocate_ui_with_layout(vec2(0.0, 40.0), Layout::top_down(Align::Max), |ui| {
+                    let width = text_width(ui, value, 13.0).max(text_width(ui, &tr(label), 11.0)) + 16.0;
+                    ui.allocate_ui_with_layout(vec2(width, 40.0), Layout::top_down(Align::Max), |ui| {
+                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                         ui.label(rt(*label, 11.0, p.ink3));
                         rl(ui, value.as_str(), 13.0, p.ink);
                     });
