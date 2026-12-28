@@ -30,6 +30,7 @@ mod drive;
 mod drive_tests;
 mod network;
 mod overview;
+mod port_history;
 mod safety;
 pub(super) mod speed;
 mod system;
