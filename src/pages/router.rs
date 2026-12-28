@@ -131,9 +131,6 @@ pub fn from_openwrt(s: &Snapshot) -> Status {
 /// Whether a page has something to show. The menu greys out the ones that do not.
 /// Before the first reading, pages the router may still fill stay open.
 pub fn available(sim: &Sim, st: &State, m: Module) -> bool {
-    if st.web {
-        return m == Module::Overview;
-    }
     // the speed test measures from this computer when no router can; the traffic inspector
     // opens capture files and connects to the agent by itself
     if st.sample || matches!(m, Module::Overview | Module::Traffic | Module::Speed | Module::Settings) {
@@ -174,7 +171,8 @@ pub fn real(ui: &mut Ui, sim: &mut Sim, st: &mut State) {
             title(ui, "Nothing to show here yet");
             muted(ui, "Your router does not provide data for this page.");
             ui.add_space(10.0);
-            if button(ui, "Show sample data", false).clicked() {
+            // a browser shows only the router it came from
+            if !st.web && button(ui, "Show sample data", false).clicked() {
                 st.sample = true;
             }
         }),
