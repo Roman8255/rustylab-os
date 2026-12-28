@@ -20,6 +20,12 @@ const TEMPLATES: &[&str] = &[
     "the node is too slow",
     "the node was bad",
     "unlocked",
+    // server/api/speed.rs, pages/speed_lan.rs
+    "There is no speed test group in the proxy settings.",
+    "The proxy core has no HTTP port for the test.",
+    "The proxy rules do not send the test through the speed test group.",
+    "nothing was measured",
+    "a speed test is already running",
     // openwrt.rs
     "cannot reach router: {}",
     "router refused: {}",
