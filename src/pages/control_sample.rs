@@ -10,6 +10,7 @@ pub struct Sample {
     devices: std::collections::HashMap<String, Value>,
     zones: Option<Value>,
     ping: Value,
+    seeded: bool,
 }
 
 fn zones() -> Value {
@@ -24,7 +25,20 @@ impl Sample {
         self.devices.entry(mac.to_uppercase()).or_insert_with(|| json!({}))
     }
 
+    /// The sample home starts with a few limits, so that the pages have something to show.
+    fn seed(&mut self, sim: &Sim) {
+        if std::mem::replace(&mut self.seeded, true) {
+            return;
+        }
+        for (name, down, up, night) in [("Kids Tablet", 50, 20, 3), ("PlayStation 5", 200, 50, 0), ("Guest Laptop", 100, 30, 0)] {
+            if let Some(d) = sim.devices.iter().find(|d| d.name == name) {
+                self.entry(&d.mac)["policy"] = json!({"down": down, "up": up, "week": [night, night, night, night, night, 0, 0], "enabled": true});
+            }
+        }
+    }
+
     pub fn get(&mut self, sim: &Sim, path: &str) -> Value {
+        self.seed(sim);
         let none = json!({});
         match path {
             "/api/clients" => {
@@ -55,6 +69,7 @@ impl Sample {
     }
 
     pub fn post(&mut self, sim: &mut Sim, path: &str, body: &Value) {
+        self.seed(sim);
         let mac = body["mac"].as_str().unwrap_or("").to_uppercase();
         let at = sim.devices.iter().position(|d| d.mac.eq_ignore_ascii_case(&mac));
         match path {
