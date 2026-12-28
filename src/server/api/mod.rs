@@ -12,6 +12,7 @@ pub(super) mod docker;
 pub(super) mod proxy;
 mod proxy_traffic;
 mod network;
+mod overview;
 mod safety;
 mod system;
 #[cfg(test)]
@@ -34,6 +35,7 @@ const FRESH: Duration = Duration::from_secs(5);
 pub(super) struct State {
     docker: docker::State,
     network: network::State,
+    overview: overview::State,
     proxy: proxy::State,
     system: system::State,
     /// One-time confirmation tokens, see `server::safety`.
@@ -43,6 +45,11 @@ pub(super) struct State {
 
 impl State {
     /// Something on the router was changed: the next answers must be read again.
+    /// The once-a-minute pings, for `/api/overview`.
+    pub(super) fn record_pings(&self, pings: &[crate::openwrt::Ping]) {
+        self.overview.record(pings);
+    }
+
     pub(super) fn changed(&self) {
         self.docker.changed();
         self.proxy.changed();
@@ -68,7 +75,7 @@ pub(super) fn conntrack(sh: &Shared) -> Option<String> {
 }
 
 pub(super) fn get(sh: &Arc<Shared>, path: &str, query: &str) -> Option<Answer> {
-    network::get(sh, path).or_else(|| system::get(sh, path, query)).or_else(|| safety::get(sh, path)).or_else(|| docker::get(sh, path, query)).or_else(|| proxy::get(sh, path, query)).or_else(|| autopilot::get(sh, path))
+    network::get(sh, path).or_else(|| overview::get(sh, path)).or_else(|| system::get(sh, path, query)).or_else(|| safety::get(sh, path)).or_else(|| docker::get(sh, path, query)).or_else(|| proxy::get(sh, path, query)).or_else(|| autopilot::get(sh, path))
 }
 
 /// `from`: who asks, for `server::safety::Tokens::consume`.
