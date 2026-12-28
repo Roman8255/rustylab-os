@@ -283,6 +283,8 @@ fn tree(input: &Input, view: &View) -> Vec<Node> {
 /// Side of a node's icon, and the height of a group's card.
 const ICON: f32 = 40.0;
 const TITLE_MAX: f32 = 144.0;
+/// Width of the gateway's chassis.
+const CHASSIS: f32 = 88.0;
 
 fn rate(v: Option<f32>) -> String {
     super::router_devices::rate(v)
@@ -311,7 +313,8 @@ fn size(ui: &Ui, n: &Node) -> egui::Vec2 {
     }
     let text = text_width(ui, &n.title, 12.0).min(TITLE_MAX).max(text_width(ui, &n.sub, 11.0));
     let sub = if n.sub.is_empty() { 0.0 } else { 14.0 };
-    vec2(text.max(rates).max(ICON).ceil() + 4.0, ICON + 4.0 + 15.0 + sub + line)
+    let art = if matches!(n.look, Look::Gateway) { CHASSIS } else { ICON };
+    vec2(text.max(rates).max(art).ceil() + 4.0, ICON + 4.0 + 15.0 + sub + line)
 }
 
 /// each other across, every parent in the middle of its children.
@@ -405,7 +408,7 @@ fn links(ui: &Ui, nodes: &[Node], vertical: bool, lit: &[usize], flows: &mut Has
         let Some(parent) = n.parent else { continue };
         let (a, b) = (fork(ui, &nodes[parent], vertical), entry(ui, n, vertical));
         let feeds = nodes.iter().any(|c| c.parent == Some(i));
-        let tail = if feeds { Some(fork(ui, n, vertical)) } else { (!vertical && matches!(n.look, Look::Device(_))).then(|| b + vec2(14.0, 0.0)) };
+        let tail = if feeds { Some(fork(ui, n, vertical)) } else { (!vertical && !matches!(n.look, Look::Group(..))).then(|| b + vec2(14.0, 0.0)) };
         paths.push(Path::new(a, b, vertical, tail));
         ends.push(i);
     }
@@ -416,7 +419,7 @@ fn links(ui: &Ui, nodes: &[Node], vertical: bool, lit: &[usize], flows: &mut Has
         let n = &nodes[i];
         let dimmed = !lit.is_empty() && !lit.contains(&i);
         // nothing measured: no dots and nothing left to fade out
-        let flow = (n.rates != (None, None)).then(|| Flow::next(flows.get(&n.id).copied(), n.rates.0.unwrap_or(0.0), n.rates.1.unwrap_or(0.0), dt));
+        let flow = (n.rates != (None, None)).then(|| Flow::of(flows.get(&n.id).copied(), n.rates, dt));
         tube::tube(ui.painter(), path, flow.map_or(0.0, |f| f.rate), p.blue, dark, if dimmed { 0.25 } else { 1.0 });
         let Some(flow) = flow else { continue };
         if !dimmed {
@@ -467,15 +470,17 @@ fn node_of(ui: &mut Ui, n: &Node, vertical: bool, lit: bool, fade: f32) {
         }
         return;
     }
-    ui.painter().rect_filled(icon, 10.0, f(p.subtle));
     if lit {
         ui.painter().rect_stroke(icon.expand(2.0), 12.0, Stroke::new(2.0, p.blue), StrokeKind::Outside);
     }
-    let glyph = icon.shrink(4.0);
     match n.look {
-        Look::Internet => icons::draw(ui.painter(), icons::Icon::Globe, glyph.shrink(3.0), f(p.ink2)),
-        Look::Gateway | Look::Ap => icons::device_glyph(ui.painter(), glyph, Kind::Ap, ui.visuals().dark_mode),
-        Look::Device(kind) => icons::device_glyph(ui.painter(), glyph, kind, ui.visuals().dark_mode),
+        Look::Internet => {
+            ui.painter().rect_filled(icon, 10.0, f(p.subtle));
+            icons::draw(ui.painter(), icons::Icon::Globe, icon.shrink(7.0), f(p.ink2));
+        }
+        Look::Gateway => gateway_art(ui, n.anchor, fade),
+        Look::Ap => ap_art(ui, n.anchor, fade),
+        Look::Device(kind) => icons::device_glyph(ui.painter(), icon.shrink(2.0), kind, ui.visuals().dark_mode),
         Look::Group(..) => {}
     }
     let mut y = icon.bottom() + 4.0;
@@ -494,6 +499,40 @@ fn node_of(ui: &mut Ui, n: &Node, vertical: bool, lit: bool, fade: f32) {
     if shows_rates(n) {
         rates_line(ui, n, y, fade);
     }
+}
+
+/// Body and ports of the hardware pictures: dark in both themes, as the things themselves are.
+const BODY: Color32 = Color32::from_rgb(38, 41, 48);
+const LID: Color32 = Color32::from_rgb(58, 62, 72);
+const SOCKET: Color32 = Color32::from_rgb(160, 166, 178);
+
+/// The gateway: a low wide box with a vented lid and a row of sockets.
+fn gateway_art(ui: &Ui, at: egui::Pos2, fade: f32) {
+    let f = |c: Color32| c.gamma_multiply(fade);
+    let body = Rect::from_center_size(at, vec2(CHASSIS, 34.0));
+    ui.painter().rect_filled(body, 6.0, f(BODY));
+    let lid = Rect::from_min_size(body.min, vec2(CHASSIS, 14.0));
+    ui.painter().rect_filled(lid, 6.0, f(LID));
+    for i in 0..13 {
+        let x = lid.left() + 9.0 + i as f32 * 5.8;
+        ui.painter().vline(x, lid.y_range().shrink(3.0), Stroke::new(1.2, f(BODY)));
+    }
+    // centred as a group
+    for i in 0..5 {
+        let socket = Rect::from_center_size(at + vec2((i as f32 - 2.0) * 13.0, 7.0), vec2(9.0, 8.0));
+        ui.painter().rect_filled(socket, 1.5, f(SOCKET));
+        ui.painter().rect_filled(socket.shrink(1.8), 0.5, f(BODY));
+    }
+}
+
+/// An access point: a narrow box standing upright, with its light.
+fn ap_art(ui: &Ui, at: egui::Pos2, fade: f32) {
+    let f = |c: Color32| c.gamma_multiply(fade);
+    let body = Rect::from_center_size(at, vec2(24.0, ICON));
+    ui.painter().rect_filled(body, 5.0, f(BODY));
+    ui.painter().rect_stroke(body, 5.0, Stroke::new(1.0, f(LID)), StrokeKind::Inside);
+    ui.painter().rect_filled(Rect::from_min_size(body.min + vec2(4.0, 3.0), vec2(5.0, ICON - 6.0)), 2.0, f(LID));
+    ui.painter().circle_filled(at + vec2(4.0, 13.0), 1.8, f(pal(ui).blue));
 }
 
 /// A card of square buttons, one under another; returns the one pressed.
@@ -647,7 +686,8 @@ fn draw(ui: &mut Ui, input: &Input, st: &mut State) {
     let mut content = Rect::NOTHING;
     let vertical = view.vertical;
     let now = ui.input(|i| i.time);
-    let dt = (now - view.moved_at).clamp(0.0, 0.1) as f32;
+    // paused in the top bar: the dots stand still
+    let dt = if st.live { (now - view.moved_at).clamp(0.0, 0.1) as f32 } else { 0.0 };
     view.moved_at = now;
     let first = view.scene.is_none();
     let mut scene = view.scene.unwrap_or(Rect::ZERO);
@@ -732,7 +772,7 @@ fn draw(ui: &mut Ui, input: &Input, st: &mut State) {
     if nodes.len() <= 2 && !input.devices.is_empty() && !view.flipped.contains("gateway") {
         ui.painter().text(canvas.center_bottom() - vec2(0.0, 40.0), Align2::CENTER_CENTER, tr("No device matches the filter."), FontId::proportional(13.0), p.ink3);
     }
-    if moving {
+    if moving && st.live {
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
     }
     if let Some(key) = flip {

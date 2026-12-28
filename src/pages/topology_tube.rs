@@ -106,6 +106,15 @@ pub struct Flow {
 }
 
 impl Flow {
+    /// As `next`, from readings of which one may be missing: then nothing of the last split stays,
+    /// so that no dot moves for a direction nobody measured.
+    pub fn of(before: Option<Flow>, (up, down): (Option<f32>, Option<f32>), dt: f32) -> Flow {
+        let both = up.is_some() && down.is_some();
+        let (up, down) = (up.unwrap_or(0.0), down.unwrap_or(0.0));
+        let before = before.map(|f| if both { f } else { Flow { rate: up + down, share: upload_share(up, down), ..f } });
+        Flow::next(before, up, down, dt)
+    }
+
     /// `before` is the link in the last frame, `dt` the seconds since.
     pub fn next(before: Option<Flow>, up: f32, down: f32, dt: f32) -> Flow {
         let (rate, share) = (up + down, upload_share(up, down));
@@ -138,7 +147,7 @@ pub fn tube(painter: &egui::Painter, path: &Path, rate: f32, color: Color32, dar
 
 /// A number in 0..1 that is always the same for the same dot.
 fn noise(seed: u64, i: usize, k: u64) -> f32 {
-    crate::sim::hash(seed.wrapping_mul(31).wrapping_add(i as u64 * 4 + k))
+    crate::sim::hash(seed.wrapping_mul(31).wrapping_add(i as u64 * 5 + k))
 }
 
 /// The dots of one link: down ones run from the parent to the child, up ones back. `count` fills
@@ -179,6 +188,13 @@ mod tests {
         assert_eq!(upload_share(0.01, 100.0), 0.15);
         assert_eq!(upload_share(100.0, 0.01), 0.85);
         assert_eq!((upload_share(0.0, 5.0), upload_share(5.0, 0.0)), (0.0, 1.0));
+    }
+
+    #[test]
+    fn a_direction_that_stops_being_measured_has_no_dots_at_once() {
+        let both = Flow::of(None, (Some(5.0), Some(5.0)), 0.0);
+        assert_eq!(Flow::of(Some(both), (Some(5.0), None), 0.03).share, 1.0);
+        assert_eq!(Flow::of(Some(both), (None, Some(5.0)), 0.03).share, 0.0);
     }
 
     #[test]
