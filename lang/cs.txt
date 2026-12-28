@@ -727,3 +727,4 @@ they could not be ended ({}). The program conntrack is needed for that. => nepod
 {}: no answer came back, it may have been carried out => {}: odpověď nepřišla, příkaz se mohl provést
 Containers are not being reported right now. => Kontejnery se momentálně neuvádějí.
 Ports and Wi-Fi are not being reported right now. => Porty a Wi-Fi se momentálně neuvádějí.
+Wired or unknown => Kabelové nebo neznámé

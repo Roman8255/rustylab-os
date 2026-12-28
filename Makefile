@@ -1,7 +1,8 @@
 # Short names for the scripts in scripts/. Run `make help`.
-.PHONY: help bundle-macos run demo build build-app build-agent build-web test test-docker test-capture start-agent stop-agent start-mock stop-mock status screenshot screenshots docker-test docker-shot docker-agent docker-openwrt openwrt-up package-router package-openwrt test-package allow-speed-test virus-scan translate clean
+.PHONY: help bundle-macos run demo build build-app build-agent build-web test test-docker test-capture start-agent stop-agent start-mock stop-mock status screenshot screenshots docker-test docker-shot docker-agent docker-openwrt openwrt-up package-router package-openwrt test-package allow-speed-test virus-scan translate clean pi-router pi-router-confirm
 
 help:
+	@echo "make pi-router       make a Pi on a cable a router (SSID=name), then make pi-router-confirm"
 	@echo "make run             window app"
 	@echo "make demo            window app + pretend router (everything works without hardware)"
 	@echo "make build           build window app and router agent"
@@ -56,3 +57,9 @@ allow-speed-test: ; @scripts/allow-speed-test.sh $(HOST)
 virus-scan:     ; @scripts/virus-scan.sh
 translate:      ; @scripts/translate.sh
 clean:          ; @scripts/clean.sh
+
+pi-router:
+	scripts/pi-router.sh setup
+
+pi-router-confirm:
+	scripts/pi-router.sh confirm

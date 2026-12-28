@@ -1015,7 +1015,7 @@ mod tests {
         for m in Module::ALL {
             st.go(m, 0);
             pages::router::leave_empty_page(&sim, &mut st);
-            let works = matches!(m, Module::Overview | Module::Clients | Module::Docker | Module::Hardware | Module::Console | Module::Speed | Module::Settings | Module::Traffic);
+            let works = matches!(m, Module::Overview | Module::Topology | Module::Clients | Module::Docker | Module::Hardware | Module::Console | Module::Speed | Module::Settings | Module::Traffic);
             assert_eq!(st.module == m, works, "{m:?}");
             if m != Module::Traffic && works {
                 let text = texts(&mut sim, &mut st);
@@ -1222,6 +1222,34 @@ mod tests {
     }
 
     #[test]
+    fn a_connected_router_shows_who_is_on_its_wifi() {
+        use openwrt::{Hardware, Lease, Radio, Station, WifiNetwork};
+        let lease = |name: &str, mac: &str| Lease { hostname: name.into(), ip: "192.0.2.5".into(), mac: mac.into() };
+        let station = Station { mac: "02:00:00:00:00:0A".into(), signal: Some(-50), rx_link: None, tx_link: None };
+        let net = WifiNetwork { device: "phy0-ap0".into(), ssid: "Console".into(), mode: "ap".into(), noise: None, stations: Ok(vec![station]) };
+        let radio = Radio { name: "radio0".into(), up: Some(true), band: Some("5 GHz"), channel: Some("36".into()), width_mhz: Some(80), networks: vec![net] };
+        let snap = openwrt::Snapshot {
+            leases: Some(vec![lease("on-air", "02:00:00:00:00:0a"), lease("on-wire", "02:00:00:00:00:0b")]),
+            hw: Some(Hardware { ports: Ok(vec![]), radios: Ok(vec![radio]), wan_port: None, at: std::time::Instant::now() }),
+            ..Default::default()
+        };
+        let status = pages::router::from_openwrt(&snap);
+        let links: Vec<_> = status.clients.iter().flatten().map(|c| c.link.as_str()).collect();
+        assert_eq!(links, ["Wi-Fi Console", ""]);
+        let mut sim = Sim::new();
+        sim.real = Some(openwrt::Real::new(snap));
+        let mut st = router(None, Some(status));
+        st.go(Module::Topology, 0);
+        let shown = texts(&mut sim, &mut st);
+        for expected in ["on-air", "on-wire", "Wi-Fi Console", "Wired or unknown"] {
+            assert!(shown.contains(expected), "{expected} is missing in {shown}");
+        }
+        st.go(Module::Overview, 0);
+        let shown = texts(&mut sim, &mut st);
+        assert!(shown.contains("Wireless experience") && shown.contains("Good 1"), "{shown}");
+    }
+
+    #[test]
     fn only_pages_with_data_are_available() {
         use Module::*;
         let mut sim = Sim::new();
@@ -1234,15 +1262,15 @@ mod tests {
             assert_eq!(open_pages(&sim, &router(Some(kind), Some(Default::default()))), [Overview, Traffic, Speed, Settings]);
         }
         sim.real = Some(openwrt::Real::new(openwrt::Snapshot::default()));
-        assert_eq!(open_pages(&sim, &router(None, Some(listed()))), [Overview, Clients, Traffic, Speed, Console, Settings]);
+        assert_eq!(open_pages(&sim, &router(None, Some(listed()))), [Overview, Topology, Clients, Traffic, Speed, Console, Settings]);
         sim.real = Some(openwrt::Real::new(openwrt::Snapshot { containers: Some(vec![]), ..Default::default() }));
         let mut st = router(None, Some(listed()));
-        assert_eq!(open_pages(&sim, &st), [Overview, Clients, Traffic, Speed, Docker, Console, Settings]);
+        assert_eq!(open_pages(&sim, &st), [Overview, Topology, Clients, Traffic, Speed, Docker, Console, Settings]);
         for m in open_pages(&sim, &st) {
             st.go(m, 0);
             assert!(!texts(&mut sim, &mut st).contains("Nothing to show here yet"), "{}", m.name());
         }
-        st.go(Topology, 0);
+        st.go(Proxy, 0);
         pages::router::leave_empty_page(&sim, &mut st);
         assert_eq!(st.module, Overview);
     }

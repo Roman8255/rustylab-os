@@ -1,6 +1,7 @@
 use crate::icons;
 use crate::sim::*;
 use crate::theme::pal;
+use crate::widgets::{fit, muted};
 use crate::State;
 use egui::{pos2, vec2, Align2, Color32, FontId, Rect, Sense, Stroke, Ui};
 
@@ -70,6 +71,72 @@ fn flow(ui: &mut Ui, sim: &mut Sim) {
         }
     }
     ui.painter().text(pos2(rect.left() + 20.0, rect.top() + 20.0), Align2::LEFT_CENTER, format!("Up {}    Down {}", fmt_rate(u), fmt_rate(d)), FontId::proportional(13.0), p.ink2);
+}
+
+/// The connected router with the devices it gave an address, grouped by the Wi-Fi network they
+/// are on. Only the line to the internet moves: the router counts no traffic per device.
+pub fn real(ui: &mut Ui, sim: &Sim, st: &mut State) {
+    let p = pal(ui);
+    let Some((_, live)) = &st.rt else { return };
+    let empty = crate::connect::Status::default();
+    let s = live.status.as_ref().unwrap_or(&empty);
+    let (up, down) = live.rate();
+    let t = ui.ctx().input(|i| i.time);
+    let lan_ip = sim.real.as_ref().and_then(|r| r.snap.leases.as_ref()).is_some();
+    let Some(clients) = s.clients.as_ref().filter(|_| lan_ip) else {
+        super::body(ui, |ui| muted(ui, "This router does not report its clients."));
+        return;
+    };
+    let mut groups: Vec<(String, Vec<&crate::connect::Client>)> = Vec::new();
+    for c in clients {
+        match groups.iter_mut().find(|(name, _)| *name == c.link) {
+            Some((_, all)) => all.push(c),
+            None => groups.push((c.link.clone(), vec![c])),
+        }
+    }
+    groups.sort_by(|a, b| (a.0.is_empty(), &a.0).cmp(&(b.0.is_empty(), &b.0)));
+    egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
+        const ROW: f32 = 30.0;
+        const SHOWN: usize = 12;
+        let height = |n: usize| (n.min(SHOWN + 1) as f32 * ROW).max(60.0) + 16.0;
+        let total: f32 = groups.iter().map(|(_, all)| height(all.len())).sum();
+        let size = vec2(ui.available_width().max(860.0), ui.available_height().max(total + 60.0));
+        let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+        let colw = ((rect.width() - 240.0) / 3.0).max(200.0);
+        let cy = rect.center().y;
+        let (inet, gw) = (pos2(rect.left() + 100.0, cy), pos2(rect.left() + 100.0 + colw, cy));
+        let rate = |v: Option<f32>| v.map(fmt_rate).unwrap_or_else(|| "—".into());
+        node(ui, inet, &crate::i18n::tr("Internet"), &format!("{}  /  {}", rate(up), rate(down)), icons::Kind::Nas);
+        let router = fit(ui, s.model.as_deref().unwrap_or("Router"), 12.5, 96.0);
+        node(ui, gw, &router, s.wan_ip.as_deref().unwrap_or("—"), icons::Kind::Ap);
+        pipe(ui, pos2(inet.x + 75.0, cy), pos2(gw.x - 75.0, cy), t, down.unwrap_or(0.0), p.down);
+        let mut y = cy - total / 2.0;
+        for (name, all) in &groups {
+            let h = height(all.len());
+            let c = pos2(gw.x + colw, y + h / 2.0);
+            y += h;
+            let label = if name.is_empty() { crate::i18n::tr("Wired or unknown") } else { fit(ui, name, 12.5, 96.0) };
+            let kind = if name.is_empty() { icons::Kind::Laptop } else { icons::Kind::Ap };
+            let mid = (gw.x + 75.0 + c.x - 75.0) / 2.0;
+            ui.painter().add(egui::Shape::line(vec![pos2(gw.x + 75.0, cy), pos2(mid, cy), pos2(mid, c.y), pos2(c.x - 75.0, c.y)], Stroke::new(1.5, p.border)));
+            node(ui, c, &label, &crate::i18n::trf("{} clients", &[&all.len().to_string()]), kind);
+            let shown = all.len().min(SHOWN);
+            let rows = shown + usize::from(all.len() > SHOWN);
+            let top = c.y - (rows as f32 - 1.0) * ROW / 2.0;
+            for k in 0..rows {
+                let r = Rect::from_min_size(pos2(c.x + colw * 0.6, top + k as f32 * ROW - 12.0), vec2(230.0, 24.0));
+                ui.painter().line_segment([pos2(c.x + 75.0, c.y), pos2(r.left(), r.center().y)], Stroke::new(1.0, p.border));
+                ui.painter().rect_filled(r, 12.0, p.surface);
+                ui.painter().rect_stroke(r, 12.0, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
+                let text = match all.get(k).filter(|_| k < shown) {
+                    Some(d) if d.name.is_empty() => d.ip.clone(),
+                    Some(d) => format!("{}  {}", fit(ui, &d.name, 11.5, 110.0), d.ip),
+                    None => format!("+{}", all.len() - shown),
+                };
+                ui.painter().text(r.center(), Align2::CENTER_CENTER, text, FontId::proportional(11.5), p.ink2);
+            }
+        }
+    });
 }
 
 fn floorplan(ui: &mut Ui, sim: &mut Sim) {
