@@ -1,6 +1,6 @@
 //! Command line of the agent.
 
-use super::{start, Host, SysRunner};
+use super::{safety, start, Host, SysRunner};
 use crate::openwrt;
 use crate::speedtest;
 use crate::traffic::capture;
@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 pub fn wants_cli(args: &[String]) -> bool {
-    args.iter().any(|a| a == "--serve" || a == "--mock-openwrt" || a == "--speed-test")
+    args.iter().any(|a| a == "--serve" || a == "--mock-openwrt" || a == "--speed-test" || a == "--guard")
 }
 
 /// The password: `--password-file` before `--password` before the environment. A file that was
@@ -42,6 +42,15 @@ pub fn cli_main(args: &[String]) {
         std::process::exit(speedtest::cli(args.get(i + 1).map(|s| s.as_str())));
     }
     let flag = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
+    if args.iter().any(|a| a == "--guard") {
+        let root = PathBuf::from(flag("--root").unwrap_or_else(|| "/".into()));
+        let host = Host { root, wan: String::new(), lan: String::new(), capture: Arc::new(capture::Tcpdump::default()), runner: Box::new(SysRunner) };
+        if let Err(e) = safety::guard(&host, Duration::from_secs(1)) {
+            super::host::log_line(&format!("guard: {e}"));
+            std::process::exit(1);
+        }
+        return;
+    }
     if let Some(port) = flag("--mock-openwrt").or_else(|| args.iter().any(|a| a == "--mock-openwrt").then(|| "8080".to_string())) {
         let addr = openwrt::serve_mock(&format!("0.0.0.0:{port}")).expect("cannot start the stand-in router");
         println!("stand-in OpenWrt router listening on {addr} (user {}, password {})", openwrt::MOCK_USER, openwrt::MOCK_PASS);
