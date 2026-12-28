@@ -8,6 +8,8 @@
 //! fields, reasons are fixed texts. The one exception are a container's logs (`docker.rs`).
 
 pub(super) mod autopilot;
+mod clients;
+mod control;
 pub(super) mod docker;
 pub(super) mod proxy;
 mod proxy_traffic;
@@ -16,6 +18,7 @@ mod safety;
 mod system;
 #[cfg(test)]
 mod testing;
+mod zones;
 
 use super::http::Reply;
 use super::{Host, Shared};
@@ -32,6 +35,8 @@ const FRESH: Duration = Duration::from_secs(5);
 /// What these requests remember between two calls.
 #[derive(Default)]
 pub(super) struct State {
+    clients: clients::State,
+    control: control::State,
     docker: docker::State,
     network: network::State,
     proxy: proxy::State,
@@ -47,6 +52,7 @@ impl State {
         self.docker.changed();
         self.proxy.changed();
         self.network.firewall.clear();
+        self.network.wireless.clear();
         self.system.services.clear();
     }
 }
@@ -54,6 +60,14 @@ impl State {
 /// Ports and Wi-Fi for `/api/snapshot`.
 pub(super) fn hardware(sh: &Arc<Shared>) -> Value {
     network::hardware(sh)
+}
+
+/// Device schedules and timed pauses, looked after for the life of the agent.
+pub(super) fn watch_devices(sh: &Arc<Shared>) {
+    loop {
+        control::tick(sh);
+        std::thread::sleep(Duration::from_secs(10));
+    }
 }
 
 /// Largest connection table sent to the window app. A part of one would give wrong sums.
@@ -69,11 +83,13 @@ pub(super) fn conntrack(sh: &Shared) -> Option<String> {
 
 pub(super) fn get(sh: &Arc<Shared>, path: &str, query: &str) -> Option<Answer> {
     network::get(sh, path).or_else(|| system::get(sh, path, query)).or_else(|| safety::get(sh, path)).or_else(|| docker::get(sh, path, query)).or_else(|| proxy::get(sh, path, query)).or_else(|| autopilot::get(sh, path))
+        .or_else(|| clients::get(sh, path)).or_else(|| control::get(sh, path)).or_else(|| zones::get(sh, path))
 }
 
 /// `from`: who asks, for `server::safety::Tokens::consume`.
 pub(super) fn post(sh: &Arc<Shared>, path: &str, body: &Value, from: std::net::IpAddr) -> Option<Result<(), String>> {
     system::post(sh, path, body).or_else(|| safety::post(sh, path, body)).or_else(|| docker::post(sh, path, body, from)).or_else(|| proxy::post(sh, path, body, from)).or_else(|| autopilot::post(sh, path, body, from))
+        .or_else(|| clients::post(sh, path, body, from)).or_else(|| control::post(sh, path, body, from)).or_else(|| zones::post(sh, path, body, from))
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {

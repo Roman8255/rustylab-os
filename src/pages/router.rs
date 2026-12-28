@@ -131,7 +131,7 @@ pub fn available(sim: &Sim, st: &State, m: Module) -> bool {
     if st.sample || matches!(m, Module::Overview | Module::Traffic | Module::Speed | Module::Settings) {
         return true;
     }
-    if matches!(m, Module::Docker | Module::Proxy) && st.agent.is_on() {
+    if matches!(m, Module::Docker | Module::Proxy | Module::Clients | Module::Policy) && st.agent.is_on() {
         return true;
     }
     let Some((kind, live)) = &st.rt else { return false };
@@ -412,7 +412,7 @@ fn containers(ui: &mut Ui, snap: Option<&Snapshot>, lost: bool, query: &str, cmd
 }
 
 /// A picture for a device, guessed from its name.
-fn glyph_of(name: &str) -> icons::Kind {
+pub(super) fn glyph_of(name: &str) -> icons::Kind {
     let name = name.to_lowercase();
     let has = |words: &[&str]| words.iter().any(|w| name.contains(w));
     if has(&["phone", "android", "galaxy", "pixel", "redmi"]) {
