@@ -120,7 +120,7 @@ pub fn real(ui: &mut Ui, sim: &Sim, st: &mut State) {
         let leaf_w = if any_rate { 410.0 } else { 230.0 };
         let rate = super::router_devices::rate;
         // the two speeds of the line make this box wider than the others
-        let speeds = format!("{}  /  {}", rate(up), rate(down));
+        let speeds = format!("{}  /  {}", crate::i18n::trf("Upload {}", &[&rate(up)]), crate::i18n::trf("Download {}", &[&rate(down)]));
         let inet_w = (text_width(ui, &speeds, 11.0) + 58.0).max(NODE).ceil();
         let inet_x = (inet_w / 2.0 + 12.0).max(100.0);
         let gap = NODE / 2.0 + group_w.max(inet_w) / 2.0 + 24.0;

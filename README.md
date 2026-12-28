@@ -131,6 +131,8 @@ and removal with `opkg` or `apk`. Everything about it: [docs/ROUTER.md](docs/ROU
 The agent refuses to listen on the network without a password. Every request is checked,
 commands only accept validated values, and POSTs must be JSON. The web console is lighter than
 the window app (overview, speed test, clients with pause, containers, quick actions).
+The agent pings `1.1.1.1`, `8.8.8.8` and `9.9.9.9` about once a minute to show latency, also while nobody is watching.
+
 For live packet capture install `tcpdump` on the router (`apk add tcpdump`; older versions: `opkg install tcpdump`); `--lan` picks the interface (default `br-lan`).
 Run `rustylab-os --serve` on a Mac or Linux computer to try it locally (`--listen`, `--password`, `--wan`).
 

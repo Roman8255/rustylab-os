@@ -504,7 +504,8 @@ fn dashboard(ui: &mut Ui, sim: &Sim, st: &mut State) {
         let cpu = extra("Processor").zip(extra("Memory used")).map(|(c, m)| format!("{c}  {m}"));
         let load = s.load1.zip(s.mem_total.zip(s.mem_free)).filter(|(_, (t, _))| *t > 0).map(|(l, (t, f))| format!("{l:.2}  {:.0}% / {}", (1.0 - f as f64 / t as f64) * 100.0, size(Some(t))));
         kv(ui, if cpu.is_some() { "CPU / memory" } else { "Load / memory" }, raw_val(ui, cpu.or(load).unwrap_or_else(missing)));
-        super::router_stats::rows(ui, snap);
+        // after a failed poll the last measurements are not current any more
+        super::router_stats::rows(ui, snap.filter(|_| live.error.is_none()));
         if let Some(temp) = extra("Optics temperature").or_else(|| snap.and_then(|s| s.temp_c).map(|t| format!("{t:.0}°C"))) {
             kv(ui, "Temperature", raw_val(ui, temp));
         }
@@ -538,7 +539,7 @@ fn dashboard(ui: &mut Ui, sim: &Sim, st: &mut State) {
             });
         }
         super::router_stats::internet(ui, snap);
-        super::router_stats::latency(ui, snap);
+        super::router_stats::latency(ui, snap.filter(|_| live.error.is_none()));
         if let Some(all) = snap.and_then(|s| s.containers.as_ref()) {
             ui.add_space(8.0);
             hline(ui);
