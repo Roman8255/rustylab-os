@@ -38,34 +38,43 @@ fn why(ui: &mut Ui, m: Missing, not_installed: &str) {
 }
 
 pub fn show(ui: &mut Ui, sim: &Sim, st: &State, tab: usize) {
-    let p = pal(ui);
     body(ui, |ui| {
-        ui.label(rt(if tab == 0 { "Physical ports" } else { "Radios & channels" }, 18.0, p.ink).strong());
-        if let Some(e) = st.rt.as_ref().and_then(|(_, live)| live.error.as_ref()) {
-            ui.label(rt(trf("Router problem: {}", &[e]), 13.0, p.bad));
-        }
-        ui.add_space(10.0);
-        let fresh = st.rt.as_ref().is_none_or(|(_, live)| live.error.is_none());
-        let Some((real, hw)) = sim.real.as_ref().and_then(|r| Some((r, r.snap.hw.as_ref()?))) else {
-            let lost = sim.real.as_ref().is_some_and(|r| r.had_hw);
-            muted(ui, if lost { "Ports and Wi-Fi are not being reported right now." } else { "Waiting for the first reading…" });
-            return;
-        };
-        if tab == 0 {
-            ports(ui, hw);
-            ui.add_space(20.0);
-            device(ui, real);
-        } else {
-            match &hw.radios {
-                Err(m) => why(ui, *m, "This router has no Wi-Fi."),
-                Ok(all) if all.is_empty() => muted(ui, "This router has no Wi-Fi."),
-                Ok(all) => for r in all {
-                    radio(ui, real, r, fresh);
-                    ui.add_space(10.0);
-                },
-            }
+        content(ui, sim, st, tab);
+        if !st.agent.is_on() {
+            ui.add_space(14.0);
+            muted(ui, "Port history, sensors, fan control, Wi-Fi scan and host services need the router agent. Set its address in Settings.");
         }
     });
+}
+
+/// The same without a page of its own, for the hardware page with the agent.
+pub fn content(ui: &mut Ui, sim: &Sim, st: &State, tab: usize) {
+    let p = pal(ui);
+    ui.label(rt(if tab == 0 { "Physical ports" } else { "Radios & channels" }, 18.0, p.ink).strong());
+    if let Some(e) = st.rt.as_ref().and_then(|(_, live)| live.error.as_ref()) {
+        ui.label(rt(trf("Router problem: {}", &[e]), 13.0, p.bad));
+    }
+    ui.add_space(10.0);
+    let fresh = st.rt.as_ref().is_none_or(|(_, live)| live.error.is_none());
+    let Some((real, hw)) = sim.real.as_ref().and_then(|r| Some((r, r.snap.hw.as_ref()?))) else {
+        let lost = sim.real.as_ref().is_some_and(|r| r.had_hw);
+        muted(ui, if lost { "Ports and Wi-Fi are not being reported right now." } else { "Waiting for the first reading…" });
+        return;
+    };
+    if tab == 0 {
+        ports(ui, hw);
+        ui.add_space(20.0);
+        device(ui, real);
+    } else {
+        match &hw.radios {
+            Err(m) => why(ui, *m, "This router has no Wi-Fi."),
+            Ok(all) if all.is_empty() => muted(ui, "This router has no Wi-Fi."),
+            Ok(all) => for r in all {
+                radio(ui, real, r, fresh);
+                ui.add_space(10.0);
+            },
+        }
+    }
 }
 
 fn ports(ui: &mut Ui, hw: &Hardware) {
