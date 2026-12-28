@@ -13,7 +13,7 @@ const DEFAULT_LIST: usize = 500;
 const MAX_FILTER: usize = 500;
 const MAX_FLOWS: usize = 1000;
 /// The kernel's connection table.
-const TABLE: &str = "/proc/net/nf_conntrack";
+pub(super) const TABLE: &str = "/proc/net/nf_conntrack";
 
 pub(super) fn hex(data: &[u8]) -> String {
     data.iter().map(|b| format!("{b:02x}")).collect()
