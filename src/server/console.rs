@@ -35,6 +35,8 @@ fn open(host: &Host, name: &str) -> Option<(File, u64)> {
 /// The file for an address. The page itself only counts when all the others are there too:
 /// a half installed console must not hide the light page.
 pub(super) fn file(host: &Host, path: &str) -> Option<Found> {
+    // every page has its own address, the file is the same
+    let path = if crate::route::is_page(path) { "/" } else { path };
     let (_, ctype, name) = FILES.iter().find(|(address, ..)| *address == path)?;
     let page = path == "/";
     if page && !FILES.iter().all(|(.., name)| open(host, name).is_some()) {
@@ -97,6 +99,12 @@ mod tests {
         let light = ask(addr, "/light", "pw");
         assert!(light.contains("/core.js") && !light.contains("wasm-unsafe-eval"));
 
+        // a page's own address, opened directly or reloaded
+        for path in ["/clients", "/proxy?tab=flows", "/console", "/settings?tab=dns"] {
+            assert!(ask(addr, path, "pw").ends_with("this is index.html"), "{path}");
+            assert!(ask(addr, path, "no").starts_with("HTTP/1.1 401"), "{path}");
+        }
+
         // one file missing: the light page again
         std::fs::remove_file(sh.host.root.join(FOLDER).join("app.js.gz")).unwrap();
         assert!(ask(addr, "/", "pw").contains("/core.js"));
@@ -110,7 +118,7 @@ mod tests {
             assert!(ask(addr, path, "no").starts_with("HTTP/1.1 401"), "{path}");
         }
         assert!(ask(addr, "/api/snapshot", "no").starts_with("HTTP/1.1 401"));
-        for path in ["/console/secret.txt", "/console/", "/console", "/console/app.wasm.gz", "/console/../../../../etc/openwrt_release", "/console/%2e%2e/web/secret.txt", "/index.html"] {
+        for path in ["/console/secret.txt", "/console/", "/console/app.wasm.gz", "/console/../../../../etc/openwrt_release", "/console/%2e%2e/web/secret.txt", "/index.html"] {
             assert!(ask(addr, path, "pw").starts_with("HTTP/1.1 404"), "{path}");
         }
         assert!(raw(addr, &format!("POST /console/app.wasm HTTP/1.1\r\nHost: {addr}\r\nAuthorization: {}\r\nContent-Length: 0\r\n\r\n", auth("pw"))).starts_with("HTTP/1.1 404"));

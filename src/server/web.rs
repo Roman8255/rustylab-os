@@ -7,7 +7,9 @@ const JS: &str = "text/javascript; charset=utf-8";
 pub(super) fn asset(path: &str) -> Option<(&'static str, &'static str)> {
     Some(match path {
         // `/` is the console when it is installed (`console.rs`), this one is always there
-        "/" | "/light" => (HTML, include_str!("../web/index.html")),
+        "/light" => (HTML, include_str!("../web/index.html")),
+        // the addresses of the console's pages show it too while the console is not installed
+        p if crate::route::is_page(p) => (HTML, include_str!("../web/index.html")),
         "/app.css" => ("text/css; charset=utf-8", include_str!("../web/app.css")),
         "/core.js" => (JS, include_str!("../web/core.js")),
         "/overview.js" => (JS, include_str!("../web/overview.js")),

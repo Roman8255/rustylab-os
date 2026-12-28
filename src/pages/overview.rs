@@ -1,3 +1,5 @@
+use super::overview_cards::{self as cards, Extra};
+use super::overview_view as view;
 use crate::icons::{self, Icon};
 use crate::sim::*;
 use crate::theme::pal;
@@ -23,7 +25,8 @@ pub(super) fn chassis(ui: &mut Ui, t: f64, lit: &[bool]) {
     }
     let n = lit.len();
     for (i, on) in lit.iter().enumerate() {
-        let x = body.left() + 38.0 + (6 - n.min(6)) as f32 * 15.0 + i as f32 * 30.0;
+        // centred as a group, closer together when there are many
+        let x = body.center().x + (i as f32 - (n as f32 - 1.0) / 2.0) * (210.0 / n.max(1) as f32).min(30.0);
         let slot = Rect::from_center_size(pos2(x, body.bottom() - 22.0), vec2(22.0, 15.0));
         pt.rect_filled(slot, 2.0, Color32::from_rgb(0xc9, 0xcd, 0xd6));
         pt.rect_filled(slot.shrink(3.0), 1.0, Color32::from_rgb(0x2c, 0x2f, 0x36));
@@ -55,7 +58,7 @@ pub(super) fn mini_stats(ui: &mut Ui, items: &[(String, &str)]) {
     }
 }
 
-fn left(ui: &mut Ui, sim: &mut Sim, st: &mut State) {
+fn left(ui: &mut Ui, sim: &mut Sim, st: &mut State, extra: &Extra) {
     let p = pal(ui);
     let t = sim.time;
     ui.add_space(14.0);
@@ -74,21 +77,17 @@ fn left(ui: &mut Ui, sim: &mut Sim, st: &mut State) {
     if st.ov_wan == 0 {
         kv(ui, "WAN IPv4", val(ui, sim.real.as_ref().and_then(|r| r.snap.wan_ip.clone()).unwrap_or_else(|| "203.0.113.24".into())));
         kv(ui, "IPv6 prefix", val(ui, "2001:db8:20::/60"));
-    } else {
-        kv(ui, "Tailnet IPv4", val(ui, "100.64.12.7"));
-        kv(ui, "Exit node", val(ui, "none"));
+    } else if let Some(ts) = cards::tailscale(extra) {
+        cards::tailscale_rows(ui, ts);
     }
     match &sim.real {
         Some(r) => kv(ui, "Load / memory", val(ui, format!("{:.2}  {:.0}% of {:.1} GB", r.snap.load1, r.mem_used_frac() * 100.0, r.snap.mem_total as f32 / 1.0e9))),
         None => kv(ui, "CPU / memory", val(ui, format!("{:.1}%  4.2 / 15.4 GB", sim.cpu(t)))),
     }
     kv(ui, "Temp / power", val(ui, format!("{:.0}°C  {:.1} W", sim.temp(t), sim.power(t))));
-    ui.horizontal(|ui| {
-        ui.label(rt("Proxy core", 13.0, p.ink2));
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if link(ui, "Smart routing 236 connections").clicked() { st.go(Module::Proxy, 0); }
-        });
-    });
+    if cards::proxy(ui, extra) {
+        st.go(Module::Proxy, 0);
+    }
     ui.add_space(8.0);
     hline(ui);
     ui.add_space(12.0);
@@ -101,7 +100,7 @@ fn left(ui: &mut Ui, sim: &mut Sim, st: &mut State) {
         });
     });
     let (u, d) = sim.wan(t);
-    kv(ui, "24-hour traffic", val(ui, "174 GB (38.5% proxy)"));
+    kv(ui, "24-hour traffic", val(ui, "174 GB"));
     ui.horizontal(|ui| {
         ui.label(rt("Live rate", 13.0, p.ink2));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -121,38 +120,14 @@ fn left(ui: &mut Ui, sim: &mut Sim, st: &mut State) {
     });
     strip(ui, 24, &[], p.ok, p.warn);
     ui.add_space(12.0);
-    let names = ["Relay", "Fruit", "Cloud", "Search", "Code"];
-    ui.columns(5, |cols| {
-        for (i, c) in cols.iter_mut().enumerate() {
-            c.vertical_centered(|ui| {
-                let (r, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
-                let col = [p.warn, p.ink, p.warn, p.blue, p.ink2][i];
-                ui.painter().circle_filled(r.center(), 6.0, col);
-                ui.painter().circle_filled(r.center(), 2.4, p.canvas);
-                let ms = sim.latency(i, t);
-                ui.label(rt(format!("{:.1}ms", ms), 12.0, if ms < 50.0 { p.ok } else { p.warn }));
-                let _ = names;
-            });
-        }
-    });
+    cards::probes(ui, extra);
     ui.add_space(10.0);
     hline(ui);
     ui.add_space(12.0);
-    ui.horizontal(|ui| {
-        title(ui, "Autopilot");
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| { ui.label(rt("Managed", 12.5, p.blue)); });
-    });
-    ui.add_space(4.0);
-    egui::Grid::new("autopilot").num_columns(2).spacing([14.0, 10.0]).min_col_width(150.0).show(ui, |ui| {
-        for (i, s) in ["AI / LLM", "Video & streaming", "Development & code", "Cloud & office", "Apple / iCloud", "Smart home / IoT"].iter().enumerate() {
-            ui.horizontal(|ui| {
-                let (r, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
-                ui.painter().rect_stroke(r, 3.0, Stroke::new(1.3, p.ink2), egui::StrokeKind::Middle);
-                ui.label(rt(*s, 13.0, p.ink));
-            });
-            if i % 2 == 1 { ui.end_row(); }
-        }
-    });
+    let kinds = [(Icon::Play, "Video & streaming"), (Icon::File, "Development & code"), (Icon::Copy, "AI / LLM"), (Icon::Cloud, "Cloud & office"), (Icon::Cloud, "Apple / iCloud"), (Icon::Home, "Smart home / IoT")];
+    if view::autopilot(ui, "Managed", &kinds.map(|(i, n)| (i, n.to_string(), String::new()))) {
+        st.go(Module::Proxy, 0);
+    }
     ui.add_space(10.0);
     hline(ui);
     ui.add_space(12.0);
@@ -163,6 +138,12 @@ fn left(ui: &mut Ui, sim: &mut Sim, st: &mut State) {
     kv(ui, "Tailscale", val(ui, "Online"));
     kv(ui, "Containers", { let n = sim.containers.iter().filter(|c| c.running).count().to_string(); rt(crate::i18n::trf("{} / {} running", &[&n, &n]), 13.0, p.ok) });
     kv(ui, "Local storage", val(ui, "NVMe 41°C  SATA 36°C"));
+    ui.add_space(10.0);
+    hline(ui);
+    ui.add_space(12.0);
+    if view::activity(ui, Some(&[]), true) {
+        st.go(Module::Timeline, 0);
+    }
     ui.add_space(16.0);
 }
 
@@ -187,167 +168,92 @@ fn right(ui: &mut Ui, sim: &mut Sim, st: &mut State) {
         }
     });
     ui.add_space(8.0);
-    mirror_chart(ui, sim, |s, t| s.wan(t), 190.0, true);
+    mirror_chart(ui, sim, |s, t| s.wan(t), 230.0, true);
     ui.add_space(14.0);
-    ui.horizontal(|ui| {
-        ui.label(rt("Active clients, 24h", 12.5, p.ink2));
-    });
+    ui.label(rt("Active clients, 24h", 11.5, p.ink3));
     ui.add_space(6.0);
-    let n = ((ui.available_width() / 118.0) as usize).clamp(3, 7);
     let mut top: Vec<usize> = (0..sim.devices.len()).collect();
-    top.sort_by(|a, b| sim.devices[*b].gb24.partial_cmp(&sim.devices[*a].gb24).unwrap());
-    let cw = ui.available_width() / n as f32;
-    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 92.0), Sense::hover());
-    for (k, &i) in top.iter().take(n).enumerate() {
+    top.sort_by(|a, b| sim.devices[*b].gb24.total_cmp(&sim.devices[*a].gb24));
+    let tiles: Vec<_> = top.iter().take(8).map(|&i| { let d = &sim.devices[i]; view::Tile { name: d.name.into(), kind: d.kind, under: fmt_gb(d.gb24) } }).collect();
+    if let Some(k) = view::tiles(ui, &tiles) {
+        st.cl_sel = Some(top[k]);
+        st.go(Module::Clients, 0);
+    }
+    ui.add_space(8.0);
+    hline(ui);
+    ui.add_space(14.0);
+
+    st.ov_band = st.ov_band.min(1);
+    let band = if st.ov_band == 0 { Band::G5 } else { Band::G24 };
+    let on_band: Vec<_> = sim.devices.iter().filter(|d| d.band == band).map(|d| (d.name.to_string(), d.dbm)).collect();
+    let wifi = view::Wifi {
+        on_band: on_band.len(),
+        signals: on_band,
+        wireless: sim.devices.iter().filter(|d| d.band != Band::Wired).count(),
+        band: if st.ov_band == 0 { "5G".into() } else { "2.4G".into() },
+    };
+    let zones = view::Zones {
+        metrics: vec![("Internal zone", "15".into(), false), ("IoT zone", "11".into(), true), ("Conntrack", "2,124".into(), false)],
+        line: crate::i18n::tr("Fake-IP · DoH/DoT · transparent proxy"),
+    };
+    let (mut radios, mut policy) = (false, false);
+    let sel = &mut st.ov_band;
+    view::halves(ui, |ui| {
+        radios = view::experience(ui, &wifi, sel, &["5G", "2.4G"]);
+        cards::weak_clients(ui, wifi.signals.clone());
+    }, |ui| policy = view::zones(ui, &zones, true));
+    ui.add_space(12.0);
+    let mut aps: Vec<_> = sim.aps.iter().map(|a| view::Ap {
+        name: a.name.into(),
+        under: format!("CH {} / 160 MHz / CH {} / 20 MHz", a.ch5, a.ch24),
+        state: Some((crate::i18n::tr("Online"), true)),
+        count: a.clients.to_string(),
+        mesh: false,
+    }).collect();
+    aps.push(view::Ap { name: crate::i18n::tr("Mesh backhaul"), under: "ETH2 2.5G".into(), state: Some(("2500 Mbps".into(), true)), count: crate::i18n::tr("View topology"), mesh: true });
+    match view::aps(ui, &aps) {
+        Some(i) if i == sim.aps.len() => st.go(Module::Topology, 0),
+        Some(_) => radios = true,
+        None => {}
+    }
+    ui.add_space(8.0);
+    let floor = view::coverage(ui, &wifi, true);
+    ui.add_space(8.0);
+    hline(ui);
+    ui.add_space(14.0);
+
+    let mut busy: Vec<(usize, f32, f32)> = (0..sim.devices.len()).map(|i| { let (u, d) = sim.device_rate(&sim.devices[i], t); (i, u, d) }).collect();
+    busy.sort_by(|a, b| (b.1 + b.2).total_cmp(&(a.1 + a.2)));
+    busy.truncate(8);
+    let rows: Vec<_> = busy.iter().map(|&(i, u, d)| {
         let dv = &sim.devices[i];
-        let cx = row.left() + cw * (k as f32 + 0.5);
-        let tile = Rect::from_center_size(pos2(cx, row.top() + 22.0), vec2(46.0, 46.0));
-        icons::device_glyph(ui.painter(), tile, dv.kind, ui.visuals().dark_mode);
-        let name = if dv.name.len() > 16 { format!("{}…", &dv.name[..14]) } else { dv.name.to_string() };
-        ui.painter().text(pos2(cx, row.top() + 58.0), egui::Align2::CENTER_CENTER, name, egui::FontId::proportional(12.5), p.ink);
-        ui.painter().text(pos2(cx, row.top() + 76.0), egui::Align2::CENTER_CENTER, fmt_gb(dv.gb24), egui::FontId::proportional(12.0), p.ink3);
-        let hit = ui.interact(tile, ui.scope_id().with(("act", k)), Sense::click());
-        if hit.clicked() { st.cl_sel = Some(i); st.go(Module::Clients, 0); }
-        hit.on_hover_cursor(egui::CursorIcon::PointingHand);
-    }
-    ui.add_space(8.0);
-    hline(ui);
-    ui.add_space(14.0);
-    // Wireless + zones
-    let w = ui.available_width();
-    let mut wireless = |ui: &mut Ui| {
-            ui.horizontal(|ui| {
-                title(ui, "Wireless experience");
-                ui.add_space(8.0);
-                seg(ui, &mut st.ov_band, &["5G", "2.4G"], false);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| { if link(ui, "View radios").clicked() { st.go(Module::Hardware, 1); } });
-            });
-            ui.add_space(8.0);
-            let (good, fair, poor) = if st.ov_band == 0 { (9, 0, 0) } else { (7, 2, 0) };
-            ui.horizontal(|ui| {
-                ui.label(rt(crate::i18n::trf("Good {}", &[&good.to_string()]), 12.5, p.ink2));
-                ui.add_space(ui.available_width() * 0.4);
-                ui.label(rt(crate::i18n::trf("Fair {}", &[&fair.to_string()]), 12.5, p.ink2));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| { ui.label(rt(crate::i18n::trf("Poor {}", &[&poor.to_string()]), 12.5, p.ink2)); });
-            });
-            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 9.0), Sense::hover());
-            let total = (good + fair + poor).max(1) as f32;
-            let gw = r.width() * good as f32 / total;
-            let fw = r.width() * fair as f32 / total;
-            ui.painter().rect_filled(r, 4.5, p.warn);
-            ui.painter().rect_filled(Rect::from_min_size(r.min, vec2(gw + fw, 9.0)), 4.5, p.warn);
-            ui.painter().rect_filled(Rect::from_min_size(r.min, vec2(gw, 9.0)), 4.5, p.ok);
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                muted(ui, &crate::i18n::trf("{}: {} sampled / 21 wireless", &[if st.ov_band == 0 { "5G" } else { "2.4G" }, &(good + fair + poor).to_string()]));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| { ui.label(rt("Good coverage on this band", 12.0, p.ok)); });
-            });
-    };
-    let zones = |ui: &mut Ui| {
-            title(ui, "Zones & transparent DNS");
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                for (l, n, c) in [("Internal zone", "15", p.ink), ("IoT zone", "11", p.blue), ("Connections", "2,124", p.ink)] {
-                    ui.vertical(|ui| {
-                        ui.set_min_width(84.0);
-                        ui.label(rt(l, 12.0, p.ink3));
-                        ui.label(rt(n, 22.0, c).strong());
-                    });
-                }
-            });
-            ui.add_space(2.0);
-            muted(ui, "Fake-IP · DoH/DoT · transparent proxy");
-    };
-    if w < 780.0 {
-        wireless(ui);
-        ui.add_space(16.0);
-        zones(ui);
-    } else {
-        ui.horizontal_top(|ui| {
-            ui.vertical(|ui| {
-                ui.set_width(w * 0.58);
-                wireless(ui);
-            });
-            ui.add_space(24.0);
-            ui.vertical(|ui| zones(ui));
-        });
-    }
-    ui.add_space(16.0);
-    // AP list
-    let colw = (ui.available_width() / 2.0).min(380.0);
-    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::hover());
-    for (i, a) in sim.aps.iter().enumerate() {
-        let x = row.left() + colw * i as f32;
-        let tile = Rect::from_min_size(pos2(x, row.top() + 4.0), vec2(38.0, 38.0));
-        icons::device_glyph(ui.painter(), tile, icons::Kind::Ap, ui.visuals().dark_mode);
-        ui.painter().text(pos2(x + 50.0, row.top() + 13.0), egui::Align2::LEFT_CENTER, a.name, egui::FontId::proportional(13.5), p.ink);
-        ui.painter().text(pos2(x + 50.0, row.top() + 33.0), egui::Align2::LEFT_CENTER, format!("CH {} / 160 MHz / CH {} / 20 MHz", a.ch5, a.ch24), egui::FontId::proportional(12.0), p.ink3);
-        ui.painter().text(pos2(x + colw - 24.0, row.top() + 13.0), egui::Align2::RIGHT_CENTER, crate::i18n::tr("Online"), egui::FontId::proportional(12.5), p.ok);
-        ui.painter().text(pos2(x + colw - 24.0, row.top() + 33.0), egui::Align2::RIGHT_CENTER, format!("{}", a.clients), egui::FontId::proportional(12.5), p.ink2);
-    }
-    ui.add_space(16.0);
-    ui.horizontal(|ui| {
-        title(ui, "Wireless coverage density");
-        ui.label(rt("5G good coverage", 12.5, p.ok));
-    });
-    ui.add_space(8.0);
-    coverage_bar(ui, sim);
-    ui.add_space(22.0);
-    hline(ui);
-    ui.add_space(14.0);
-    title(ui, "Top live traffic");
-    ui.add_space(8.0);
-    egui::Grid::new("toptraffic").num_columns(4).min_col_width(120.0).spacing([20.0, 8.0]).show(ui, |ui| {
-        for h in ["Devices", "Access & IP", "Band / signal", "Live rate"] { th(ui, h); }
-        ui.end_row();
-        let mut rows: Vec<(usize, f32, f32)> = (0..sim.devices.len()).map(|i| { let (u, d) = sim.device_rate(&sim.devices[i], t); (i, u, d) }).collect();
-        rows.sort_by(|a, b| (b.1 + b.2).partial_cmp(&(a.1 + a.2)).unwrap());
-        for (i, u, d) in rows.into_iter().take(6) {
-            let dv = &sim.devices[i];
-            ui.horizontal(|ui| {
-                let (r, _) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::hover());
-                icons::device_glyph(ui.painter(), r, dv.kind, ui.visuals().dark_mode);
-                ui.label(raw(dv.name, 13.0, p.ink).strong());
-            });
-            ui.label(rt(format!("{}  {}", if dv.band == Band::Wired { "Wired" } else { "Wi-Fi" }, dv.ip), 13.0, p.ink2));
-            ui.label(rt(if dv.band == Band::Wired { "Wired".to_string() } else { format!("{} / {} dBm", dv.band.label(), dv.dbm) }, 13.0, p.ink2));
-            ui.horizontal(|ui| {
-                rl(ui, format!("↑ {}", fmt_rate(u)), 13.0, p.up);
-                rl(ui, format!("↓ {}", fmt_rate(d)), 13.0, p.down);
-            });
-            ui.end_row();
+        let wired = dv.band == Band::Wired;
+        view::Row {
+            name: dv.name.into(), kind: dv.kind, ip: dv.ip.into(),
+            access: if wired { "Wired".into() } else { dv.band.label().into() },
+            dbm: (!wired).then_some(dv.dbm), up: Some(u), down: Some(d),
+            volume: view::Volume::One(fmt_gb(dv.gb24)),
         }
-    });
+    }).collect();
+    let (row, all) = view::traffic(ui, &rows, sim.devices.len(), "24h traffic");
+    if let Some(k) = row {
+        st.cl_sel = Some(busy[k].0);
+    }
+    if radios {
+        st.go(Module::Hardware, 1);
+    } else if policy {
+        st.go(Module::Policy, 0);
+    } else if floor {
+        st.go(Module::Topology, 1);
+    } else if row.is_some() || all {
+        st.go(Module::Clients, 0);
+    }
     ui.add_space(20.0);
-}
-
-fn coverage_bar(ui: &mut Ui, sim: &Sim) {
-    let dots: Vec<(f32, f32)> = sim.devices.iter().filter(|d| d.band == Band::G5).map(|d| (d.dbm as f32, (hash(d.seed) - 0.5) * 6.0)).collect();
-    signal_scale(ui, &dots);
-}
-
-/// Signal strengths on one scale; each dot is (dBm, a small offset up or down).
-pub(super) fn signal_scale(ui: &mut Ui, dots: &[(f32, f32)]) {
-    let p = pal(ui);
-    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::hover());
-    let y = r.top() + 8.0;
-    let x_of = |dbm: f32| r.left() + r.width() * ((dbm + 90.0) / 55.0).clamp(0.0, 1.0);
-    let seg = |a: f32, b: f32, c: Color32| ui.painter().rect_filled(Rect::from_min_max(pos2(x_of(a), y - 1.5), pos2(x_of(b), y + 1.5)), 0.0, c);
-    seg(-90.0, -75.0, p.bad.gamma_multiply(0.8));
-    seg(-75.0, -65.0, p.warn);
-    seg(-65.0, -35.0, p.ok);
-    for (dbm, jitter) in dots {
-        let color = if *dbm >= -65.0 { p.ok } else if *dbm >= -75.0 { p.warn } else { p.bad };
-        ui.painter().circle(pos2(x_of(*dbm), y + jitter * 0.4), 5.0, p.canvas, Stroke::new(1.6, color));
-    }
-    for k in 0..12 {
-        let dbm = -90.0 + k as f32 * 5.0;
-        ui.painter().text(pos2(x_of(dbm), r.bottom() - 6.0), egui::Align2::CENTER_CENTER, format!("{dbm:.0}"), egui::FontId::proportional(11.5), p.ink3);
-    }
 }
 
 pub fn show(ui: &mut Ui, sim: &mut Sim, st: &mut State) {
     let p = pal(ui);
+    let extra = cards::read(sim, st);
     // The scroll bars sit at the very edge of each column; the content keeps clear of them.
     let pad = |ui: &mut Ui, add: &mut dyn FnMut(&mut Ui)| {
         egui::Frame::new().inner_margin(egui::Margin { left: 24, right: 26, top: 0, bottom: 0 }).show(ui, |ui| {
@@ -355,11 +261,11 @@ pub fn show(ui: &mut Ui, sim: &mut Sim, st: &mut State) {
             add(ui);
         });
     };
-    egui::Panel::left("ov_left").exact_size(380.0).resizable(false).frame(egui::Frame::new().fill(p.canvas))
+    egui::Panel::left("ov_left").exact_size((ui.available_width() * 0.27).clamp(300.0, 340.0)).resizable(false).frame(egui::Frame::new().fill(p.canvas))
         .show(ui, |ui| {
             let r = ui.max_rect();
             ui.painter().line_segment([pos2(r.right(), r.top()), pos2(r.right(), r.bottom())], Stroke::new(1.0, p.hairline));
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| pad(ui, &mut |ui| left(ui, sim, st)));
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| pad(ui, &mut |ui| left(ui, sim, st, &extra)));
         });
     egui::CentralPanel::default().frame(egui::Frame::new().fill(p.canvas)).show(ui, |ui| {
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {

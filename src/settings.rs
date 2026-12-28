@@ -71,6 +71,7 @@ fn values(st: &State) -> Map<String, Value> {
     put("openwrt_address", json!(without_password(&st.ow_url)));
     put("openwrt_user", json!(st.ow_user));
     put("openwrt_wan_device", json!(st.ow_dev));
+    put("agent_address", json!(without_password(&st.agent_url)));
     put("router_address", json!(without_password(&st.rt_host)));
     put("router_user", json!(st.rt_user));
     put("gateway_name", json!(st.gw_name));
@@ -96,6 +97,7 @@ fn apply(m: &Map<String, Value>, st: &mut State) {
     choice("router_kind", &|v| (0..connect::Kind::ALL.len() + 2).find(|i| kind_name(*i) == v), &mut st.rt_kind);
     for (key, to) in [
         ("openwrt_address", &mut st.ow_url), ("openwrt_user", &mut st.ow_user), ("openwrt_wan_device", &mut st.ow_dev),
+        ("agent_address", &mut st.agent_url),
         ("router_address", &mut st.rt_host), ("router_user", &mut st.rt_user), ("gateway_name", &mut st.gw_name),
     ] {
         if let Some(v) = text(key) { *to = v.into(); }

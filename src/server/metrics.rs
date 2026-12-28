@@ -52,7 +52,9 @@ impl Shared {
         let disk = info.ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|v| openwrt::parse_root_disk(&v));
         self.status.lock().unwrap().disk = disk;
         let pings: Result<Vec<Ping>, ()> = PING_HOSTS.iter().map(|host| Ok(Ping { host: host.to_string(), ms: ping(h, host)? })).collect();
-        self.status.lock().unwrap().pings = pings.unwrap_or_default();
+        let pings = pings.unwrap_or_default();
+        self.api.record_pings(&pings);
+        self.status.lock().unwrap().pings = pings;
     }
 
     pub(super) fn measure_on(&self) -> ! {

@@ -15,7 +15,7 @@ The window app shows only real data from a connected router. The made-up sample 
 | `src/gui_main.rs` | The window app: app state, shell (top bar, rail), `--screenshot` option, tests that draw every page. Included with `include!`, so `crate::` paths work. |
 | `src/pages/*.rs` | One file per page (overview, clients, hardware, topology, traffic, timeline, proxy, policy, speed, docker, drive, console, settings). |
 | `src/pages/messages.rs` | Translates finished sentences from `openwrt.rs` and `connect/` (errors, command names) at the place of drawing. A new error text there needs a line in `TEMPLATES` and in all `lang/` files. |
-| `src/widgets.rs`, `icons.rs`, `theme.rs` | Shared widgets, painted icons and device glyphs, light/dark palettes. |
+| `src/widgets.rs`, `widgets_controls.rs`, `icons.rs`, `theme.rs` | Shared widgets (fields, dialogs, tables in `widgets_controls.rs`), painted icons and device glyphs, light/dark palettes. |
 | `src/settings.rs` | What the window app remembers between starts (JSON in the user's config folder). Only what the user changed, never passwords; start options and `RUSTYLAB_*` are not saved. A new setting goes into `values` and `apply`. |
 | `src/keychain.rs` | The router password in the macOS Keychain and reconnecting at start. Tests use a stand-in, never the real Keychain. |
 | `src/watch.rs` | Compares readings of the connected router for the notifications. |

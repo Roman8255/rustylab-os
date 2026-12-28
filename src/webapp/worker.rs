@@ -156,7 +156,7 @@ pub(super) fn hidden() -> bool {
     web_sys::window().and_then(|w| w.document()).is_some_and(|d| d.hidden())
 }
 
-pub(super) async fn sleep(ms: i32) {
+pub(crate) async fn sleep(ms: i32) {
     let timer = js_sys::Promise::new(&mut |done, _| {
         if let Some(w) = web_sys::window() {
             let _ = w.set_timeout_with_callback_and_timeout_and_arguments_0(&done, ms);
@@ -166,6 +166,11 @@ pub(super) async fn sleep(ms: i32) {
 }
 
 /// One request to the agent. `path` is always one of our own, so nothing leaves this address.
+/// Status and text of one request to the agent the page came from, for `agent.rs`.
+pub(crate) async fn request(method: &str, path: &str, body: Option<Value>, ms: u32) -> Result<(u16, String), ()> {
+    fetch(method, path, body, ms).await.map_err(|_| ())
+}
+
 async fn ask(method: &str, path: &str, body: Option<Value>, ms: u32) -> Result<Value, String> {
     let (code, text) = fetch(method, path, body, ms).await.map_err(|_| UNREACHABLE.to_string())?;
     if code != 200 {

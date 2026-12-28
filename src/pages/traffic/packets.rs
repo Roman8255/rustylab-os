@@ -123,6 +123,13 @@ pub(super) fn packets(ui: &mut Ui, st: &mut State) {
             // fields as tall as the button beside them
             ui.spacing_mut().interact_size.y = 32.0;
             ui.add(TextEdit::singleline(&mut t.filter_text).hint_text(tr("Display filter, e.g. dns or port 443")).desired_width((ui.available_width() - 40.0).clamp(220.0, 640.0)).align(egui::Align2::LEFT_CENTER));
+            // a browser chooses itself where a download goes
+            if !web {
+                ui.add(TextEdit::singleline(&mut t.save_path).hint_text(tr("Save to file, e.g. ~/capture.pcap")).desired_width(220.0).align(egui::Align2::LEFT_CENTER));
+            }
+            if button(ui, "Save as .pcap", false).clicked() {
+                t.save_file(false);
+            }
         });
         ui.horizontal_wrapped(|ui| {
             for (label, term) in CHIPS {

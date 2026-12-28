@@ -196,7 +196,7 @@ fn real_pages_are_translated() {
         let known = ["host.example", "radio0", "Console", "a-very-long", "Example", "192.168.", "02:00", "203.0.", "Settings", "a-long-con", "Up 3 hours", "Exited", "gw-1", "tablet-of", "LAN2", "Wi-Fi SSID1", "Upload —  /  Download —", "V5R0", "dBm", "°C"];
         known.iter().any(|k| t.contains(k)) || !t.chars().any(char::is_alphabetic)
     };
-    let units = |t: &str| t.split(|c: char| !c.is_alphabetic()).all(|w| ["", "GB", "MB", "Mbps", "Kbps", "Gbps", "M", "h", "min", "ms", "GHz", "MHz", "CH", "dBm"].contains(&w));
+    let units = |t: &str| t.split(|c: char| !c.is_alphabetic()).all(|w| ["", "GB", "MB", "Mbps", "Kbps", "Gbps", "K", "M", "h", "min", "ms", "GHz", "MHz", "CH", "dBm"].contains(&w));
     let cases: [fn() -> (Sim, State); 6] = [
         measured,
         openwrt,
@@ -450,22 +450,80 @@ fn icon_buttons_and_segments_show_the_focus() {
 }
 
 #[test]
-fn sample_container_logs_belong_to_the_chosen_one() {
+fn sample_container_details_belong_to_the_chosen_one() {
     let mut sim = Sim::new();
     let mut st = State { sample: true, ..State::default() };
     st.go(Module::Docker, 0);
     let mut screen = Screen::new(vec2(1280.0, 2000.0));
     screen.settle(&mut sim, &mut st);
-    let (first, second) = (sim.containers[0].name, sim.containers[1].name);
-    let logs = |s: &Screen, name: &str| s.shown().contains(&format!("] {name} · "));
-    assert!(logs(&screen, first) && !logs(&screen, second));
-    screen.click(&mut sim, &mut st, "Show logs");
-    assert!(!logs(&screen, first) && logs(&screen, second));
-    screen.click(&mut sim, &mut st, "Hide logs");
-    assert!(!logs(&screen, first) && !logs(&screen, second));
-    st.go(Module::Drive, 0);
+    let second = sim.containers[1].name;
+    assert!(screen.shown().contains(second) && !screen.shown().contains("Image version"));
+    st.docker.open(second);
     screen.settle(&mut sim, &mut st);
-    assert!(!screen.shown().contains("Upload"));
+    assert!(screen.shown().contains("Sampled every 5 min"), "{}", screen.shown());
+    for (tab, text) in [("Config", "Restart policy"), ("Logs", "request handled in"), ("Trend", "Resource usage, last 24 hours")] {
+        screen.click(&mut sim, &mut st, tab);
+        screen.settle(&mut sim, &mut st);
+        assert!(screen.shown().contains(text), "{tab}: {}", screen.shown());
+    }
+    screen.click(&mut sim, &mut st, "Close");
+    screen.settle(&mut sim, &mut st);
+    assert!(!screen.shown().contains("Sampled every 5 min"));
+    // the management container shows its routes
+    st.docker.open("caddy-tls");
+    screen.settle(&mut sim, &mut st);
+    screen.click(&mut sim, &mut st, "Routes");
+    screen.settle(&mut sim, &mut st);
+    assert!(screen.shown().contains("media.example.com"), "{}", screen.shown());
+    // the smallest window and every language draw it too
+    for lang in 0..i18n::LANGS.len() {
+        i18n::set(lang);
+        let mut small = Screen::new(SMALL);
+        small.settle(&mut sim, &mut st);
+    }
+    i18n::set(0);
+}
+
+#[test]
+fn containers_come_from_the_agent_when_there_is_one() {
+    let (addr, _, log) = crate::server::testkit::up_odd("docker-page", |cmd| {
+        cmd.starts_with("docker ps -a --no-trunc").then(|| Ok(r#"{"ID":"0123456789ab","Names":"demo-web","Image":"example/web","State":"running","Status":"Up 3 hours","Ports":"0.0.0.0:8080->80/tcp","Networks":"bridge","Labels":""}"#.into()))
+    });
+    let mut sim = Sim::empty();
+    let mut st = State::default();
+    st.agent_url = format!("http://{addr}");
+    st.agent.connect(&st.agent_url, "pw");
+    st.go(Module::Docker, 0);
+    let mut screen = Screen::new(vec2(1280.0, 800.0));
+    let wait = |screen: &mut Screen, sim: &mut Sim, st: &mut State, text: &str| {
+        for _ in 0..500 {
+            screen.settle(sim, st);
+            if screen.shown().contains(text) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("{text}: {}", screen.shown());
+    };
+    wait(&mut screen, &mut sim, &mut st, "demo-web");
+    let restarts = || log.lock().unwrap().iter().filter(|l| l.starts_with("docker restart")).count();
+    // the table has icons only; the details write the buttons out
+    st.docker.open("demo-web");
+    screen.settle(&mut sim, &mut st);
+    screen.click(&mut sim, &mut st, "Restart");
+    screen.settle(&mut sim, &mut st);
+    assert_eq!(restarts(), 0, "one press does nothing");
+    // the dialog is closed: the row keeps the waiting button, written out
+    screen.click(&mut sim, &mut st, "Close");
+    screen.settle(&mut sim, &mut st);
+    screen.click(&mut sim, &mut st, "Confirm restart");
+    for _ in 0..500 {
+        if restarts() == 1 {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("not restarted");
 }
 
 /// A router that tells everything the agent can measure: three devices, two of them on Wi-Fi,
@@ -516,7 +574,7 @@ fn measurements_are_shown_where_they_are_known() {
     assert_shows(&overview, &["7%", "1234 / 65536", "75% / 4.0 GB", "Latency", "9.5 ms", "no answer", "one.host.example"]);
     // 69 steps up with 60 MB each, in six hours
     assert_shows(&overview, &["Total over 6 h", "4.1 GB over 6 h", "Line health over 6 h", "95.83%", "Link drops: 1"]);
-    assert_shows(&overview, &["Top live traffic", "Since it joined", "This router's Wi-Fi does not report signal strength."]);
+    assert_shows(&overview, &["Top live traffic", "Since it joined", "This router's Wi-Fi does not report signal strength.", "Firewall zones", "1234"]);
     assert!(!overview.shown().contains("Good "), "{}", overview.shown());
     assert_shows(&page(&mut sim, &mut st, Module::Hardware, 0), &["1234 / 65536", "75% / 4.0 GB"]);
     let timeline = page(&mut sim, &mut st, Module::Timeline, 0);
@@ -526,7 +584,7 @@ fn measurements_are_shown_where_they_are_known() {
     // nothing measured: no rows, no zeros, and no way into the time machine
     let (mut sim, mut st) = openwrt();
     let shown = page(&mut sim, &mut st, Module::Overview, 0).shown();
-    for absent in ["CPU", "Connections", "Storage", "Latency", "24-hour", "Line health", "line health", "Link drops", "Top live traffic"] {
+    for absent in ["CPU", "Connections", "Storage", "Latency", "24-hour", "Line health", "line health", "Link drops", "Since it joined"] {
         assert!(!shown.contains(absent), "{absent}: {shown}");
     }
     assert!(!router::available(&sim, &st, Module::Timeline));
@@ -541,9 +599,10 @@ fn what_the_access_point_receives_is_the_upload() {
     let client = &router::from_openwrt(&sim.real.as_ref().unwrap().snap).clients.unwrap()[0];
     assert_eq!((client.tx_bytes, client.rx_bytes), (Some(7_000_000), Some(3_000_000_000)));
     let text = page(&mut sim, &mut st, Module::Overview, 0).texts();
-    // the arrows are painted: the upload is the line above the download
+    // the arrows are painted: the upload stands left of the download
+    let left = |t: &str| text.iter().filter(|x| x.text.trim() == t).map(|x| x.rect.left()).fold(f32::MAX, f32::min);
     let top = |t: &str| text.iter().filter(|x| x.text.trim() == t).map(|x| x.rect.top()).fold(f32::MAX, f32::min);
-    assert!(top("2.5 Mbps") < top("31.0 Mbps"));
+    assert!(left("2.5 Mbps") < left("31.0 Mbps"));
     assert!(top("7.0 MB") < top("3.0 GB"));
     let clients = page(&mut sim, &mut st, Module::Clients, 0);
     assert_shows(&clients, &["Download now", "Upload now", "31.0 Mbps", "2.5 Mbps", "5 GHz", "Wired or unknown"]);
@@ -555,15 +614,17 @@ fn what_the_access_point_receives_is_the_upload() {
     assert!(screen.shown().contains("192.168.100.12") && !screen.shown().contains("192.168.100.10"), "{}", screen.shown());
 }
 
+/// Corners of the download dots in the meshes of the links, four to a dot.
 fn dots(screen: &Screen) -> usize {
-    fn count(s: &Shape) -> usize {
+    let down = theme::LIGHT.down.gamma_multiply(0.62);
+    fn count(s: &Shape, down: egui::Color32) -> usize {
         match s {
-            Shape::Circle(c) if c.radius == 2.6 && c.fill == theme::LIGHT.down => 1,
-            Shape::Vec(v) => v.iter().map(count).sum(),
+            Shape::Mesh(m) => m.vertices.iter().filter(|v| v.color == down).count(),
+            Shape::Vec(v) => v.iter().map(|s| count(s, down)).sum(),
             _ => 0,
         }
     }
-    screen.shapes.iter().map(|c| count(&c.shape)).sum()
+    screen.shapes.iter().map(|c| count(&c.shape, down)).sum()
 }
 
 #[test]
@@ -588,7 +649,7 @@ fn dots_move_only_on_lines_with_a_known_speed() {
 fn topology_labels_stay_in_their_boxes() {
     fn boxes(s: &Shape, out: &mut Vec<Rect>) {
         match s {
-            Shape::Rect(r) if r.rect.height() == 46.0 => out.push(r.rect),
+            Shape::Rect(r) if r.fill == theme::LIGHT.surface && r.rect.height() > 20.0 && r.rect.height() < 63.0 && r.rect.width() > 60.0 => out.push(r.rect),
             Shape::Vec(v) => v.iter().for_each(|s| boxes(s, out)),
             _ => {}
         }
@@ -612,7 +673,7 @@ fn topology_labels_stay_in_their_boxes() {
         live.update(Ok(status), start + std::time::Duration::from_secs(1));
         st.rt = Some((None, live));
         let screen = page(&mut sim, &mut st, Module::Topology, 0);
-        assert!(screen.shown().contains("Upload 792 Mbps  /  Download 888 Mbps") || lang != 0, "{}", screen.shown());
+        assert!(screen.shown().contains("792 Mbps") && screen.shown().contains("888 Mbps"), "{}", screen.shown());
         let all_texts = screen.texts();
         for (i, a) in all_texts.iter().enumerate() {
             for b in &all_texts[i + 1..] {
@@ -644,11 +705,63 @@ fn columns_nobody_can_fill_are_left_out() {
     st.rt = state(None, vec![Ok(router::from_openwrt(&real.snap))]).rt;
     for (m, tab) in [(Module::Clients, 0), (Module::Hardware, 1), (Module::Overview, 0)] {
         let shown = page(&mut sim, &mut st, m, tab).shown();
-        for absent in ["Download now", "since joining", "Since it joined", "Speed and traffic are known", "Top live traffic"] {
+        for absent in ["Download now", "since joining", "Since it joined", "Speed and traffic are known"] {
             assert!(!shown.contains(absent), "{m:?} {absent}: {shown}");
         }
         // the overview has a "Live rate" of the internet line
         assert!(m == Module::Overview || !shown.contains("Live rate"), "{m:?}: {shown}");
         assert!(shown.contains("Signal") || m == Module::Overview, "{m:?}: {shown}");
+    }
+}
+
+#[test]
+fn topology_groups_open_close_and_lead_to_the_device() {
+    let (mut sim, mut st) = (Sim::new(), State { sample: true, ..State::default() });
+    let name = sim.devices.iter().find(|d| d.ap == 1).unwrap().name;
+    let mut screen = page(&mut sim, &mut st, Module::Topology, 0);
+    // a whole home starts with closed groups
+    assert!(!screen.shown().contains(name), "{}", screen.shown());
+    for (press, shown) in [("Expand all", true), ("Collapse all", false), ("Expand all", true)] {
+        screen.click(&mut sim, &mut st, press);
+        screen.settle(&mut sim, &mut st);
+        assert_eq!(screen.shown().contains(name), shown, "{press}: {}", screen.shown());
+    }
+    screen.click(&mut sim, &mut st, name);
+    screen.settle(&mut sim, &mut st);
+    assert!(st.topology.spot.is_some());
+    screen.click(&mut sim, &mut st, "Details");
+    screen.settle(&mut sim, &mut st);
+    st.find_route_client(&sim.devices);
+    assert!(st.module == Module::Clients && st.cl_sel.is_some_and(|i| sim.devices[i].name == name));
+}
+
+/// Probes, the proxy's share and Tailscale come from the sample home or the agent; without
+/// either, the overview offers none of them.
+#[test]
+fn the_overview_cards_need_somebody_to_ask() {
+    let (mut sim, mut st) = measured();
+    let shown = page(&mut sim, &mut st, Module::Overview, 0).shown();
+    assert!(!shown.contains("Proxy share") && !shown.contains("Tailscale"), "{shown}");
+
+    let (mut sim, mut st) = (Sim::new(), State { sample: true, ..State::default() });
+    let sample = page(&mut sim, &mut st, Module::Overview, 0);
+    assert_shows(&sample, &["Proxy share (24 h)", "40.0%"]);
+    // five probes share a row, so a long host name is shortened
+    assert!(sample.shown().contains("dns.exa"), "{}", sample.shown());
+    st.ov_wan = 1;
+    assert_shows(&page(&mut sim, &mut st, Module::Overview, 0), &["Tailnet address", "100.64.12.7", "2 / 1"]);
+}
+
+/// Every entry of the settings' side list stays open over the frames, on a router too.
+#[test]
+fn a_settings_section_stays_open() {
+    let at = Module::Settings.idx();
+    for sample in [true, false] {
+        for (tab, name) in crate::pages::settings_net::SECTIONS {
+            let (sim, mut st) = (Sim::new(), State { sample, ..State::default() });
+            st.go(Module::Settings, tab);
+            router::leave_empty_page(&sim, &mut st);
+            assert_eq!(st.tab[at], tab, "{name}");
+        }
     }
 }
