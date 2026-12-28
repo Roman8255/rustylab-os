@@ -23,6 +23,7 @@ pub mod speed;
 pub mod timeline;
 pub mod topology;
 pub mod topology_flow;
+mod topology_tube;
 pub mod traffic;
 
 #[cfg(test)]
