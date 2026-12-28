@@ -82,7 +82,7 @@ fn refuse(stream: &TcpStream, code: u16, error: &str, extra: &str) {
 }
 
 fn handle(stream: TcpStream, from: IpAddr, sh: Arc<Shared>) {
-    let Some(req) = read_request(&stream, http::READ_TIME) else { return respond(&stream, 400, "text/plain", b"bad request", "") };
+    let Some((mut req, mut rest)) = read_request(&stream, http::READ_TIME) else { return respond(&stream, 400, "text/plain", b"bad request", "") };
     if sh.password.is_empty() && !is_loopback_name(req.host.as_deref()) {
         return refuse(&stream, 403, "without a password only http://localhost and http://127.0.0.1 are answered", "");
     }
@@ -92,11 +92,37 @@ fn handle(stream: TcpStream, from: IpAddr, sh: Arc<Shared>) {
     }
     match verdict {
         Verdict::Right => {}
-        Verdict::Wrong => return respond(&stream, 401, "text/plain", b"password required", "WWW-Authenticate: Basic realm=\"RustyLab OS\", charset=\"UTF-8\"\r\n"),
+        Verdict::Wrong => {
+            respond(&stream, 401, "text/plain", b"password required", "WWW-Authenticate: Basic realm=\"RustyLab OS\", charset=\"UTF-8\"\r\n");
+            // a long body that was not read would take the answer with it
+            if req.binary || req.len > 8192 {
+                http::swallow(&stream);
+            }
+            return;
+        }
         Verdict::Wait(s) => return refuse(&stream, 429, &format!("too many wrong passwords, try again in {s} s"), &format!("Retry-After: {s}\r\n")),
+    }
+    // long bodies only now, and only for the requests that have lists of names
+    if !req.binary && !((req.len <= 8192 || req.path.starts_with("/api/files/")) && rest.body(&mut req)) {
+        refuse(&stream, 400, "bad request", "");
+        return http::swallow(&stream);
     }
     let (path, query) = req.path.split_once('?').unwrap_or((&req.path, ""));
     match (req.method.as_str(), path) {
+        ("GET" | "HEAD", "/api/files/raw") => api::download(&sh, &stream, query, req.range.as_deref(), req.method == "HEAD"),
+        ("POST", "/api/files/upload") => {
+            if !same_origin(req.origin.as_deref(), req.host.as_deref()) || !req.binary {
+                refuse(&stream, 403, "this request comes from another web page", "");
+                return http::swallow(&stream);
+            }
+            match api::upload(&sh, query, &mut rest.upload(req.len), req.len) {
+                Ok(()) => respond(&stream, 200, "application/json", br#"{"ok":true}"#, ""),
+                Err((code, e)) => {
+                    refuse(&stream, code, &e, "");
+                    http::swallow(&stream);
+                }
+            }
+        }
         ("GET", p) if console::file(&sh.host, p).is_some_and(|f| f.send(&stream, query)) => {}
         ("GET", "/api/snapshot") => respond(&stream, 200, "application/json", sh.snapshot_json(query != "conntrack=0").to_string().as_bytes(), ""),
         ("GET", "/api/status") => respond(&stream, 200, "application/json", sh.status_json().to_string().as_bytes(), ""),
@@ -222,6 +248,8 @@ pub fn start(host: Host, password: String, listen: &str) -> Result<(SocketAddr, 
         std::thread::sleep(Duration::from_secs(5));
         slow.refresh(true);
     })?;
+    let disks = sh.clone();
+    background(move || api::watch_disks(&disks))?;
     let containers = sh.clone();
     background(move || api::docker::watch(&containers))?;
     let measuring = sh.clone();
