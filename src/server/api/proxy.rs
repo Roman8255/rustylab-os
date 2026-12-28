@@ -263,7 +263,7 @@ fn act(sh: &Arc<Shared>, what: &str, body: &Value, from: IpAddr) -> Result<(), S
             }
             core.select(group, name)?;
             // chosen by hand: the autopilot leaves this group alone from now on
-            lock(&sh.api.proxy.autopilot).chosen(group, name, now());
+            lock(&sh.api.proxy.autopilot).chosen(&sh.host, group, name, now());
         }
         "close" => {
             let id = word("id");
