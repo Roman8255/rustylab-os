@@ -3,20 +3,25 @@
 
 #[path = "settings_net_sample.rs"]
 mod sample;
+#[path = "settings_look.rs"]
+pub(super) mod look;
 
 use crate::agent::Reply;
+use crate::icons::Icon;
 use crate::i18n::{tr, trf};
-use crate::theme::pal;
+use crate::theme::{self, pal};
 use crate::widgets::*;
-use crate::widgets_controls::{checkbox, confirm, search_field, select, text_input};
+use crate::widgets_controls::{confirm, empty_state, search_field, select, text_input, toggle};
 use crate::{Module, State};
-use egui::{Ui, UiBuilder};
+use egui::{vec2, Sense, Ui, UiBuilder};
 use serde_json::{json, Value};
 use std::time::Duration;
+use super::kit;
+use look::{chip, entry, facts, line, mono, pad, panel, tag};
 
 /// (place in the addresses of the settings page, name in the side list). Further sections of the
 /// settings join here.
-pub const SECTIONS: [(usize, &str); 10] = [(0, "General"), (2, "Broadband WAN"), (3, "LAN & DHCP"), (4, "Custom DNS"), (5, "Port forwarding"), (6, "Exposure & notifications"), (8, "SQM traffic shaping"), (super::ops::CRON, "Scheduled tasks"), (super::ops::AI, "AI & API"), (super::ops::SYSTEM, "System & firmware")];
+pub const SECTIONS: [(usize, &str); 12] = [(0, "General"), (1, "Security & zone firewall"), (2, "Broadband WAN"), (3, "LAN & DHCP"), (4, "Custom DNS"), (5, "Port forwarding"), (6, "Exposure & notifications"), (7, "VPN / Tailscale"), (8, "SQM traffic shaping"), (super::ops::CRON, "Scheduled tasks"), (super::ops::AI, "AI & API"), (super::ops::SYSTEM, "System & firmware")];
 const POSTS: [&str; 7] = ["/api/gateway/forwards", "/api/gateway/upnp", "/api/gateway/sqm", "/api/gateway/dns", "/api/gateway/notify", "/api/gateway/notify-test", "/api/action"];
 const EVERY: Duration = Duration::from_secs(10);
 const KINDS: [&str; 5] = ["All categories", "Static reservation", "Dynamic lease", "Seen only", "Conflict"];
@@ -31,6 +36,8 @@ pub struct View {
     kind: usize,
     find: String,
     all: bool,
+    /// The form of a new port forward is open.
+    adding: bool,
     // new port forward
     name: String,
     proto: usize,
@@ -64,6 +71,26 @@ struct Ask {
     danger: bool,
 }
 
+/// One entry of the side list; `wide` fills the column.
+fn nav_item(ui: &mut Ui, at: usize, name: &str, on: bool, wide: bool) -> bool {
+    let p = pal(ui);
+    let text = tr(name);
+    let width = if wide { ui.available_width() } else { text_width(ui, &text, 12.5) + 46.0 };
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, 36.0), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, &text));
+    let radius = f32::from(theme::r::SM);
+    if on || resp.hovered() {
+        ui.painter().rect_filled(rect, radius, if on { p.selected } else { p.hover });
+    }
+    let color = if on { p.blue } else { p.ink };
+    let icon = egui::Rect::from_center_size(egui::pos2(rect.left() + 19.0, rect.center().y), vec2(14.0, 14.0));
+    look::section_icon(ui.painter(), at, icon, color);
+    let shown = fit(ui, &text, 12.5, width - 42.0);
+    ui.painter().text(egui::pos2(rect.left() + 36.0, rect.center().y), egui::Align2::LEFT_CENTER, shown, egui::FontId::proportional(12.5), color);
+    focus_ring(ui, rect, radius, &resp);
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+}
+
 /// The side list beside the section; a narrow window gets it above.
 pub fn frame(ui: &mut Ui, st: &mut State, add: impl FnOnce(&mut Ui, &mut State)) {
     let p = pal(ui);
@@ -71,19 +98,37 @@ pub fn frame(ui: &mut Ui, st: &mut State, add: impl FnOnce(&mut Ui, &mut State))
     let tab = st.tab[Module::Settings.idx()];
     // a section without a page of its own shows the general one
     let on = if SECTIONS.iter().any(|s| s.0 == tab) { tab } else { 0 };
-    let list = |ui: &mut Ui, st: &mut State| {
+    let list = |ui: &mut Ui, st: &mut State, wide: bool| {
         for (i, name) in SECTIONS {
-            if ui.selectable_label(on == i, rt(name, 13.0, if on == i { p.blue } else { p.ink2 })).clicked() {
+            if nav_item(ui, i, name, on == i, wide) {
                 st.tab[Module::Settings.idx()] = i;
             }
         }
     };
     if full.width() < 760.0 {
-        ui.horizontal_wrapped(|ui| list(ui, st));
+        ui.horizontal_wrapped(|ui| list(ui, st, false));
         return add(ui, st);
     }
-    let (side, rest) = full.split_left_right_at_x(full.left() + 220.0);
-    ui.scope_builder(UiBuilder::new().max_rect(side.shrink2(egui::vec2(16.0, 24.0))), |ui| ui.vertical(|ui| list(ui, st)));
+    let (side, rest) = full.split_left_right_at_x(full.left() + 228.0);
+    let inner = side.shrink2(vec2(16.0, 16.0));
+    ui.scope_builder(UiBuilder::new().max_rect(inner), |ui| {
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            list(ui, st, true);
+        })
+    });
+    // what runs here, at the foot of the list when there is room for it
+    let foot = egui::Rect::from_min_max(egui::pos2(inner.left(), inner.bottom() - 48.0), inner.max);
+    if foot.top() > inner.top() + 38.0 * SECTIONS.len() as f32 + 8.0 {
+        ui.painter().line_segment([foot.left_top(), foot.right_top()], egui::Stroke::new(1.0, p.hairline));
+        let left = foot.left() + 8.0;
+        let name = concat!("RustyLab OS ", env!("CARGO_PKG_VERSION"));
+        ui.painter().text(egui::pos2(left, foot.top() + 16.0), egui::Align2::LEFT_CENTER, name, egui::FontId::proportional(11.5), p.ink2);
+        if !st.hostname.trim().is_empty() {
+            let host = fit(ui, st.hostname.trim(), 11.0, foot.width() - 16.0);
+            ui.painter().text(egui::pos2(left, foot.top() + 33.0), egui::Align2::LEFT_CENTER, host, egui::FontId::proportional(11.0), p.ink3);
+        }
+    }
     ui.painter().line_segment([side.right_top(), side.right_bottom()], egui::Stroke::new(1.0, p.hairline));
     ui.scope_builder(UiBuilder::new().max_rect(rest), |ui| add(ui, st));
 }
@@ -103,25 +148,24 @@ pub fn show(ui: &mut Ui, st: &mut State, tab: usize) -> bool {
         }
     }
     super::body(ui, |ui| {
+        ui.set_max_width(look::WIDTH);
         let p = pal(ui);
-        if let Some(name) = SECTIONS.iter().find(|s| s.0 == tab) {
-            ui.label(rt(name.1, 18.0, p.ink).strong());
-            ui.add_space(12.0);
-        }
         if let Some(e) = &st.net.error {
             ui.label(raw(tr(e), 12.5, p.bad));
             ui.add_space(8.0);
         }
         match tab {
+            1 => firewall(ui, st),
             2 => wan(ui, st),
             3 => lan(ui, st),
             4 => dns(ui, st),
             5 => forwards(ui, st),
             6 => {
                 exposure(ui, st);
-                ui.add_space(12.0);
+                ui.add_space(16.0);
                 notify(ui, st, now);
             }
+            7 => vpn(ui, st),
             _ => sqm(ui, st),
         }
     });
@@ -151,22 +195,50 @@ fn send(st: &mut State, path: &'static str, body: Value, token: Option<(&str, St
     };
 }
 
-/// The answer for `path`, or `None` after saying why there is none.
-fn read(ui: &mut Ui, st: &mut State, path: &str) -> Option<Value> {
+/// The answer for `path`, or why there is none.
+fn ask(st: &mut State, path: &str) -> Result<Value, String> {
     if st.sample {
-        return Some(sample::answer(path));
+        return Ok(sample::answer(path));
     }
     match st.agent.get(path, EVERY) {
-        Reply::Ready(v) if v["available"] == false => {
-            let why = v["reason"].as_str().unwrap_or("Not available on this router.").to_string();
-            muted(ui, &why);
-        }
-        Reply::Ready(v) => return Some(v.clone()),
-        Reply::Loading => muted(ui, "Loading…"),
-        Reply::Failed(e) => muted(ui, e),
-        Reply::Off => muted(ui, "These settings need the router agent. Enter its address under Router connection in General."),
+        Reply::Ready(v) if v["available"] == false => Err(v["reason"].as_str().unwrap_or("Not available on this router.").to_string()),
+        Reply::Ready(v) => Ok(v.clone()),
+        Reply::Loading => Err("Loading…".into()),
+        Reply::Failed(e) => Err(e.to_string()),
+        Reply::Off => Err("These settings need the router agent. Enter its address under Router connection in General.".into()),
     }
-    None
+}
+
+/// The answer for a part of a panel, or `None` after saying why there is none.
+fn read(ui: &mut Ui, st: &mut State, path: &str) -> Option<Value> {
+    ask(st, path).map_err(|why| pad(ui, |ui| muted(ui, &why))).ok()
+}
+
+/// The answer a whole section lives on; without it a card says why and what the router does know.
+fn need(ui: &mut Ui, st: &mut State, path: &str, icon: Icon, name: &str) -> Option<Value> {
+    ask(st, path).map_err(|why| missing(ui, st, icon, name, &why)).ok()
+}
+
+fn missing(ui: &mut Ui, st: &mut State, icon: Icon, name: &str, why: &str) {
+    let known = known_facts(st);
+    kit::unavailable(ui, icon, name, &tr(why), &known);
+}
+
+/// What the router tells about itself and its network, whatever else it lacks.
+pub(super) fn known_facts(st: &mut State) -> Vec<(&'static str, String)> {
+    let mut facts = Vec::new();
+    if let Ok(v) = ask(st, "/api/status") {
+        for (label, key) in [("Router", "model"), ("Firmware", "release")] {
+            facts.push((label, text(&v, key).to_string()));
+        }
+    }
+    let network = ask(st, "/api/network").unwrap_or_default();
+    let none = Value::Null;
+    let lan = list(&network["interfaces"], "interfaces").iter().find(|i| text(i, "name") == "lan").unwrap_or(&none);
+    let joined = |k: &str| list(lan, k).iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ");
+    facts.extend([("Router address", joined("ipv4")), ("Gateway", text(lan, "gateway").to_string()), ("DNS servers", joined("dns"))]);
+    facts.retain(|f| !f.1.is_empty());
+    facts
 }
 
 fn list<'a>(v: &'a Value, key: &str) -> &'a [Value] {
@@ -181,14 +253,22 @@ fn or_dash(s: &str) -> String {
     if s.is_empty() { "—".into() } else { s.into() }
 }
 
-/// One line of outside text with something to do at its end.
-fn row(ui: &mut Ui, main: &str, detail: &str, end: impl FnOnce(&mut Ui)) {
+/// Two lines in a panel: a name and its details.
+fn named(ui: &mut Ui, main: &str, detail: &str, end: impl FnOnce(&mut Ui)) {
     let p = pal(ui);
-    ui.horizontal_wrapped(|ui| {
-        ui.label(raw(main, 13.0, p.ink).strong());
-        ui.label(raw(detail, 12.5, p.ink3));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), end);
-    });
+    entry(ui, 54.0, |ui| {
+        line(ui, raw(main, 13.0, p.ink).strong());
+        // only the monospace font has the arrow
+        let detail = if detail.contains('→') { mono(detail, 11.5, p.ink3) } else { raw(detail, 12.0, p.ink3) };
+        line(ui, detail);
+    }, end);
+}
+
+pub(super) fn count(n: usize) -> String {
+    if n == 1 {
+        return tr("1 entry");
+    }
+    trf("{} entries", &[&n.to_string()])
 }
 
 pub(super) fn unix_seconds() -> u64 {
@@ -200,157 +280,284 @@ fn age(t: Option<u64>) -> String {
     t.filter(|t| *t <= now).map_or_else(|| "—".into(), |t| ago(now - t))
 }
 
-fn wan(ui: &mut Ui, st: &mut State) {
-    card(ui, |ui| {
-        title(ui, "Internet line");
-        ui.add_space(6.0);
-        let Some(v) = read(ui, st, "/api/network") else { return };
-        let part = &v["interfaces"];
-        let Some(wan) = list(part, "interfaces").iter().find(|i| text(i, "name") == "wan") else {
-            return muted(ui, "The router has no interface called wan.");
-        };
-        let all = |k: &str| or_dash(&list(wan, k).iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", "));
-        kv(ui, "Protocol", raw_val(ui, or_dash(text(wan, "proto"))));
-        kv(ui, "Status", val(ui, if wan["up"] == true { "Up" } else { "Down" }));
-        kv(ui, "Uptime", raw_val(ui, wan["uptime_s"].as_u64().map_or_else(|| "—".into(), |s| hms(s.min(u64::from(u32::MAX)) as u32))));
-        kv(ui, "IPv4 address", raw_val(ui, all("ipv4")));
-        kv(ui, "IPv6 addresses", raw_val(ui, all("ipv6")));
-        kv(ui, "Gateway", raw_val(ui, or_dash(text(wan, "gateway"))));
-        kv(ui, "DNS servers", raw_val(ui, all("dns")));
-        ui.add_space(8.0);
-        if button(ui, "Reconnect the line", false).clicked() {
-            st.net.ask = Some(Ask {
-                title: tr("Reconnect the internet?"),
-                text: tr("The internet is gone for a moment, for everyone at home."),
-                path: "/api/action",
-                body: json!({"name": "wan"}),
-                token: None,
-                danger: true,
+fn firewall(ui: &mut Ui, st: &mut State) {
+    let Some(v) = need(ui, st, "/api/policy/zones", Icon::Shield, "Zone firewall") else { return };
+    let p = pal(ui);
+    let (zones, rules) = (list(&v, "zones"), list(&v, "rules"));
+    let on = rules.iter().filter(|r| r["enabled"] == true).count();
+    kit::section_head(ui, "Zone firewall", "", |ui| {
+        if button(ui, "Manage zone matrix", false).clicked() {
+            st.go(Module::Policy, 0);
+        }
+    });
+    kit::stat_tiles(ui, &[("Active", on.to_string(), String::new()), ("Disabled", (rules.len() - on).to_string(), String::new()), ("Zones", zones.len().to_string(), String::new())]);
+    ui.add_space(4.0);
+    panel(ui, "Zone rules", &count(rules.len()), |_| {}, |ui| {
+        if rules.is_empty() {
+            pad(ui, |ui| {
+                empty_state(ui, Icon::Shield, "No rules between zones.", None);
+            });
+        }
+        for r in rules {
+            let (label, fg, bg) = match text(r, "action") {
+                "ACCEPT" => ("Allow", p.ok, p.ok_soft),
+                _ => ("Block", p.bad, p.bad_soft),
+            };
+            entry(ui, 54.0, |ui| {
+                line(ui, raw(or_dash(text(r, "name")), 13.0, p.ink).strong());
+                ui.horizontal(|ui| {
+                    ui.label(mono(format!("{} → {}", text(r, "src"), text(r, "dest")), 11.0, p.ink3));
+                    chip(ui, label, fg, bg);
+                    ui.label(mono(format!("{} {}", text(r, "proto").to_uppercase(), text(r, "port")), 11.0, p.ink3));
+                });
+            }, |ui| {
+                if r["enabled"] == true {
+                    chip(ui, "Active", p.ok, p.ok_soft);
+                } else {
+                    chip(ui, "Disabled", p.ink3, p.subtle);
+                }
             });
         }
     });
-    ui.add_space(12.0);
+    ui.add_space(16.0);
+    panel(ui, "Zones", &count(zones.len()), |_| {}, |ui| {
+        if zones.is_empty() {
+            pad(ui, |ui| muted(ui, "The router has no firewall zones."));
+        }
+        for z in zones {
+            let name = text(z, "name");
+            let reach: Vec<&str> = list(&v, "forwardings").iter().filter(|f| f[0] == name).filter_map(|f| f[1].as_str()).collect();
+            let detail = match reach.is_empty() {
+                true => tr("Forwards to no other zone"),
+                false => trf("Forwards to {}", &[&reach.join(", ")]),
+            };
+            named(ui, name, &detail, |ui| tag(ui, &or_dash(text(z, "forward"))));
+        }
+    });
+    ui.add_space(16.0);
+    panel(ui, "Port forwarding & UPnP", "", |ui| {
+        if button(ui, "Go to port forwarding", false).clicked() {
+            st.tab[Module::Settings.idx()] = 5;
+        }
+    }, |_| {});
+}
+
+fn vpn(ui: &mut Ui, st: &mut State) {
+    let name = "Tailscale subnet router";
+    let Some(v) = need(ui, st, "/api/overview", Icon::Globe, name) else { return };
+    let t = &v["tailscale"];
+    if t["available"] != true {
+        return missing(ui, st, Icon::Globe, name, t["reason"].as_str().unwrap_or("Tailscale is not installed or not running."));
+    }
+    let p = pal(ui);
+    kit::section_head(ui, name, "", |ui| {
+        if t["online"] == true {
+            chip(ui, "Online", p.ok, p.ok_soft);
+        } else {
+            chip(ui, "Offline", p.ink3, p.subtle);
+        }
+    });
+    let all = |k: &str| or_dash(&list(t, k).iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", "));
+    let number = |k: &str| t[k].as_u64().map_or_else(|| "—".into(), |n| n.to_string());
     card(ui, |ui| {
-        title(ui, "Line events");
-        ui.add_space(6.0);
+        facts(ui, &[
+            ("Advertised subnets", raw_val(ui, all("routes"))),
+            ("Tailscale version", raw_val(ui, or_dash(text(t, "version")))),
+            ("Direct nodes", raw_val(ui, number("direct"))),
+            ("Relay nodes", raw_val(ui, number("relay"))),
+            ("Tailnet address", raw_val(ui, all("addresses"))),
+            ("Devices online", raw_val(ui, number("peers"))),
+        ]);
+    });
+}
+
+fn wan(ui: &mut Ui, st: &mut State) {
+    let Some(v) = need(ui, st, "/api/network", Icon::Globe, "Broadband") else { return };
+    let p = pal(ui);
+    let wan = list(&v["interfaces"], "interfaces").iter().find(|i| text(i, "name") == "wan");
+    match wan {
+        None => missing(ui, st, Icon::Globe, "No internet line of its own", "The router has no interface called wan."),
+        Some(wan) => {
+            kit::section_head(ui, "Broadband", "", |ui| {
+                if button(ui, "Reconnect the line", false).clicked() {
+                    st.net.ask = Some(Ask {
+                        title: tr("Reconnect the internet?"),
+                        text: tr("The internet is gone for a moment, for everyone at home."),
+                        path: "/api/action",
+                        body: json!({"name": "wan"}),
+                        token: None,
+                        danger: true,
+                    });
+                }
+            });
+            let all = |k: &str| or_dash(&list(wan, k).iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", "));
+            let up = wan["up"] == true;
+            card(ui, |ui| {
+                facts(ui, &[
+                    ("Status", rt(if up { "Up" } else { "Down" }, 13.0, if up { p.ok } else { p.bad })),
+                    ("Protocol", raw_val(ui, or_dash(text(wan, "proto")))),
+                    ("IPv4 address", raw_val(ui, all("ipv4"))),
+                    ("Uptime", raw_val(ui, wan["uptime_s"].as_u64().map_or_else(|| "—".into(), |s| hms(s.min(u64::from(u32::MAX)) as u32)))),
+                    ("IPv6 addresses", raw_val(ui, all("ipv6"))),
+                    ("Gateway", raw_val(ui, or_dash(text(wan, "gateway")))),
+                    ("DNS servers", raw_val(ui, all("dns"))),
+                ]);
+            });
+        }
+    }
+    ui.add_space(16.0);
+    panel(ui, "Line events", "", |_| {}, |ui| {
         let Some(v) = read(ui, st, "/api/gateway/wan-events") else { return };
         if list(&v, "events").is_empty() {
-            muted(ui, "No changes noted since the agent watches.");
+            pad(ui, |ui| {
+                empty_state(ui, Icon::Clock, "No changes noted since the agent watches.", None);
+            });
         }
         for e in list(&v, "events").iter().take(30) {
-            let what = match text(e, "kind") {
-                "up" => "Internet is back",
-                "down" => "Internet is down",
-                "redial" => "Internet connection was made anew",
-                "ipv4" => "Public address changed",
-                _ => "IPv6 prefix changed",
+            let (what, color) = match text(e, "kind") {
+                "up" => ("Internet is back", p.ok),
+                "down" => ("Internet is down", p.bad),
+                "redial" => ("Internet connection was made anew", p.ink),
+                "ipv4" => ("Public address changed", p.ink),
+                _ => ("IPv6 prefix changed", p.ink),
             };
-            row(ui, &tr(what), text(e, "detail"), |ui| muted(ui, &age(e["t"].as_u64())));
+            entry(ui, 44.0, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(rt(what, 13.0, color).strong());
+                    ui.label(mono(text(e, "detail"), 12.0, p.ink3));
+                });
+            }, |ui| muted(ui, &age(e["t"].as_u64())));
         }
     });
 }
 
 fn lan(ui: &mut Ui, st: &mut State) {
-    card(ui, |ui| {
-        title(ui, "DHCP ledger");
-        ui.add_space(6.0);
-        let Some(v) = read(ui, st, "/api/gateway/ledger") else { return };
+    let Some(v) = need(ui, st, "/api/gateway/ledger", Icon::Topology, "DHCP ledger") else { return };
+    let p = pal(ui);
+    let (kind, find) = (st.net.kind.checked_sub(1).map(|i| KIND_IDS[i.min(3)]), st.net.find.to_lowercase());
+    let rows: Vec<&Value> = list(&v, "entries")
+        .iter()
+        .filter(|e| kind.is_none_or(|k| text(e, "kind") == k))
+        .filter(|e| ["ip", "mac", "name"].iter().any(|k| text(e, k).to_lowercase().contains(&find)))
+        .collect();
+    let net = &mut st.net;
+    let (mut picked, mut typed, mut all_shown) = (net.kind, std::mem::take(&mut net.find), net.all);
+    panel(ui, "DHCP ledger", &count(rows.len()), |ui| {
+        search_field(ui, &mut typed, "Search", 180.0);
+        select(ui, "ledger-kind", &mut picked, &KINDS, 170.0);
+    }, |ui| {
         if ["config", "leases", "neighbors"].iter().any(|k| v["sources"][k] == false) {
-            muted(ui, "Part of the addresses could not be read.");
+            pad(ui, |ui| muted(ui, "Part of the addresses could not be read."));
         }
-        let p = pal(ui);
-        for pool in list(&v, "pools") {
-            let range = match (pool["start"].as_str(), pool["end"].as_str()) {
-                (Some(a), Some(b)) => format!("{a} – {b}"),
-                _ => "—".into(),
-            };
-            ui.label(raw(trf("{} pool {} / lease time {}", &[&text(pool, "interface").to_uppercase(), &range, &or_dash(text(pool, "lease"))]), 12.5, p.ink3));
+        if !list(&v, "pools").is_empty() {
+            pad(ui, |ui| {
+                for pool in list(&v, "pools") {
+                    let range = match (pool["start"].as_str(), pool["end"].as_str()) {
+                        (Some(a), Some(b)) => format!("{a} – {b}"),
+                        _ => "—".into(),
+                    };
+                    ui.label(raw(trf("{} pool {} / lease time {}", &[&text(pool, "interface").to_uppercase(), &range, &or_dash(text(pool, "lease"))]), 12.0, p.ink3));
+                }
+            });
         }
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            select(ui, "ledger-kind", &mut st.net.kind, &KINDS, 180.0);
-            search_field(ui, &mut st.net.find, "Search", 200.0);
-        });
-        ui.add_space(6.0);
-        let (kind, find) = (st.net.kind.checked_sub(1).map(|i| KIND_IDS[i.min(3)]), st.net.find.to_lowercase());
-        let rows: Vec<&Value> = list(&v, "entries")
-            .iter()
-            .filter(|e| kind.is_none_or(|k| text(e, "kind") == k))
-            .filter(|e| ["ip", "mac", "name"].iter().any(|k| text(e, k).to_lowercase().contains(&find)))
-            .collect();
         if rows.is_empty() {
-            muted(ui, "No matching address");
+            pad(ui, |ui| {
+                empty_state(ui, Icon::Laptop, "No matching address", None);
+            });
         }
-        for e in rows.iter().take(if st.net.all { usize::MAX } else { PREVIEW }) {
+        for e in rows.iter().take(if all_shown { usize::MAX } else { PREVIEW }) {
             let kind = KIND_IDS.iter().position(|k| *k == text(e, "kind")).map_or("Seen only", |i| KINDS[i + 1]);
             let until = match e["expires"].as_u64() {
-                None => "—".into(),
+                None => String::new(),
                 Some(0) => tr("does not expire"),
                 Some(t) => {
                     let left = t.saturating_sub(unix_seconds());
                     trf("expires in {}", &[&hms(left.min(u64::from(u32::MAX)) as u32)])
                 }
             };
-            let detail = format!("{}   {}   {until}", text(e, "ip"), or_dash(text(e, "mac")));
-            row(ui, &or_dash(text(e, "name")), &detail, |ui| {
-                ui.label(rt(kind, 12.0, if text(e, "kind") == "conflict" { pal(ui).bad } else { pal(ui).ink2 }));
-                if e["online"] == true {
-                    dot(ui, pal(ui).ok);
+            entry(ui, 54.0, |ui| {
+                ui.horizontal(|ui| {
+                    dot(ui, if e["online"] == true { p.ok } else { p.offline });
+                    line(ui, raw(or_dash(text(e, "name")), 13.0, p.ink).strong());
+                });
+                line(ui, mono(format!("{}   {}", text(e, "ip"), or_dash(text(e, "mac"))), 11.5, p.ink3));
+            }, |ui| {
+                if !until.is_empty() {
+                    ui.label(raw(until.as_str(), 11.0, p.ink3));
                 }
+                ui.label(rt(kind, 12.0, if text(e, "kind") == "conflict" { p.bad } else { p.ink2 }));
             });
         }
-        if rows.len() > PREVIEW && link(ui, if st.net.all { "Show fewer" } else { "Show all" }).clicked() {
-            st.net.all = !st.net.all;
-        }
-        ui.add_space(6.0);
-        muted(ui, "A fixed address for a device is set on its page under Network clients.");
+        pad(ui, |ui| {
+            if rows.len() > PREVIEW && link(ui, if all_shown { "Show fewer" } else { "Show all" }).clicked() {
+                all_shown = !all_shown;
+            }
+            muted(ui, "A fixed address for a device is set on its page under Network clients.");
+        });
     });
+    (net.kind, net.find, net.all) = (picked, typed, all_shown);
 }
 
 fn dns(ui: &mut Ui, st: &mut State) {
-    let Some(v) = read(ui, st, "/api/gateway/dns") else { return };
+    let Some(v) = need(ui, st, "/api/gateway/dns", Icon::Menu, "DNS upstream") else { return };
+    let p = pal(ui);
+    kit::section_head(ui, "DNS upstream", "", |_| {});
+    let upstreams: Vec<&str> = list(&v, "upstreams").iter().filter_map(Value::as_str).collect();
+    let names = list(&v, "rewrites");
     card(ui, |ui| {
-        title(ui, "Resolver");
-        ui.add_space(6.0);
-        let upstreams: Vec<&str> = list(&v, "upstreams").iter().filter_map(Value::as_str).collect();
-        kv(ui, "Upstream servers", raw_val(ui, or_dash(&upstreams.join(", "))));
-        kv(ui, "Cache hit rate", raw_val(ui, v["cacheHit"].as_u64().map_or_else(|| "—".into(), |h| format!("{h} %"))));
+        facts(ui, &[
+            ("Upstream servers", raw_val(ui, or_dash(&upstreams.join(", ")))),
+            ("Cache hit rate", raw_val(ui, v["cacheHit"].as_u64().map_or_else(|| "—".into(), |h| format!("{h} %")))),
+            ("Query log", val(ui, if v["logging"] == true { "On" } else { "Off" })),
+        ]);
     });
-    ui.add_space(12.0);
-    card(ui, |ui| {
-        title(ui, "Local names");
-        ui.add_space(6.0);
-        if list(&v, "rewrites").is_empty() {
-            muted(ui, "No local names yet.");
+    ui.add_space(16.0);
+    panel(ui, "Local names", &count(names.len()), |_| {}, |ui| {
+        if names.is_empty() {
+            pad(ui, |ui| muted(ui, "No local names yet."));
         }
-        for r in list(&v, "rewrites") {
+        for r in names {
             let (domain, ip) = (text(r, "domain"), text(r, "ip"));
-            row(ui, domain, ip, |ui| {
-                if link(ui, "Delete").clicked() {
+            entry(ui, 44.0, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(mono(domain, 13.0, p.ink));
+                    ui.label(mono(format!("→ {ip}"), 12.0, p.ink3));
+                });
+            }, |ui| {
+                if button_as(ui, "Delete", Variant::Danger).clicked() {
                     st.net.ask = Some(name_ask("delete", domain, ip, tr("Delete the local name?")));
                 }
             });
         }
-        ui.add_space(8.0);
-        ui.horizontal_wrapped(|ui| {
-            text_input(ui, &mut st.net.domain, "nas.example", 200.0, false);
-            text_input(ui, &mut st.net.address, "192.168.1.10", 150.0, false);
-            if button(ui, "Add", true).clicked() && !st.net.domain.trim().is_empty() {
-                st.net.ask = Some(name_ask("add", st.net.domain.trim(), st.net.address.trim(), tr("Add the local name?")));
-            }
+        pad(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                text_input(ui, &mut st.net.domain, "nas.example", 200.0, false);
+                text_input(ui, &mut st.net.address, "192.168.1.10", 150.0, false);
+                if button(ui, "Add", true).clicked() && !st.net.domain.trim().is_empty() {
+                    st.net.ask = Some(name_ask("add", st.net.domain.trim(), st.net.address.trim(), tr("Add the local name?")));
+                }
+            });
+            muted(ui, "Devices that ask the router get this address. *.name covers all names below it.");
         });
-        muted(ui, "Devices that ask the router get this address. *.name covers all names below it.");
     });
-    ui.add_space(12.0);
-    card(ui, |ui| {
-        title(ui, "Recent queries");
-        ui.add_space(6.0);
+    ui.add_space(16.0);
+    panel(ui, "Recent queries", "", |_| {}, |ui| {
         if v["logging"] != true {
-            return muted(ui, "The router does not log DNS queries, so there is nothing to show.");
+            return pad(ui, |ui| {
+                empty_state(ui, Icon::Search, "The router does not log DNS queries, so there is nothing to show.", None);
+            });
         }
         for q in list(&v, "queries").iter().take(40) {
-            row(ui, text(q, "domain"), &format!("{}   {}", text(q, "type"), text(q, "client")), |ui| {
-                ui.label(raw(text(q, "time"), 12.0, pal(ui).ink3));
+            entry(ui, 32.0, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(mono(text(q, "time"), 11.5, p.ink3));
+                    ui.add_space(8.0);
+                    ui.label(mono(text(q, "type"), 11.0, p.blue));
+                    ui.add_space(8.0);
+                    line(ui, mono(text(q, "domain"), 12.0, p.ink));
+                });
+            }, |ui| {
+                ui.label(raw(text(q, "client"), 12.0, p.ink3));
             });
         }
     });
@@ -376,57 +583,71 @@ fn forward_ask(body: Value, title: String, danger: bool) -> Ask {
 }
 
 fn forwards(ui: &mut Ui, st: &mut State) {
-    let Some(v) = read(ui, st, "/api/gateway/forwards") else { return };
-    card(ui, |ui| {
-        title(ui, "Port forwarding rules");
-        ui.add_space(6.0);
-        if list(&v, "rules").is_empty() {
-            muted(ui, "No port is forwarded.");
-        }
-        for r in list(&v, "rules") {
-            let proto = PROTOS.iter().find(|p| p.0 == text(r, "proto")).map_or(text(r, "proto"), |p| p.1);
-            let detail = format!("{proto}  {} → {}:{}", text(r, "srcDport"), or_dash(text(r, "destIp")), text(r, "destPort"));
-            let old = |action: &str| json!({"action": action, "id": r["id"], "name": text(r, "name"), "srcDport": r["srcDport"]});
-            row(ui, &or_dash(text(r, "name")), &detail, |ui| {
-                if link(ui, "Delete").clicked() {
-                    st.net.ask = Some(forward_ask(old("delete"), tr("Delete the port forward?"), true));
+    let Some(v) = need(ui, st, "/api/gateway/forwards", Icon::Globe, "Port forwarding rules") else { return };
+    let p = pal(ui);
+    let rules = list(&v, "rules");
+    let n = &mut st.net;
+    let adding = n.adding;
+    let mut flip = false;
+    panel(ui, "Port forwarding rules", &count(rules.len()), |ui| {
+        flip = button(ui, if adding { "Close" } else { "Add" }, false).clicked();
+    }, |ui| {
+        if adding {
+            pad(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    text_input(ui, &mut n.name, "Name", 140.0, false);
+                    select(ui, "pf-proto", &mut n.proto, &PROTOS.map(|p| p.1), 110.0);
+                    text_input(ui, &mut n.outside, "Outside port", 110.0, false);
+                    text_input(ui, &mut n.target, "Device address", 150.0, false);
+                    text_input(ui, &mut n.inside, "Inside port", 110.0, false);
+                });
+                if button(ui, "Add rule", true).clicked() {
+                    let body = json!({"action": "add", "name": n.name.trim(), "proto": PROTOS[n.proto.min(2)].0, "srcDport": n.outside.trim(), "destIp": n.target.trim(), "destPort": n.inside.trim()});
+                    n.ask = Some(forward_ask(body, tr("Open this port to the internet?"), true));
                 }
-                if link(ui, if r["enabled"] == true { "Turn off" } else { "Turn on" }).clicked() {
-                    st.net.ask = Some(forward_ask(old("toggle"), tr("Change the port forward?"), false));
-                }
-                dot(ui, if r["enabled"] == true { pal(ui).ok } else { pal(ui).offline });
             });
         }
-        ui.add_space(10.0);
-        let n = &mut st.net;
-        ui.horizontal_wrapped(|ui| {
-            text_input(ui, &mut n.name, "Name", 140.0, false);
-            select(ui, "pf-proto", &mut n.proto, &PROTOS.map(|p| p.1), 110.0);
-            text_input(ui, &mut n.outside, "Outside port", 110.0, false);
-            text_input(ui, &mut n.target, "Device address", 150.0, false);
-            text_input(ui, &mut n.inside, "Inside port", 110.0, false);
-        });
-        ui.add_space(6.0);
-        if button(ui, "Add rule", true).clicked() {
-            let body = json!({"action": "add", "name": n.name.trim(), "proto": PROTOS[n.proto.min(2)].0, "srcDport": n.outside.trim(), "destIp": n.target.trim(), "destPort": n.inside.trim()});
-            n.ask = Some(forward_ask(body, tr("Open this port to the internet?"), true));
+        if rules.is_empty() {
+            pad(ui, |ui| {
+                empty_state(ui, Icon::Globe, "No port is forwarded.", None);
+            });
+        }
+        for r in rules {
+            let proto = PROTOS.iter().find(|p| p.0 == text(r, "proto")).map_or(text(r, "proto"), |p| p.1);
+            let old = |action: &str| json!({"action": action, "id": r["id"], "name": text(r, "name"), "srcDport": r["srcDport"]});
+            entry(ui, 54.0, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(raw(or_dash(text(r, "name")), 13.0, p.ink).strong());
+                    tag(ui, proto);
+                });
+                line(ui, mono(format!("WAN :{} → {}:{}", text(r, "srcDport"), or_dash(text(r, "destIp")), text(r, "destPort")), 11.5, p.ink3));
+            }, |ui| {
+                if button_as(ui, "Delete", Variant::Danger).clicked() {
+                    n.ask = Some(forward_ask(old("delete"), tr("Delete the port forward?"), true));
+                }
+                let mut on = r["enabled"] == true;
+                let tip = if on { "Turn off" } else { "Turn on" };
+                if toggle(ui, &mut on, tip).changed() {
+                    n.ask = Some(forward_ask(old("toggle"), tr("Change the port forward?"), false));
+                }
+            });
         }
     });
-    ui.add_space(12.0);
-    card(ui, |ui| {
-        title(ui, "UPnP mappings");
-        ui.add_space(6.0);
-        let upnp = &v["upnp"];
+    n.adding ^= flip;
+    ui.add_space(16.0);
+    let upnp = &v["upnp"];
+    let leases = list(upnp, "leases");
+    panel(ui, "UPnP mappings", &count(leases.len()), |_| {}, |ui| {
         if upnp["known"] != true {
-            muted(ui, "The mappings could not be read.");
-        } else if list(upnp, "leases").is_empty() {
-            muted(ui, "No device has opened a port.");
+            pad(ui, |ui| muted(ui, "The mappings could not be read."));
+        } else if leases.is_empty() {
+            pad(ui, |ui| muted(ui, "No device has opened a port."));
         }
-        for l in list(upnp, "leases") {
+        for l in leases {
             let (proto, port) = (text(l, "proto"), l["extPort"].as_u64().unwrap_or(0));
             let detail = format!("{proto} {port} → {}:{}", text(l, "intAddr"), l["intPort"].as_u64().unwrap_or(0));
-            row(ui, &or_dash(text(l, "desc")), &detail, |ui| {
-                if link(ui, "Revoke").clicked() {
+            named(ui, &or_dash(text(l, "desc")), &detail, |ui| {
+                if button_as(ui, "Revoke", Variant::Danger).clicked() {
                     st.net.ask = Some(Ask {
                         title: tr("Revoke this mapping?"),
                         text: tr("The UPnP service restarts. This cannot be taken back, but the device may ask for the port again."),
@@ -442,15 +663,20 @@ fn forwards(ui: &mut Ui, st: &mut State) {
 }
 
 fn exposure(ui: &mut Ui, st: &mut State) {
-    card(ui, |ui| {
-        title(ui, "Reachable from the internet");
-        ui.add_space(6.0);
-        let Some(v) = read(ui, st, "/api/gateway/exposure") else { return };
+    let answer = ask(st, "/api/gateway/exposure");
+    let note = answer.as_ref().map_or_else(|_| String::new(), |v| count(list(v, "entries").len()));
+    panel(ui, "Reachable from the internet", &note, |_| {}, |ui| {
+        let v = match answer {
+            Ok(v) => v,
+            Err(why) => return pad(ui, |ui| muted(ui, &why)),
+        };
         if ["static", "upnp", "kernel"].iter().any(|k| v["sources"][k] != true) {
-            muted(ui, "Part of the firewall could not be read, so this list may be short.");
+            pad(ui, |ui| muted(ui, "Part of the firewall could not be read, so this list may be short."));
         }
         if list(&v, "entries").is_empty() {
-            muted(ui, "No rule lets anything in.");
+            pad(ui, |ui| {
+                empty_state(ui, Icon::Shield, "No rule lets anything in.", None);
+            });
         }
         for e in list(&v, "entries") {
             let kind = match text(e, "kind") {
@@ -462,63 +688,78 @@ fn exposure(ui: &mut Ui, st: &mut State) {
                 "" => String::new(),
                 t => format!(" → {t}:{}", text(e, "internalPort")),
             };
-            let detail = format!("{} {}{target}   {}", text(e, "protocol"), or_dash(text(e, "externalPort")), text(e, "source"));
-            row(ui, &or_dash(text(e, "name")), &detail, |ui| {
-                if text(e, "consistency") == "mismatch" {
-                    badge(ui, "Not in the running firewall", pal(ui).warn, pal(ui).warn_soft);
-                }
+            let port = format!("{} {}", text(e, "protocol").to_uppercase(), or_dash(text(e, "externalPort")));
+            let detail = format!("{}{target}   {}", or_dash(text(e, "name")), text(e, "source"));
+            named(ui, &port, &detail, |ui| {
                 ui.label(rt(kind, 12.0, pal(ui).ink2));
+                if text(e, "consistency") == "mismatch" {
+                    chip(ui, "Not in the running firewall", pal(ui).warn, pal(ui).warn_soft);
+                }
             });
         }
     });
 }
 
 fn notify(ui: &mut Ui, st: &mut State, now: f64) {
-    card(ui, |ui| {
-        title(ui, "Messages from the router");
-        ui.add_space(6.0);
-        muted(ui, "Sent by the router itself, also when this window is closed.");
-        let Some(v) = read(ui, st, "/api/gateway/notify") else { return };
-        if v["sender"] != true {
-            muted(ui, "Sending needs the program curl on the router.");
+    let answer = ask(st, "/api/gateway/notify");
+    let enabled = answer.as_ref().ok().map(|v| v["enabled"] == true);
+    let mut switched = None;
+    panel(ui, "Messages from the router", "", |ui| {
+        if let Some(mut on) = enabled {
+            if toggle(ui, &mut on, "Send messages").changed() {
+                switched = Some(on);
+            }
+            ui.label(rt("Send messages", 12.0, pal(ui).ink3));
         }
-        let mut on = v["enabled"] == true;
-        if checkbox(ui, &mut on, "Send messages").changed() {
-            send(st, "/api/gateway/notify", json!({"enabled": on}), None, now);
+    }, |ui| {
+        pad(ui, |ui| muted(ui, "Sent by the router itself, also when this window is closed."));
+        let v = match answer {
+            Ok(v) => v,
+            Err(why) => return pad(ui, |ui| muted(ui, &why)),
+        };
+        if v["sender"] != true {
+            pad(ui, |ui| muted(ui, "Sending needs the program curl on the router."));
         }
         let chosen: Vec<&str> = list(&v, "events").iter().filter_map(Value::as_str).collect();
         for (id, label) in EVENTS {
             let mut has = chosen.contains(&id);
-            if checkbox(ui, &mut has, label).changed() {
+            let mut changed = false;
+            entry(ui, 44.0, |ui| line(ui, rt(label, 13.0, pal(ui).ink)), |ui| changed = toggle(ui, &mut has, label).changed());
+            if changed {
                 let events: Vec<&str> = EVENTS.iter().map(|e| e.0).filter(|e| if *e == id { has } else { chosen.contains(e) }).collect();
                 send(st, "/api/gateway/notify", json!({"events": events}), None, now);
             }
         }
-        ui.add_space(8.0);
-        let set = |b: bool| if b { "Set" } else { "Not set" };
-        kv(ui, "Webhook", val(ui, set(v["webhookConfigured"] == true)));
-        ui.horizontal(|ui| {
-            text_input(ui, &mut st.net.webhook, "https://hooks.example.com/…", 320.0, true);
-            if button(ui, "Save", false).clicked() {
-                let url = std::mem::take(&mut st.net.webhook);
-                send(st, "/api/gateway/notify", json!({"webhook": url.trim()}), None, now);
+        pad(ui, |ui| {
+            let set = |b: bool| if b { "Set" } else { "Not set" };
+            kv(ui, "Webhook", val(ui, set(v["webhookConfigured"] == true)));
+            ui.horizontal_wrapped(|ui| {
+                text_input(ui, &mut st.net.webhook, "https://hooks.example.com/…", 320.0, true);
+                if button(ui, "Save", false).clicked() {
+                    let url = std::mem::take(&mut st.net.webhook);
+                    send(st, "/api/gateway/notify", json!({"webhook": url.trim()}), None, now);
+                }
+            });
+            kv(ui, "Telegram", val(ui, set(v["telegramConfigured"] == true)));
+            ui.horizontal_wrapped(|ui| {
+                text_input(ui, &mut st.net.token, "Bot token", 260.0, true);
+                text_input(ui, &mut st.net.chat, "Chat id", 140.0, false);
+                if button(ui, "Save", false).clicked() {
+                    let (token, chat) = (std::mem::take(&mut st.net.token), std::mem::take(&mut st.net.chat));
+                    send(st, "/api/gateway/notify", json!({"token": token.trim(), "chat": chat.trim()}), None, now);
+                }
+            });
+            muted(ui, "Saving an empty field removes it. What is saved is never shown again.");
+        });
+        pad(ui, |ui| {
+            if button(ui, "Send a test", false).clicked() {
+                send(st, "/api/gateway/notify-test", json!({}), None, now);
             }
         });
-        kv(ui, "Telegram", val(ui, set(v["telegramConfigured"] == true)));
-        ui.horizontal_wrapped(|ui| {
-            text_input(ui, &mut st.net.token, "Bot token", 260.0, true);
-            text_input(ui, &mut st.net.chat, "Chat id", 140.0, false);
-            if button(ui, "Save", false).clicked() {
-                let (token, chat) = (std::mem::take(&mut st.net.token), std::mem::take(&mut st.net.chat));
-                send(st, "/api/gateway/notify", json!({"token": token.trim(), "chat": chat.trim()}), None, now);
-            }
-        });
-        muted(ui, "Saving an empty field removes it. What is saved is never shown again.");
-        ui.add_space(6.0);
-        if button(ui, "Send a test", false).clicked() {
-            send(st, "/api/gateway/notify-test", json!({}), None, now);
-        }
     });
+    if let Some(on) = switched {
+        send(st, "/api/gateway/notify", json!({"enabled": on}), None, now);
+    }
 }
 
 fn mbps(kbps: &Value) -> String {
@@ -530,66 +771,75 @@ fn kbps(text: &str) -> Option<u64> {
 }
 
 fn sqm(ui: &mut Ui, st: &mut State) {
-    let Some(v) = read(ui, st, "/api/gateway/sqm") else { return };
+    let Some(v) = need(ui, st, "/api/gateway/sqm", Icon::Traffic, "SQM traffic shaping") else { return };
+    let p = pal(ui);
     if list(&v, "sections").is_empty() {
-        muted(ui, "SQM has no queue set up on this router.");
+        missing(ui, st, Icon::Traffic, "SQM traffic shaping", "SQM has no queue set up on this router.");
+        ui.add_space(16.0);
     }
     for q in list(&v, "sections") {
-        card(ui, |ui| {
-            let p = pal(ui);
-            let (id, up, down) = (text(q, "section"), &q["upKbps"], &q["downKbps"]);
-            ui.label(raw(or_dash(text(q, "interface")), 14.0, p.ink).strong());
+        let (id, up, down) = (text(q, "section"), &q["upKbps"], &q["downKbps"]);
+        let n = &mut st.net;
+        let editing = n.queue == id;
+        let mut change = false;
+        panel(ui, "SQM traffic shaping", &or_dash(text(q, "interface")), |ui| {
+            change = !editing && button(ui, "Change", false).clicked();
+        }, |ui| {
             let mode = match (q["enabled"] == true, down.as_u64()) {
                 (false, _) => "Off",
                 (true, Some(0) | None) => "Upload only",
                 _ => "Upload and download",
             };
-            kv(ui, "Shaping", val(ui, mode));
-            kv(ui, "Upload (Mbit/s)", raw_val(ui, mbps(up)));
-            kv(ui, "Download (Mbit/s)", raw_val(ui, mbps(down)));
-            ui.add_space(8.0);
-            let n = &mut st.net;
-            ui.horizontal_wrapped(|ui| {
-                if n.queue == id {
-                    text_input(ui, &mut n.up, "Upload (Mbit/s)", 130.0, false);
-                    text_input(ui, &mut n.down, "Download (Mbit/s)", 130.0, false);
-                    for (mode, label) in [("both", "Shape both"), ("upload", "Upload only"), ("off", "Turn off")] {
-                        if button(ui, label, mode == "both").clicked() {
-                            let (u, d) = (kbps(&n.up), kbps(&n.down));
-                            let ready = mode == "off" || u.is_some() && (mode == "upload" || d.is_some());
-                            if !ready {
-                                n.error = Some("Enter a speed from 1 to 10000 Mbit/s.".into());
-                                continue;
-                            }
-                            n.ask = Some(Ask {
-                                title: tr("Change traffic shaping?"),
-                                text: tr("The change is taken back unless you keep it."),
-                                path: "/api/gateway/sqm",
-                                body: json!({"section": id, "mode": mode, "upKbps": u, "downKbps": d}),
-                                token: None,
-                                danger: false,
-                            });
-                        }
-                    }
-                } else if button(ui, "Change", false).clicked() {
-                    n.queue = id.to_string();
-                    n.up = up.as_u64().filter(|k| *k > 0).map_or_else(String::new, |_| mbps(up));
-                    n.down = down.as_u64().filter(|k| *k > 0).map_or_else(String::new, |_| mbps(down));
-                }
+            pad(ui, |ui| {
+                facts(ui, &[("Shaping", val(ui, mode)), ("Upload (Mbit/s)", raw_val(ui, mbps(up))), ("Download (Mbit/s)", raw_val(ui, mbps(down)))]);
             });
+            if editing {
+                pad(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        text_input(ui, &mut n.up, "Upload (Mbit/s)", 130.0, false);
+                        text_input(ui, &mut n.down, "Download (Mbit/s)", 130.0, false);
+                        for (mode, label) in [("both", "Shape both"), ("upload", "Upload only"), ("off", "Turn off")] {
+                            if button(ui, label, mode == "both").clicked() {
+                                let (u, d) = (kbps(&n.up), kbps(&n.down));
+                                let ready = mode == "off" || u.is_some() && (mode == "upload" || d.is_some());
+                                if !ready {
+                                    n.error = Some("Enter a speed from 1 to 10000 Mbit/s.".into());
+                                    continue;
+                                }
+                                n.ask = Some(Ask {
+                                    title: tr("Change traffic shaping?"),
+                                    text: tr("The change is taken back unless you keep it."),
+                                    path: "/api/gateway/sqm",
+                                    body: json!({"section": id, "mode": mode, "upKbps": u, "downKbps": d}),
+                                    token: None,
+                                    danger: false,
+                                });
+                            }
+                        }
+                    });
+                });
+            }
         });
-        ui.add_space(12.0);
+        if change {
+            n.queue = id.to_string();
+            n.up = up.as_u64().filter(|k| *k > 0).map_or_else(String::new, |_| mbps(up));
+            n.down = down.as_u64().filter(|k| *k > 0).map_or_else(String::new, |_| mbps(down));
+        }
+        ui.add_space(16.0);
     }
-    card(ui, |ui| {
-        title(ui, "Queues as measured");
-        ui.add_space(6.0);
+    panel(ui, "Queues as measured", "", |_| {}, |ui| {
         if list(&v, "queues").is_empty() {
-            return muted(ui, "No measured queue.");
+            return pad(ui, |ui| muted(ui, "No measured queue."));
         }
         for q in list(&v, "queues") {
             let n = |k: &str| q[k].as_u64().map_or_else(|| "—".into(), |v| v.to_string());
-            let detail = trf("limit {} Mbit/s, dropped {}, ECN marked {}, waiting {} B", &[&mbps(&q["bandwidthKbps"]), &n("drops"), &n("ecnMarks"), &n("backlogBytes")]);
-            row(ui, &format!("{} {}", text(q, "dev"), text(q, "kind")), &detail, |_| {});
+            pad(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(mono(format!("{} {}", text(q, "dev"), text(q, "kind")), 12.5, p.ink).strong());
+                    ui.label(raw(format!("{} Mbit/s", mbps(&q["bandwidthKbps"])), 12.0, p.ink3));
+                });
+                kit::stat_tiles(ui, &[("Dropped", n("drops"), String::new()), ("ECN marked", n("ecnMarks"), String::new()), ("Waiting bytes", n("backlogBytes"), String::new())]);
+            });
         }
     });
 }

@@ -32,6 +32,13 @@ pub fn answer(path: &str) -> Value {
             {"kind": "dnat", "source": "upnp", "protocol": "udp", "externalPort": "3478", "target": "192.168.1.101", "internalPort": "3478", "name": "video call", "consistency": "match"},
             {"kind": "input", "source": "static", "protocol": "udp", "externalPort": "51820", "target": "", "internalPort": "51820", "name": "vpn", "consistency": "unknown"}]}),
         "/api/gateway/notify" => json!({"enabled": false, "events": ["wan", "address", "device"], "webhookConfigured": false, "telegramConfigured": false, "sender": true}),
+        "/api/policy/zones" => json!({"zones": [{"name": "lan", "forward": "ACCEPT"}, {"name": "iot", "forward": "REJECT"}, {"name": "wan", "forward": "REJECT"}],
+            "forwardings": [["lan", "wan"], ["iot", "wan"]],
+            "rules": [{"name": "Allow DNS to gateway", "src": "iot", "dest": "lan", "action": "ACCEPT", "proto": "tcp udp", "port": "53", "enabled": true},
+                {"name": "Block IoT to admin ports", "src": "iot", "dest": "lan", "action": "REJECT", "proto": "tcp", "port": "22 80 443", "enabled": true},
+                {"name": "Camera uploads", "src": "iot", "dest": "lan", "action": "ACCEPT", "proto": "tcp", "port": "445", "enabled": false}]}),
+        "/api/overview" => json!({"tailscale": {"available": true, "online": true, "version": "1.80.0", "addresses": ["100.64.0.1"],
+            "routes": ["192.168.1.0/24"], "peers": 4, "direct": 3, "relay": 1}}),
         _ => Value::Null,
     }
 }
