@@ -2,6 +2,8 @@ pub mod clients;
 pub mod console;
 pub mod docker;
 pub mod drive;
+mod drive_sample;
+mod drive_transfer;
 pub mod hardware;
 pub mod messages;
 pub mod overview;
@@ -36,6 +38,9 @@ pub fn show(ui: &mut egui::Ui, sim: &mut Sim, st: &mut State) {
         if st.module == Module::Docker && st.agent.is_on() {
             return docker::show(ui, sim, st);
         }
+        if st.module == Module::Drive && st.agent.is_on() {
+            return drive::show(ui, st);
+        }
         return router::real(ui, sim, st);
     }
     match st.module {
@@ -49,7 +54,7 @@ pub fn show(ui: &mut egui::Ui, sim: &mut Sim, st: &mut State) {
         Module::Policy => policy::show(ui, sim, st, tab),
         Module::Speed => speed::show(ui, sim, st),
         Module::Docker => docker::show(ui, sim, st),
-        Module::Drive => drive::show(ui, sim, st),
+        Module::Drive => drive::show(ui, st),
         Module::Console => console::show(ui, sim, st),
         Module::Settings => settings::show(ui, sim, st),
     }
