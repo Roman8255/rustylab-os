@@ -9,7 +9,9 @@
 //!     Reply::Failed(why) => ...,       // show why, keep nothing stale
 //!     Reply::Off => ...,               // no agent address: say how to set one
 //! }
-//! st.agent.post("/api/action", json!({"name": "dns"}));   // the answer is in `take_results`
+//! st.agent.post("/api/action", json!({"name": "dns"}));   // the answer is in `take_result`
+//! // a dangerous one: ask the user first, the one-use token is fetched and sent for you
+//! st.agent.post_confirmed("/api/docker/action", body, "docker.stop", name);
 //! ```
 use crate::clock::Instant;
 use serde_json::Value;
@@ -30,10 +32,13 @@ pub enum Reply<'a> {
     Failed(&'a str),
 }
 
+/// Answers nobody took are dropped beyond this many.
+const KEPT: usize = 32;
+
 /// The answer to a `post`.
-pub struct Done {
-    pub path: String,
-    pub result: Result<Value, String>,
+struct Done {
+    path: String,
+    result: Result<Value, String>,
 }
 
 struct Slot {
@@ -114,6 +119,9 @@ impl Agent {
                 // it may have changed what any address says
                 self.slots.values_mut().for_each(|s| s.stale = true);
                 self.results.push(Done { path: a.path, result: a.result });
+                if self.results.len() > KEPT {
+                    self.results.remove(0);
+                }
             } else if let Some(s) = self.slots.get_mut(&a.path) {
                 s.waiting = false;
                 s.last = Some(a.result);
@@ -131,7 +139,7 @@ impl Agent {
             slot.waiting = true;
             slot.stale = false;
             slot.asked = Instant::now();
-            send(target.clone(), self.generation, path.to_string(), None, self.tx.clone(), self.wake.clone());
+            send(target.clone(), self.generation, path.to_string(), None, None, self.tx.clone(), self.wake.clone());
         }
         match &slot.last {
             None => Reply::Loading,
@@ -142,15 +150,26 @@ impl Agent {
 
     /// Asks the agent to do something. `false`: there is no agent.
     pub fn post(&mut self, path: &str, body: Value) -> bool {
+        self.start(path, body, None)
+    }
+
+    /// `post` for a request the agent wants a one-use token for (`server::safety::Tokens`):
+    /// the token is asked for first and sent as `token`. Call it after the user said yes.
+    pub fn post_confirmed(&mut self, path: &str, body: Value, op: &str, target: &str) -> bool {
+        self.start(path, body, Some((op.into(), target.into())))
+    }
+
+    fn start(&mut self, path: &str, body: Value, confirm: Option<(String, String)>) -> bool {
         let Some(target) = &self.target else { return false };
-        send(target.clone(), self.generation, path.to_string(), Some(body), self.tx.clone(), self.wake.clone());
+        send(target.clone(), self.generation, path.to_string(), Some(body), confirm, self.tx.clone(), self.wake.clone());
         true
     }
 
-    /// The answers to `post` since the last call.
-    pub fn take_results(&mut self) -> Vec<Done> {
+    /// The oldest answer to a `post` to `path` that was not taken yet. Others stay for their pages.
+    pub fn take_result(&mut self, path: &str) -> Option<Result<Value, String>> {
         self.pump();
-        std::mem::take(&mut self.results)
+        let i = self.results.iter().position(|d| d.path == path)?;
+        Some(self.results.remove(i).result)
     }
 }
 
@@ -166,16 +185,30 @@ fn refusal(code: u16, body: &str) -> String {
     }
 }
 
+const CONFIRM: &str = "/api/confirm";
+
+/// Puts the token of the agent's answer into `body`; how long to wait before sending it.
+fn add_token(body: &mut Value, answer: &Value) -> Result<u64, String> {
+    body["token"] = answer["token"].as_str().ok_or(BAD_ANSWER)?.into();
+    Ok(answer["notBeforeMs"].as_u64().unwrap_or(400).min(5000) + 50)
+}
+
 const BAD_ANSWER: &str = "bad answer from the agent";
 const UNREACHABLE: &str = "cannot reach the agent";
 
 #[cfg(not(target_arch = "wasm32"))]
-fn send(target: Target, generation: u64, path: String, body: Option<Value>, tx: Sender<Answer>, wake: Wake) {
+fn send(target: Target, generation: u64, path: String, body: Option<Value>, confirm: Option<(String, String)>, tx: Sender<Answer>, wake: Wake) {
     let spawned = std::thread::Builder::new().spawn({
         let (tx, wake, path) = (tx.clone(), wake.clone(), path.clone());
         move || {
             let post = body.is_some();
-            let result = ask(&target, &path, body);
+            let result = match (body, confirm) {
+                (Some(mut body), Some((op, of))) => ask(&target, CONFIRM, Some(serde_json::json!({"op": op, "target": of}))).and_then(|v| {
+                    std::thread::sleep(Duration::from_millis(add_token(&mut body, &v)?));
+                    ask(&target, &path, Some(body))
+                }),
+                (body, _) => ask(&target, &path, body),
+            };
             let _ = tx.send(Answer { generation, path, post, result });
             wake();
         }
@@ -207,19 +240,32 @@ fn ask(target: &Target, path: &str, body: Option<Value>) -> Result<Value, String
 }
 
 #[cfg(target_arch = "wasm32")]
-fn send(_: Target, generation: u64, path: String, body: Option<Value>, tx: Sender<Answer>, wake: Wake) {
+fn send(_: Target, generation: u64, path: String, body: Option<Value>, confirm: Option<(String, String)>, tx: Sender<Answer>, wake: Wake) {
     wasm_bindgen_futures::spawn_local(async move {
         let post = body.is_some();
-        let method = if post { "POST" } else { "GET" };
-        let result = crate::webapp::worker::request(method, &path, body, if post { 60_000 } else { 10_000 }).await;
-        let result = match result {
-            Ok((200, text)) => serde_json::from_str(&text).map_err(|_| BAD_ANSWER.into()),
-            Ok((code, text)) => Err(refusal(code, &text)),
-            Err(()) => Err(UNREACHABLE.into()),
+        let result = match (body, confirm) {
+            (Some(mut body), Some((op, of))) => match ask(CONFIRM, Some(serde_json::json!({"op": op, "target": of}))).await.and_then(|v| Ok((add_token(&mut body, &v)?, v))) {
+                Ok((wait, _)) => {
+                    crate::webapp::worker::sleep(wait as i32).await;
+                    ask(&path, Some(body)).await
+                }
+                Err(e) => Err(e),
+            },
+            (body, _) => ask(&path, body).await,
         };
         let _ = tx.send(Answer { generation, path, post, result });
         wake();
     });
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn ask(path: &str, body: Option<Value>) -> Result<Value, String> {
+    let (method, time) = if body.is_some() { ("POST", 60_000) } else { ("GET", 10_000) };
+    match crate::webapp::worker::request(method, path, body, time).await {
+        Ok((200, text)) => serde_json::from_str(&text).map_err(|_| BAD_ANSWER.into()),
+        Ok((code, text)) => Err(refusal(code, &text)),
+        Err(()) => Err(UNREACHABLE.into()),
+    }
 }
 
 #[cfg(test)]
@@ -254,9 +300,9 @@ mod tests {
         assert_eq!(wait(&mut agent, "/api/nothing"), Err("the agent is too old for this page".into()));
         assert!(agent.post("/api/action", json!({"name": "no such action"})));
         for _ in 0..500 {
-            if let Some(done) = agent.take_results().pop() {
-                assert_eq!(done.path, "/api/action");
-                assert!(done.result.is_err());
+            assert!(agent.take_result("/api/other").is_none());
+            if let Some(result) = agent.take_result("/api/action") {
+                assert!(result.is_err());
                 return;
             }
             std::thread::sleep(Duration::from_millis(10));
