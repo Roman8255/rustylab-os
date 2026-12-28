@@ -4,6 +4,8 @@
 //! missed. The hours and the running day lie in `/tmp` (memory on OpenWrt); finished days go
 //! to `/etc/rustylab`, one write a day.
 
+use super::proxy_apps::category;
+use super::proxy_direct::Delta;
 use crate::server::Host;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -16,7 +18,10 @@ const STORE_EVERY: u64 = 300;
 /// Names per list and period; the rest is counted together.
 const KEYS: usize = 200;
 const TOP: usize = 12;
-const DIMS: [&str; 6] = ["domains", "rules", "exits", "clients", "countries", "groups"];
+const DIMS: [&str; 8] = ["domains", "rules", "exits", "clients", "countries", "groups", "proxied", "places"];
+/// Countries told to a page, and names told of each.
+const COUNTRIES: usize = 60;
+const PLACES: usize = 6;
 /// Names per list kept of a finished day: ninety of them go to the router's flash.
 const DAY_KEYS: usize = 50;
 /// Looks kept for the live chart.
@@ -37,7 +42,9 @@ pub struct Count {
 struct Bucket {
     proxy: (u64, u64),
     direct: (u64, u64),
-    dims: [HashMap<String, Count>; 6],
+    dims: [HashMap<String, Count>; 8],
+    /// Up and down past the core; `None`: not measured.
+    past: Option<(u64, u64)>,
 }
 
 impl Bucket {
@@ -54,6 +61,10 @@ impl Bucket {
     fn merge(&mut self, o: &Bucket) {
         self.proxy = (self.proxy.0 + o.proxy.0, self.proxy.1 + o.proxy.1);
         self.direct = (self.direct.0 + o.direct.0, self.direct.1 + o.direct.1);
+        if let Some((u, d)) = o.past {
+            let p = self.past.get_or_insert((0, 0));
+            *p = (p.0 + u, p.1 + d);
+        }
         for (dim, map) in o.dims.iter().enumerate() {
             for (k, c) in map {
                 self.add(dim, k, *c);
@@ -63,13 +74,18 @@ impl Bucket {
 
     fn line(&self, at: u64, keep: usize) -> String {
         let dims: Vec<Value> = self.dims.iter().map(|m| Value::Object(busiest(m, keep).into_iter().map(|(k, c)| (k.clone(), json!([c.up, c.down, c.conns, c.proxied]))).collect::<Map<_, _>>())).collect();
-        format!("{}\n", json!({"at": at, "p": [self.proxy.0, self.proxy.1], "d": [self.direct.0, self.direct.1], "dims": dims}))
+        let mut v = json!({"at": at, "p": [self.proxy.0, self.proxy.1], "d": [self.direct.0, self.direct.1], "dims": dims});
+        if let Some(b) = self.past {
+            v["b"] = json!([b.0, b.1]);
+        }
+        format!("{v}\n")
     }
 
     fn parse(line: &str) -> Option<(u64, Bucket)> {
         let v: Value = serde_json::from_str(line).ok()?;
         let pair = |v: &Value| Some((v[0].as_u64()?, v[1].as_u64()?));
         let mut b = Bucket { proxy: pair(&v["p"])?, direct: pair(&v["d"])?, ..Bucket::default() };
+        b.past = pair(&v["b"]);
         for (dim, map) in v["dims"].as_array()?.iter().take(DIMS.len()).enumerate() {
             for (k, c) in map.as_object()?.iter().take(KEYS + 1) {
                 b.add(dim, k, Count { up: c[0].as_u64()?, down: c[1].as_u64()?, conns: c[2].as_u64()?, proxied: c[3] == true });
@@ -182,6 +198,13 @@ impl Sampler {
                     for (dim, key) in keys.iter().enumerate().filter(|(_, k)| !k.is_empty()) {
                         b.add(dim, key, count);
                     }
+                    let code = keys[4];
+                    if proxied(node) {
+                        b.add(6, code, count);
+                    }
+                    if !host.is_empty() {
+                        b.add(7, &format!("{code} {host}"), count);
+                    }
                     // the groups the connection went through, above its node
                     for group in chain.iter().skip(1).take(8) {
                         b.add(5, group, count);
@@ -204,6 +227,21 @@ impl Sampler {
         let through = |k: &str| self.conns.iter().filter(|c| c["proxy"] == true).filter_map(|c| c[k].as_u64()).sum::<u64>();
         let sums = rated.then(|| (through("up_rate"), through("down_rate")));
         self.record(sums);
+    }
+
+    /// What went past the core since the last look.
+    pub fn past(&mut self, deltas: &[Delta], now: u64) {
+        let hour = self.hours.entry(now / 3600).or_default();
+        let day = self.days.entry(now / 86400).or_default();
+        for b in [hour, day] {
+            let sum = b.past.get_or_insert((0, 0));
+            *sum = (sum.0 + deltas.iter().map(|d| d.up).sum::<u64>(), sum.1 + deltas.iter().map(|d| d.down).sum::<u64>());
+            for d in deltas {
+                b.add(3, &d.client.to_string(), Count { up: d.up, down: d.down, conns: d.new as u64, proxied: false });
+            }
+        }
+        self.hours.retain(|h, _| *h + 24 > now / 3600);
+        self.days.retain(|d, _| *d + 90 > now / 86400);
     }
 
     fn record(&mut self, rate: Option<(u64, u64)>) {
@@ -252,10 +290,29 @@ impl Sampler {
             // how long ago the oldest counted period began; without one nothing was counted
             "since_s": since.map(|s| now.saturating_sub(s)),
             "proxy_up": sum.proxy.0, "proxy_down": sum.proxy.1, "direct_up": sum.direct.0, "direct_down": sum.direct.1});
-        for (dim, name) in DIMS.iter().enumerate() {
+        out["past"] = sum.past.map_or(Value::Null, |(u, d)| json!({"up": u, "down": d}));
+        let mut apps: HashMap<&str, u64> = HashMap::new();
+        for (domain, c) in sum.dims[0].iter().filter(|(k, _)| !k.is_empty()) {
+            *apps.entry(category(domain)).or_default() += c.up + c.down;
+        }
+        let mut apps: Vec<(&str, u64)> = apps.into_iter().filter(|a| a.1 > 0).collect();
+        apps.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+        out["apps"] = apps.iter().map(|(k, n)| json!({"key": k, "bytes": n})).collect();
+        for (dim, name) in DIMS.iter().enumerate().take(6) {
             let mut all: Vec<(&String, &Count)> = sum.dims[dim].iter().filter(|(k, _)| !k.is_empty()).collect();
             all.sort_by(|a, b| (b.1.up + b.1.down).cmp(&(a.1.up + a.1.down)).then(a.0.cmp(b.0)));
-            out[*name] = all.iter().take(TOP).map(|(k, c)| json!({"key": k, "up": c.up, "down": c.down, "conns": c.conns, "proxy": c.proxied})).collect();
+            let keep = if dim == 4 { COUNTRIES } else { TOP };
+            out[*name] = all.iter().take(keep).map(|(k, c)| json!({"key": k, "up": c.up, "down": c.down, "conns": c.conns, "proxy": c.proxied})).collect();
+        }
+        let places = busiest(&sum.dims[7], KEYS);
+        for row in out["countries"].as_array_mut().into_iter().flatten() {
+            let code = row["key"].as_str().unwrap_or("").to_string();
+            row["proxied"] = json!(sum.dims[6].get(&code).map_or(0, |c| c.up + c.down));
+            row["domains"] = places.iter()
+                .filter_map(|(k, c)| Some((k.strip_prefix(&code)?.strip_prefix(' ')?, c)))
+                .take(PLACES)
+                .map(|(k, c)| json!({"key": k, "bytes": c.up + c.down}))
+                .collect();
         }
         out
     }
