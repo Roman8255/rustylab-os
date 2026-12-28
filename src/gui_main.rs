@@ -101,6 +101,12 @@ pub struct State {
     pub cl_sel: Option<usize>,
     /// The device an address asked for, until the router has named it.
     pub route_client: Option<String>,
+    /// Further requests to the router agent, see `agent.rs`.
+    pub agent: agent::Agent,
+    /// Where that agent is for the window app, e.g. `http://192.168.1.1:4180`; empty: none.
+    /// The password is kept only while the app runs.
+    pub agent_url: String,
+    pub agent_pass: String,
     /// The device the policy or timeline page is about (`?mac=`).
     pub route_mac: Option<String>,
     pub proxy_chart: usize,
@@ -167,7 +173,7 @@ impl Default for State {
         State {
             module: Module::Overview, tab: [0; 13], dark: false, theme_pref: 1, live: true,
             search_open: false, search: String::new(), search_sel: 0, settings_focus: None, lang: 0, ov_wan: 0, ov_band: 0, cl_filter: 0, cl_query: String::new(),
-            cl_sel: None, route_client: None, route_mac: None, proxy_chart: 0, dk_sel: 0, dr_path: vec![], speed: SpeedPhase::Idle, speed_where: 0,
+            cl_sel: None, route_client: None, route_mac: None, agent: Default::default(), agent_url: String::new(), agent_pass: String::new(), proxy_chart: 0, dk_sel: 0, dr_path: vec![], speed: SpeedPhase::Idle, speed_where: 0,
             speed_start: false, speed_trace: Default::default(), remember: true, reconnect: false, keychain: false, speed_note: None, toast: None, confirm: None, tl_pos: 1.0,
             zone: [[true, true, true, true], [false, true, true, true], [false, false, true, true], [false, false, false, true]],
             notify: [true, true, false], gw_name: String::new(), hostname: String::new(),
@@ -222,6 +228,7 @@ impl State {
     pub fn apply_env(&mut self, args: &[String], env: impl Fn(&str) -> Option<String>) {
         for (name, to) in [
             ("RUSTYLAB_OPENWRT_URL", &mut self.ow_url), ("RUSTYLAB_OPENWRT_USER", &mut self.ow_user), ("RUSTYLAB_OPENWRT_PASS", &mut self.ow_pass), ("RUSTYLAB_OPENWRT_WAN", &mut self.ow_dev),
+            ("RUSTYLAB_AGENT_URL", &mut self.agent_url), ("RUSTYLAB_AGENT_PASS", &mut self.agent_pass),
             ("RUSTYLAB_ROUTER_HOST", &mut self.rt_host), ("RUSTYLAB_ROUTER_USER", &mut self.rt_user), ("RUSTYLAB_ROUTER_PASS", &mut self.rt_pass),
         ] {
             if let Some(v) = env(name) { *to = v; }
@@ -366,6 +373,9 @@ impl App {
         store.begin(&st);
         theme::apply_choice(&cc.egui_ctx, st.theme_pref);
         i18n::set(st.lang);
+        st.agent.connect_here();
+        let ctx = cc.egui_ctx.clone();
+        st.agent.set_wake(std::sync::Arc::new(move || ctx.request_repaint()));
         App { store: Some(store), ..App::with_state(st) }
     }
 
@@ -393,6 +403,8 @@ impl App {
         let given = ["RUSTYLAB_OPENWRT_URL", "RUSTYLAB_OPENWRT_PASS", "RUSTYLAB_ROUTER_HOST", "RUSTYLAB_ROUTER_PASS"].iter().any(|n| env(n).is_some())
             || args.iter().any(|a| a == "--router");
         let vault = if store.is_some() && !given { keychain::system() } else { None };
+        let wake = cc.egui_ctx.clone();
+        st.agent.set_wake(Arc::new(move || wake.request_repaint()));
         let ctx = cc.egui_ctx.clone();
         let memory = keychain::Memory::start(vault, &mut st, move || ctx.request_repaint());
         App { shot, store, memory, ..App::with_state(st) }
@@ -880,6 +892,8 @@ impl eframe::App for App {
         egui::Panel::top("top").exact_size(56.0).frame(plain).show(ui, |ui| self.top_bar(ui));
         let rail_w = ctx.animate_value_with_time(egui::Id::unique("rail_w"), if self.st.rail_open { 232.0 } else { 58.0 }, 0.14);
         egui::Panel::left("rail").exact_size(rail_w).resizable(false).frame(plain).show(ui, |ui| Self::rail(ui, &self.sim, &mut self.st));
+        #[cfg(not(target_arch = "wasm32"))]
+        self.st.agent.connect(&self.st.agent_url, &self.st.agent_pass);
         self.st.find_route_client(&self.sim.devices);
         egui::CentralPanel::default().frame(plain).show(ui, |ui| {
             pages::show(ui, &mut self.sim, &mut self.st);

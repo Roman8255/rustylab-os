@@ -762,3 +762,4 @@ Link dropped => Linka vypadla
 Link drops: {} => Výpadky linky: {}
 Latest reading => Posledné meranie
 Link was down for at most {}, until {} ago => Linka bola dole najviac {}, naposledy pred {}
+the agent is too old for this page => agent je na túto stránku príliš starý

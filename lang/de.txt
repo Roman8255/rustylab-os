@@ -762,3 +762,4 @@ Link dropped => Verbindung war weg
 Link drops: {} => Verbindungsabbrüche: {}
 Latest reading => Letzte Messung
 Link was down for at most {}, until {} ago => Verbindung war höchstens {} weg, bis vor {}
+the agent is too old for this page => der Agent ist für diese Seite zu alt
