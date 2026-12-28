@@ -106,7 +106,9 @@ fn handle(stream: TcpStream, from: IpAddr, sh: Arc<Shared>) {
         Verdict::Wait(s) => return refuse(&stream, 429, &format!("too many wrong passwords, try again in {s} s"), &format!("Retry-After: {s}\r\n")),
     }
     // long bodies only now, and only for the requests that have lists of names
-    if !req.binary && !((req.len <= 8192 || req.path.starts_with("/api/files/")) && rest.body(&mut req)) {
+    let sink = req.method == "POST" && req.path.split('?').next() == Some(http::LAN_UP) && req.len <= http::LAN_UP_MAX;
+    let read = if sink { req.binary || rest.discard(req.len) } else { req.binary || ((req.len <= 8192 || req.path.starts_with("/api/files/")) && rest.body(&mut req)) };
+    if !read {
         refuse(&stream, 400, "bad request", "");
         return http::swallow(&stream);
     }
@@ -150,6 +152,10 @@ fn handle(stream: TcpStream, from: IpAddr, sh: Arc<Shared>) {
             }
             let body: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
             let s = |k: &str| body.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+            // counted nowhere and nothing to read again: many of these come during one test
+            if p == http::LAN_UP {
+                return respond(&stream, 200, "application/json", br#"{"ok":true}"#, "");
+            }
             // changes nothing on the router, and its answer is not just "ok"
             if p == "/api/confirm" {
                 return match sh.api.tokens.issue(&s("op"), &s("target"), from, Instant::now()) {

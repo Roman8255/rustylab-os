@@ -20,7 +20,7 @@ use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-const NO_CORE: &str = "The proxy core does not answer.";
+pub(super) const NO_CORE: &str = "The proxy core does not answer.";
 const REFUSED: &str = "The proxy core refused the request.";
 const NOT_FOUND: &str = "There is no such group or node.";
 const BUSY: &str = "A test or update is already running.";
@@ -115,6 +115,12 @@ impl Mihomo {
             Err(http::Error::Status(..)) => Err(REFUSED),
             Err(http::Error::Transport(_)) => Err(NO_CORE),
         }
+    }
+
+    /// Where the controller, and with it the proxy, listens.
+    pub(super) fn host(&self) -> &str {
+        let at = self.base.trim_start_matches("http://");
+        at.rsplit_once(':').map_or(at, |(host, _)| host)
     }
 
     pub(super) fn get(&self, path: &str) -> Result<Value, &'static str> {

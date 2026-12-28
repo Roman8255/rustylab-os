@@ -163,7 +163,7 @@ pub fn leave_empty_page(sim: &Sim, st: &mut State) {
 pub fn real(ui: &mut Ui, sim: &mut Sim, st: &mut State) {
     let kind = st.rt.as_ref().map(|(k, _)| *k);
     match (kind, st.module) {
-        (_, Module::Speed) => super::speed::show(ui, sim, st),
+        (_, Module::Speed) => super::speed::show(ui, sim, st, st.tab[st.module.idx()]),
         (_, Module::Traffic) => super::traffic::show(ui, sim, st, st.tab[Module::Traffic.idx()]),
         (None, _) => welcome(ui, st),
         (Some(_), Module::Overview | Module::Clients | Module::Docker) => show(ui, sim, st),

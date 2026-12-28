@@ -35,6 +35,9 @@ pub(super) const MAX_LIST_BODY: usize = 256 << 10;
 /// An upload may take long, but never stand still.
 const UPLOAD_TIME: Duration = Duration::from_secs(6 * 3600);
 const UPLOAD_STALL: Duration = Duration::from_secs(30);
+/// The LAN speed test sends data only to be counted: read in pieces and thrown away.
+pub(super) const LAN_UP: &str = "/api/lan-speed/up";
+pub(super) const LAN_UP_MAX: u64 = 4 << 20;
 
 pub(super) struct Request {
     pub(super) method: String,
@@ -142,6 +145,11 @@ impl Incoming<'_> {
         }
         req.body = vec![0; req.len as usize];
         self.0.read_exact(&mut req.body).is_ok()
+    }
+
+    /// Reads `len` bytes and throws them away (the LAN speed test).
+    pub(super) fn discard(&mut self, len: u64) -> bool {
+        std::io::copy(&mut (&mut self.0 as &mut dyn Read).take(len), &mut std::io::sink()).is_ok_and(|got| got == len)
     }
 
     /// The body as a stream of at most `Content-Length` bytes, for an upload. The caller has to
