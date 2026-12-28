@@ -1422,6 +1422,33 @@ mod tests {
     }
 
     #[test]
+    fn a_click_on_a_top_tab_changes_the_address() {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx, false);
+        let mut st = State { sample: true, ..State::default() };
+        st.go(Module::Clients, 0);
+        let mut frame = |st: &mut State, events| {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 800.0))), events, ..Default::default() };
+            crate::draw_frame(&ctx, input, |ui| {
+                let bar = Rect::from_min_size(ui.max_rect().min, vec2(ui.max_rect().width(), theme::TOP_H));
+                let mi = st.module.idx();
+                top_tabs(ui, bar, &mut st.tab[mi], st.module.tabs());
+            })
+        };
+        frame(&mut st, vec![]);
+        let shown = frame(&mut st, vec![]).shapes;
+        let pos = shown.iter().find_map(|c| match &c.shape {
+            egui::Shape::Text(t) if t.galley.text() == "Bluetooth" => Some(t.visual_bounding_rect().center()),
+            _ => None,
+        }).expect("second tab");
+        let press = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        frame(&mut st, vec![egui::Event::PointerMoved(pos)]);
+        frame(&mut st, vec![press(true)]);
+        frame(&mut st, vec![press(false)]);
+        assert_eq!(st.route(&[]).tab, 1);
+    }
+
+    #[test]
     fn menu_entries_without_data_cannot_be_opened() {
         let sim = Sim::new();
         let mut st = router(Some(connect::Kind::ALL[0]), Some(connect::Status { clients: Some(vec![]), ..Default::default() }));

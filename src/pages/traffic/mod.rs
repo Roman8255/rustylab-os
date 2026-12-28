@@ -632,7 +632,7 @@ fn source_bar(ui: &mut Ui, st: &mut State) {
         Source::File => {
             #[cfg(not(target_arch = "wasm32"))]
             ui.horizontal_wrapped(|ui| {
-                let field = ui.add(TextEdit::singleline(&mut t.open_path).hint_text(tr("Path of a .pcap file, or drop it here")).desired_width(360.0).min_size(vec2(0.0, crate::theme::CTRL_H)).align(egui::Align2::LEFT_CENTER));
+                let field = ui.add(TextEdit::singleline(&mut t.open_path).hint_text(tr("Path of a .pcap file, or drop it here")).desired_width(360.0).align(egui::Align2::LEFT_CENTER));
                 let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 if button(ui, "Open", true).clicked() || enter {
                     let path = t.open_path.clone();
@@ -660,10 +660,10 @@ fn agent_bar(ui: &mut Ui, t: &mut TrafficState, router_url: &str, web: bool) {
     ui.horizontal_wrapped(|ui| {
         if !web {
             let mut url = t.url.clone().unwrap_or_else(|| router_url.to_string());
-            if ui.add(TextEdit::singleline(&mut url).hint_text(tr("Agent address")).desired_width(210.0).min_size(vec2(0.0, crate::theme::CTRL_H)).align(egui::Align2::LEFT_CENTER)).changed() {
+            if ui.add(TextEdit::singleline(&mut url).hint_text(tr("Agent address")).desired_width(210.0).align(egui::Align2::LEFT_CENTER)).changed() {
                 t.url = Some(url.clone());
         }
-            ui.add(TextEdit::singleline(&mut t.password).password(true).hint_text(tr("Agent password")).desired_width(130.0).min_size(vec2(0.0, crate::theme::CTRL_H)).align(egui::Align2::LEFT_CENTER));
+            ui.add(TextEdit::singleline(&mut t.password).password(true).hint_text(tr("Agent password")).desired_width(130.0).align(egui::Align2::LEFT_CENTER));
             if button(ui, "Connect", t.link.remote.is_none()).clicked() {
                 t.reset();
                 t.connect(ui.ctx().clone(), url.trim().to_string());
@@ -726,7 +726,7 @@ fn preset_bar(ui: &mut Ui, t: &mut TrafficState) {
                 Some("port") => "Port number",
                 _ => return,
             };
-            ui.add(TextEdit::singleline(&mut t.preset_value).hint_text(tr(hint)).char_limit(45).desired_width(190.0).min_size(vec2(0.0, crate::theme::CTRL_H)).align(egui::Align2::LEFT_CENTER));
+            ui.add(TextEdit::singleline(&mut t.preset_value).hint_text(tr(hint)).char_limit(45).desired_width(190.0).align(egui::Align2::LEFT_CENTER));
         });
     });
 }

@@ -18,7 +18,16 @@ TRIES = 3
 HEADER = "# --- New texts (machine translated, please check) ---"
 
 # Functions that translate the first fixed text they get. An optional first argument is the `ui`.
-CALLS = re.compile(r'(?<![.\w])(?:rt|tr|trf|title|muted|kv|button|button_as|link|badge|search_field|text_input|toggle|checkbox|empty_state|kv_copy)\(\s*(?:&?\w+,\s*)?"((?:[^"\\]|\\.)*)"', re.S)
+CALLS = re.compile(r'(?<![.\w])(?:rt|tr|trf|title|muted|kv|button|button_as|link|badge|kv_copy)\(\s*(?:&?\w+,\s*)?"((?:[^"\\]|\\.)*)"', re.S)
+# Widgets whose labels come after other arguments: every fixed text of the call is one.
+# The value is how many leading texts are not labels (the id salt of `select`).
+LATER = {"search_field": 0, "text_input": 0, "toggle": 0, "checkbox": 0, "slider": 0, "empty_state": 0, "icon_action": 0,
+         "modal": 0, "confirm": 0, "table_header": 0, "seg_outline": 0, "select": 1}
+LATER_CALL = re.compile(r'(?<![.\w])(?<!fn )(' + "|".join(LATER) + r')\(')
+# Ids of dialogs are no labels.
+IDS = re.compile(r'Id::unique\("(?:[^"\\]|\\.)*"\)')
+# A text, a comment, or a parenthesis: enough to find where a call ends.
+TOKEN = re.compile(r'"((?:[^"\\]|\\.)*)"|//[^\n]*|([()])', re.S)
 # Sample values and names that stay as they are in every language.
 KEEP = {"174 GB", "Tailscale", "Up 42d 1h", "/mnt"}
 ESCAPE = re.compile(r'\\(?:u\{([0-9a-fA-F_]+)\}|x([0-9a-fA-F]{2})|\n\s*|(.))', re.S)
@@ -34,8 +43,17 @@ def unescape(s):
 
 
 def texts_in_code(source):
-    source = source.split("#[cfg(test)]\nmod ")[0]
+    source = IDS.sub("Id::unique(0)", source.split("#[cfg(test)]\nmod ")[0])
     found = dict.fromkeys(unescape(m[1]) for m in CALLS.finditer(source))
+    for call in LATER_CALL.finditer(source):
+        depth, texts = 1, []
+        for m in TOKEN.finditer(source, call.end()):
+            depth += {"(": 1, ")": -1}.get(m[2], 0)
+            if m[1] is not None:
+                texts.append(unescape(m[1]))
+            if depth == 0:
+                break
+        found.update(dict.fromkeys(texts[LATER[call[1]]:]))
     return [t for t in found if t not in KEEP and re.search(r"[^\W\d_]", t.replace("{}", "")) and "\n" not in t and " => " not in t]
 
 

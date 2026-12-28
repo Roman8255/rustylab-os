@@ -27,7 +27,8 @@ fn field(ui: &mut Ui, value: &mut String, hint: &str, width: f32, secret: bool, 
         .hint_text(egui::RichText::new(tr(hint)).size(fs::SM).color(p.ink3))
         .desired_width(inner.width())
         .align(Align2::LEFT_CENTER);
-    let resp = ui.put(inner, edit);
+    // a child of its own: `put` would move the cursor back to the end of the text
+    let resp = ui.new_child(UiBuilder::new().max_rect(inner).layout(Layout::left_to_right(Align::Center))).add(edit);
     let typing = resp.has_focus();
     let (fill, line) = match (search, typing) {
         (true, false) => (p.track, p.ctrl_line),
@@ -149,7 +150,7 @@ pub fn slider(ui: &mut Ui, value: &mut f32, min: f32, max: f32, step: f32, label
 pub fn modal<R>(ctx: &egui::Context, id: Id, width: f32, title: &str, add: impl FnOnce(&mut Ui) -> R) -> (R, bool) {
     let p = theme::pal_for(ctx.global_style().visuals.dark_mode);
     let shadow = egui::Shadow { offset: [0, 16], blur: 48, spread: 0, color: Color32::from_black_alpha(p.modal_shadow) };
-    let frame = Frame::new().fill(p.surface).corner_radius(CornerRadius::same(r::MD)).shadow(shadow).inner_margin(Margin::same(20));
+    let frame = Frame::new().fill(p.surface).corner_radius(CornerRadius::same(r::LG)).shadow(shadow).inner_margin(Margin::same(20));
     let screen = ctx.content_rect().size();
     let shown = egui::Modal::new(id).backdrop_color(p.backdrop).frame(frame).show(ctx, |ui| {
         ui.set_width(width.min(screen.x - 72.0));
@@ -234,10 +235,9 @@ pub fn table_row(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, widths
     let mut x = rect.left() + 12.0;
     for (i, w) in widths.iter().enumerate() {
         let at = Rect::from_min_size(pos2(x, rect.top()), vec2(w - 8.0, rect.height()));
-        ui.scope_builder(UiBuilder::new().max_rect(at).layout(Layout::left_to_right(Align::Center)), |ui| {
-            ui.set_clip_rect(at.intersect(ui.clip_rect()));
-            cell(ui, i);
-        });
+        let mut child = ui.new_child(UiBuilder::new().id_salt(("cell", i, resp.id)).max_rect(at).layout(Layout::left_to_right(Align::Center)));
+        child.set_clip_rect(at.intersect(ui.clip_rect()));
+        cell(&mut child, i);
         x += w;
     }
     ui.painter().line_segment([rect.left_bottom(), rect.right_bottom()], Stroke::new(1.0, p.hairline.gamma_multiply(0.75)));

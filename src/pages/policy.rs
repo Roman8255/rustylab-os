@@ -65,7 +65,7 @@ pub fn show(ui: &mut Ui, sim: &mut Sim, st: &mut State, tab: usize) {
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let mut paused = sim.devices[i].paused;
-                        if ui.checkbox(&mut paused, crate::i18n::tr("Paused")).changed() {
+                        if crate::widgets_controls::checkbox(ui, &mut paused, "Paused").changed() {
                             sim.devices[i].paused = paused;
                             let mac = sim.devices[i].mac.clone();
                             st.cmds.push(crate::openwrt::Cmd::Pause { mac, pause: paused });
