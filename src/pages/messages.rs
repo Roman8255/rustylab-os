@@ -4,6 +4,7 @@
 use crate::i18n::{tr, trf};
 
 const TEMPLATES: &[&str] = &[
+    "the address is not in the home network",
     // the agent: devices, device control, firewall zones
     "until restored",
     "device control is not enabled: create /etc/rustylab/ctl-armed on the router",

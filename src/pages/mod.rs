@@ -38,7 +38,9 @@ pub fn show(ui: &mut egui::Ui, sim: &mut Sim, st: &mut State) {
         if st.module == Module::Docker && st.agent.is_on() {
             return docker::show(ui, sim, st);
         }
-        if st.agent.is_on() && matches!(st.module, Module::Clients) {
+        // an agent that does not answer must not hide the router's own list
+        let agent_failed = st.rt.is_some() && st.agent.is_on() && st.module == Module::Clients && matches!(st.agent.get("/api/clients", std::time::Duration::from_secs(5)), crate::agent::Reply::Failed(_));
+        if st.agent.is_on() && st.module == Module::Clients && !agent_failed {
             return clients::show(ui, sim, st, 0);
         }
         if st.agent.is_on() && st.module == Module::Policy {

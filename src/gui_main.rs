@@ -938,7 +938,8 @@ impl eframe::App for App {
         egui::Panel::left("rail").exact_size(rail_w).resizable(false).show_separator_line(false).frame(chrome).show(ui, |ui| Self::rail(ui, &self.sim, &mut self.st));
         #[cfg(not(target_arch = "wasm32"))]
         self.st.agent.connect(&self.st.agent_url, &self.st.agent_pass);
-        self.st.find_route_client(&self.sim.devices);
+        // only the sample home has places to remember; a router's device stays an address
+        self.st.find_route_client(if sample { &self.sim.devices } else { &[] });
         pages::control::status_bar(ui, &mut self.sim, &mut self.st);
         egui::CentralPanel::default().frame(plain).show(ui, |ui| {
             pages::show(ui, &mut self.sim, &mut self.st);

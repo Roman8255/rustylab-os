@@ -306,7 +306,7 @@ impl Host {
 
     /// The firewall lets established connections go on, so a paused device would keep its
     /// running ones: takes them out of the kernel's table. Says so when that did not work.
-    fn cut_connections(&self, mac: &str) -> Option<String> {
+    pub(super) fn cut_connections(&self, mac: &str) -> Option<String> {
         let keep = |why: &str| Some(format!("Paused. Connections that are already open may go on: {why}"));
         let mut ips = self.runner.run("ip", &["neigh", "show"]).map(|t| parse_neigh(&t, mac)).unwrap_or_default();
         let leases = self.read("/tmp/dhcp.leases").map(|t| openwrt::parse_leases(&t)).unwrap_or_default();

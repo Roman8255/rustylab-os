@@ -34,7 +34,7 @@ impl Sample {
                     let (up, down) = sim.device_rate(d, sim.time);
                     let wifi = (d.band != Band::Wired).then(|| json!({"ssid": "Home", "band": d.band.label(), "signal_dbm": d.dbm}));
                     json!({"mac": mac, "name": e["alias"].as_str().unwrap_or(d.name), "hostname": d.name, "model": d.model, "ip": d.ip, "online": true,
-                        "static_ip": e["static"], "wifi": wifi, "up_mbps": up, "down_mbps": down, "total_gb": d.gb24})
+                        "static_ip": e["static"], "wifi": wifi, "port": (d.band == Band::Wired).then_some(d.port), "up_mbps": up, "down_mbps": down, "total_gb": d.gb24})
                 }).collect();
                 json!({"available": true, "clients": all})
             }
@@ -72,6 +72,11 @@ impl Sample {
                 e["lifted"] = if action == "allow" { 3600.into() } else { Value::Null };
                 e["remaining"] = match body["duration"].as_str() { Some("15m") => 900.into(), Some("1h") => 3600.into(), _ => Value::Null };
             }
+            "/api/pause" => {
+                if let Some(i) = at {
+                    sim.devices[i].paused = body["pause"] == true;
+                }
+            }
             "/api/control/policy" => {
                 if let Some(i) = at {
                     sim.devices[i].limit = body["down"].as_u64().filter(|v| *v > 0 && body["enabled"] == true).map(|v| v as u32);
@@ -89,7 +94,7 @@ impl Sample {
                 match body["action"].as_str() {
                     Some("add") => {
                         let n = rules.len() + 10;
-                        rules.push(json!({"id": format!("rustylab_zone_{n}"), "name": body["name"], "src": body["src"], "dest": body["dest"], "action": if body["target"] == "allow" { "ACCEPT" } else { "REJECT" }, "proto": "tcp udp", "port": body["port"], "enabled": true, "own": true}));
+                        rules.push(json!({"id": format!("rustylab_zone_{n}"), "name": body["name"], "src": body["src"], "dest": body["dest"], "action": if body["target"] == "allow" { "ACCEPT" } else { "REJECT" }, "proto": if body["port"] == "" { "all" } else { "tcp udp" }, "port": body["port"], "enabled": true, "own": true}));
                     }
                     Some("delete") => rules.retain(|r| r["id"] != id.as_str()),
                     Some("toggle") => rules.iter_mut().filter(|r| r["id"] == id.as_str()).for_each(|r| r["enabled"] = body["enabled"].clone()),

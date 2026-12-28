@@ -83,7 +83,7 @@ pub(super) fn get(sh: &Arc<Shared>, path: &str, query: &str) -> Option<Answer> {
 /// `from`: who asks, for `server::safety::Tokens::consume`.
 pub(super) fn post(sh: &Arc<Shared>, path: &str, body: &Value, from: std::net::IpAddr) -> Option<Result<(), String>> {
     system::post(sh, path, body).or_else(|| safety::post(sh, path, body)).or_else(|| docker::post(sh, path, body, from))
-        .or_else(|| clients::post(sh, path, body)).or_else(|| control::post(sh, path, body, from)).or_else(|| zones::post(sh, path, body, from))
+        .or_else(|| clients::post(sh, path, body, from)).or_else(|| control::post(sh, path, body, from)).or_else(|| zones::post(sh, path, body, from))
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {

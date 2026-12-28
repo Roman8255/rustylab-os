@@ -33,6 +33,11 @@ fn sections(text: &str) -> Vec<(String, String, BTreeMap<String, String>)> {
     all
 }
 
+/// Is the rule about one device or address only?
+fn narrow(o: &BTreeMap<String, String>) -> bool {
+    ["src_mac", "src_ip", "src_port", "dest_ip"].iter().any(|k| o.contains_key(*k))
+}
+
 pub(super) fn read(text: &str) -> Value {
     let all = sections(text);
     let of = |kind: &'static str| all.iter().filter(move |s| s.1 == kind);
@@ -42,7 +47,7 @@ pub(super) fn read(text: &str) -> Value {
     let rules: Vec<Value> = of("rule")
         .filter(|s| s.2.contains_key("src") && s.2.contains_key("dest"))
         .map(|(id, _, o)| json!({"id": id, "name": get(o, "name"), "src": get(o, "src"), "dest": get(o, "dest"), "action": get(o, "target"),
-            "proto": get(o, "proto"), "port": get(o, "dest_port"), "enabled": get(o, "enabled") != "0", "own": id.starts_with(PREFIX)}))
+            "proto": get(o, "proto"), "port": get(o, "dest_port"), "enabled": get(o, "enabled") != "0", "narrow": narrow(o), "own": id.starts_with(PREFIX)}))
         .collect();
     json!({"available": true, "zones": zones, "forwardings": forwardings, "rules": rules})
 }
@@ -129,7 +134,9 @@ mod tests {
         let v = read(SHOW);
         assert_eq!(v["zones"][0]["name"], "lan");
         assert_eq!(v["forwardings"], json!([["lan", "wan"]]));
-        assert_eq!((&v["rules"][0]["own"], &v["rules"][0]["port"]), (&json!(true), &json!("443")));
+        assert_eq!((&v["rules"][0]["own"], &v["rules"][0]["port"], &v["rules"][0]["narrow"]), (&json!(true), &json!("443"), &json!(false)));
+        let paused = read("firewall.rustylab_pause_1=rule\nfirewall.rustylab_pause_1.src='lan'\nfirewall.rustylab_pause_1.dest='wan'\nfirewall.rustylab_pause_1.src_mac='02:00:00:00:00:01'\n");
+        assert_eq!(paused["rules"][0]["narrow"], true);
         let zones = ["lan", "wan"];
         let add = json!({"action": "add", "name": "Cameras", "src": "lan", "dest": "wan", "target": "block", "port": "80 8000-8010"});
         let c = commands(&add, &zones, &[], 10).unwrap();
