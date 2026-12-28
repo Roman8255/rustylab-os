@@ -1,0 +1,278 @@
+//! What went through the proxy core, counted from its connection list: per hour for a day,
+//!
+//! Only what Mihomo carries is counted, and a connection's last bytes before it closes are
+//! missed. The hours and the running day lie in `/tmp` (memory on OpenWrt); finished days go
+//! to `/etc/rustylab`, one write a day.
+
+use crate::server::Host;
+use serde_json::{json, Map, Value};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::io::Write;
+
+const TODAY: &str = "tmp/rustylab-proxy-traffic.jsonl";
+const DAYS: &str = "etc/rustylab/proxy-days.jsonl";
+const FILE_BYTES: u64 = 4 << 20;
+const STORE_EVERY: u64 = 300;
+/// Names per list and period; the rest is counted together.
+const KEYS: usize = 200;
+const TOP: usize = 12;
+const DIMS: [&str; 5] = ["domains", "rules", "exits", "clients", "countries"];
+const TRACKED: usize = 4096;
+/// Rates of a connection list older than this are not the current ones.
+const RATE_GAP: u64 = 30;
+
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+pub struct Count {
+    up: u64,
+    down: u64,
+    conns: u64,
+    proxied: bool,
+}
+
+#[derive(Clone, Default)]
+struct Bucket {
+    proxy: (u64, u64),
+    direct: (u64, u64),
+    dims: [HashMap<String, Count>; 5],
+}
+
+impl Bucket {
+    fn add(&mut self, dim: usize, key: &str, c: Count) {
+        let map = &mut self.dims[dim];
+        let key = if map.contains_key(key) || map.len() < KEYS { key } else { "" };
+        let e = map.entry(key.to_string()).or_default();
+        e.up = e.up.saturating_add(c.up);
+        e.down = e.down.saturating_add(c.down);
+        e.conns = e.conns.saturating_add(c.conns);
+        e.proxied |= c.proxied;
+    }
+
+    fn merge(&mut self, o: &Bucket) {
+        self.proxy = (self.proxy.0 + o.proxy.0, self.proxy.1 + o.proxy.1);
+        self.direct = (self.direct.0 + o.direct.0, self.direct.1 + o.direct.1);
+        for (dim, map) in o.dims.iter().enumerate() {
+            for (k, c) in map {
+                self.add(dim, k, *c);
+            }
+        }
+    }
+
+    fn line(&self, at: u64) -> String {
+        let dims: Vec<Value> = self.dims.iter().map(|m| Value::Object(m.iter().map(|(k, c)| (k.clone(), json!([c.up, c.down, c.conns, c.proxied]))).collect::<Map<_, _>>())).collect();
+        format!("{}\n", json!({"at": at, "p": [self.proxy.0, self.proxy.1], "d": [self.direct.0, self.direct.1], "dims": dims}))
+    }
+
+    fn parse(line: &str) -> Option<(u64, Bucket)> {
+        let v: Value = serde_json::from_str(line).ok()?;
+        let pair = |v: &Value| Some((v[0].as_u64()?, v[1].as_u64()?));
+        let mut b = Bucket { proxy: pair(&v["p"])?, direct: pair(&v["d"])?, ..Bucket::default() };
+        for (dim, map) in v["dims"].as_array()?.iter().take(DIMS.len()).enumerate() {
+            for (k, c) in map.as_object()?.iter().take(KEYS + 1) {
+                b.add(dim, k, Count { up: c[0].as_u64()?, down: c[1].as_u64()?, conns: c[2].as_u64()?, proxied: c[3] == true });
+            }
+        }
+        Some((v["at"].as_u64()?, b))
+    }
+}
+
+#[derive(Default)]
+pub struct Sampler {
+    loaded: bool,
+    stored: u64,
+    /// Hours since 1970, the last day of them.
+    hours: BTreeMap<u64, Bucket>,
+    /// Days since 1970 (UTC).
+    days: BTreeMap<u64, Bucket>,
+    /// Bytes of each open connection at the last look.
+    seen: HashMap<String, (u64, u64)>,
+    at: u64,
+    pub answering: bool,
+    pub memory: Option<u64>,
+    conns: Vec<Value>,
+}
+
+fn text<'a>(v: &'a Value, k: &str) -> &'a str {
+    v[k].as_str().unwrap_or("")
+}
+
+/// The country the core knows for the destination, if any.
+fn country(meta: &Value) -> Option<String> {
+    let g = &meta["destinationGeoIP"];
+    let code = g.as_str().or_else(|| g[0].as_str())?;
+    (code.len() == 2 && code.bytes().all(|b| b.is_ascii_alphabetic())).then(|| code.to_ascii_uppercase())
+}
+
+pub fn blocked(node: &str) -> bool {
+    node.to_ascii_uppercase().starts_with("REJECT")
+}
+
+pub fn proxied(node: &str) -> bool {
+    !node.is_empty() && !node.eq_ignore_ascii_case("DIRECT") && !blocked(node)
+}
+
+impl Sampler {
+    /// Takes in one answer of `/connections`; `None`: the core did not answer. The first look,
+    /// also after a silence, only remembers the counters.
+    pub fn take(&mut self, answer: Option<&Value>, now: u64) {
+        let baseline = !self.answering;
+        let Some(answer) = answer else {
+            self.answering = false;
+            self.conns.clear();
+            self.seen.clear();
+            self.memory = None;
+            return;
+        };
+        let gap = now.saturating_sub(self.at);
+        self.answering = true;
+        self.at = now;
+        self.memory = answer["memory"].as_u64().filter(|m| *m > 0);
+        let hour = self.hours.entry(now / 3600).or_default();
+        let day = self.days.entry(now / 86400).or_default();
+        let mut open = HashSet::new();
+        self.conns.clear();
+        for c in answer["connections"].as_array().into_iter().flatten().take(TRACKED) {
+            let id = text(c, "id");
+            if id.is_empty() {
+                continue;
+            }
+            let meta = &c["metadata"];
+            let (up, down) = (c["upload"].as_u64().unwrap_or(0), c["download"].as_u64().unwrap_or(0));
+            // Mihomo lists the chain from the node outwards
+            let chain: Vec<&str> = c["chains"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+            let node = chain.first().copied().unwrap_or("");
+            let host = Some(text(meta, "host")).filter(|h| !h.is_empty()).or_else(|| Some(text(meta, "sniffHost")).filter(|h| !h.is_empty())).unwrap_or(text(meta, "destinationIP"));
+            let rule = [text(c, "rule"), text(c, "rulePayload")].iter().filter(|s| !s.is_empty()).cloned().collect::<Vec<_>>().join(",");
+            let before = self.seen.get(id).copied();
+            // a counter that went back starts over
+            let delta = match before {
+                Some((u, d)) if up >= u && down >= d => (up - u, down - d),
+                Some(_) => (0, 0),
+                None if baseline => (0, 0),
+                None => (up, down),
+            };
+            let rate = |d: u64| if before.is_some() && (1..=RATE_GAP).contains(&gap) { d / gap } else { 0 };
+            self.seen.insert(id.to_string(), (up, down));
+            open.insert(id.to_string());
+            if !blocked(node) && (delta != (0, 0) || (before.is_none() && !baseline)) {
+                let count = Count { up: delta.0, down: delta.1, conns: (before.is_none() && !baseline) as u64, proxied: proxied(node) };
+                let land = country(meta);
+                for b in [&mut *hour, &mut *day] {
+                    let sum = if proxied(node) { &mut b.proxy } else { &mut b.direct };
+                    *sum = (sum.0 + delta.0, sum.1 + delta.1);
+                    let keys = [host, &rule, node, text(meta, "sourceIP"), land.as_deref().unwrap_or("?")];
+                    for (dim, key) in keys.iter().enumerate().filter(|(_, k)| !k.is_empty()) {
+                        b.add(dim, key, count);
+                    }
+                }
+            }
+            let cut = |s: &str| s.chars().take(200).collect::<String>();
+            self.conns.push(json!({
+                "id": cut(id), "client": cut(text(meta, "sourceIP")), "host": cut(host),
+                "port": meta["destinationPort"].as_str().map(cut).unwrap_or_else(|| meta["destinationPort"].as_u64().map_or_else(String::new, |p| p.to_string())),
+                "network": cut(text(meta, "network")), "type": cut(text(meta, "type")), "rule": cut(&rule),
+                "chain": chain.iter().take(8).map(|s| cut(s)).collect::<Vec<_>>(),
+                "up": up, "down": down, "up_rate": rate(delta.0), "down_rate": rate(delta.1),
+                "proxy": proxied(node), "blocked": blocked(node),
+            }));
+        }
+        self.seen.retain(|id, _| open.contains(id));
+        self.hours.retain(|h, _| *h + 24 > now / 3600);
+        self.days.retain(|d, _| *d + 90 > now / 86400);
+    }
+
+    /// The busiest connections, and the rates of all of them.
+    pub fn flows(&self, limit: usize) -> Value {
+        let n = |c: &Value, k: &str| c[k].as_u64().unwrap_or(0);
+        let mut rates = [0u64; 4];
+        for c in &self.conns {
+            let i = if c["proxy"] == true { 0 } else { 2 };
+            rates[i] += n(c, "up_rate");
+            rates[i + 1] += n(c, "down_rate");
+        }
+        let mut all: Vec<&Value> = self.conns.iter().collect();
+        all.sort_by_key(|c| std::cmp::Reverse((n(c, "up_rate") + n(c, "down_rate"), n(c, "up") + n(c, "down"))));
+        all.truncate(limit);
+        json!({"available": true, "total": self.conns.len(), "conns": all,
+            "proxy_up_rate": rates[0], "proxy_down_rate": rates[1], "direct_up_rate": rates[2], "direct_down_rate": rates[3]})
+    }
+
+    pub fn report(&self, window: &str, now: u64) -> Value {
+        let (window, days) = match window {
+            "7d" => ("7d", 7),
+            "30d" => ("30d", 30),
+            "90d" => ("90d", 90),
+            _ => ("24h", 0),
+        };
+        let mut sum = Bucket::default();
+        let since = if days == 0 {
+            let first = self.hours.range((now / 3600).saturating_sub(23)..).map(|(h, _)| h * 3600).next();
+            self.hours.range((now / 3600).saturating_sub(23)..).for_each(|(_, b)| sum.merge(b));
+            first
+        } else {
+            let from = (now / 86400).saturating_sub(days - 1);
+            self.days.range(from..).for_each(|(_, b)| sum.merge(b));
+            self.days.range(from..).map(|(d, _)| d * 86400).next()
+        };
+        let mut out = json!({"available": true, "window": window,
+            // how long ago the oldest counted period began; without one nothing was counted
+            "since_s": since.map(|s| now.saturating_sub(s)),
+            "proxy_up": sum.proxy.0, "proxy_down": sum.proxy.1, "direct_up": sum.direct.0, "direct_down": sum.direct.1});
+        for (dim, name) in DIMS.iter().enumerate() {
+            let mut all: Vec<(&String, &Count)> = sum.dims[dim].iter().filter(|(k, _)| !k.is_empty()).collect();
+            all.sort_by(|a, b| (b.1.up + b.1.down).cmp(&(a.1.up + a.1.down)).then(a.0.cmp(b.0)));
+            out[*name] = all.iter().take(TOP).map(|(k, c)| json!({"key": k, "up": c.up, "down": c.down, "conns": c.conns, "proxy": c.proxied})).collect();
+        }
+        out
+    }
+
+    /// Reads what was stored, once.
+    pub fn restore(&mut self, host: &Host, now: u64) {
+        if std::mem::replace(&mut self.loaded, true) {
+            return;
+        }
+        let read = |f: &str| host.try_read_bounded(&format!("/{f}"), FILE_BYTES).unwrap_or_default();
+        for (at, b) in read(DAYS).lines().filter_map(Bucket::parse) {
+            self.days.insert(at, b);
+        }
+        for line in read(TODAY).lines() {
+            let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
+            if let Some((at, b)) = Bucket::parse(line) {
+                if v["day"] == true { self.days.insert(at, b); } else { self.hours.insert(at, b); }
+            }
+        }
+        self.hours.retain(|h, _| *h + 24 > now / 3600 && *h <= now / 3600);
+        self.days.retain(|d, _| *d + 90 > now / 86400 && *d <= now / 86400);
+    }
+
+    pub fn store(&mut self, host: &Host, now: u64) {
+        if now.saturating_sub(self.stored) < STORE_EVERY || self.days.is_empty() {
+            return;
+        }
+        let new_day = self.stored / 86400 != now / 86400;
+        self.stored = now;
+        let today = now / 86400;
+        let mut text: String = self.hours.iter().map(|(h, b)| b.line(*h)).collect();
+        if let Some(b) = self.days.get(&today) {
+            text.push_str(&b.line(today).replacen('{', "{\"day\":true,", 1));
+        }
+        write(host, TODAY, &text);
+        // finished days survive a restart of the router
+        if new_day {
+            let done: String = self.days.range(..today).map(|(d, b)| b.line(*d)).collect();
+            if !done.is_empty() {
+                write(host, DAYS, &done);
+            }
+        }
+    }
+}
+
+/// Replaces a file of ours; a failure only costs history.
+pub(super) fn write(host: &Host, file: &str, text: &str) {
+    let path = host.root.join(file);
+    let temp = path.with_extension("new");
+    let done = path.parent().is_some_and(|p| std::fs::create_dir_all(p).is_ok())
+        && std::fs::File::create(&temp).and_then(|mut f| f.write_all(text.as_bytes())).is_ok();
+    if done {
+        let _ = std::fs::rename(temp, path);
+    }
+}
