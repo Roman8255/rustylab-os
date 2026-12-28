@@ -441,7 +441,12 @@ impl App {
             Reading::OpenWrt(snap) => {
                 if let Some(leases) = &snap.leases { self.sim.adopt_leases(leases); }
                 if let Some(paused) = &snap.paused { for d in &mut self.sim.devices { d.paused = paused.iter().any(|m| m.eq_ignore_ascii_case(&d.mac)); } }
-                if let Some(c) = &snap.containers { self.sim.adopt_containers(c); }
+                match &snap.containers {
+                    Some(c) => self.sim.adopt_containers(c),
+                    // the agent says it cannot tell any more
+                    None if snap.taken_ms.is_some() => self.sim.adopt_containers(&[]),
+                    None => {}
+                }
                 let real = match &mut self.sim.real {
                     Some(real) => { real.update(*snap, at); real }
                     None => self.sim.real.insert(openwrt::Real::read_at(*snap, at)),
@@ -666,6 +671,8 @@ impl App {
     fn tick(&mut self, ctx: &egui::Context) {
         // under "System" the theme can change at any time
         self.st.dark = ctx.theme() == egui::Theme::Dark;
+        #[cfg(target_arch = "wasm32")]
+        webapp::worker::TABLE_WANTED.store(self.st.module == Module::Traffic, std::sync::atomic::Ordering::Relaxed);
         let dt = self.last.elapsed().as_secs_f64().min(0.5);
         self.last = Instant::now();
         if self.st.live {

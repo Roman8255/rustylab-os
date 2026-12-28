@@ -213,19 +213,24 @@ impl Real {
     pub fn update(&mut self, mut snap: Snapshot, at: Instant) {
         if let Some((rx, tx, t0)) = self.last {
             let dt = at.duration_since(t0).as_secs_f32();
-            if dt > 0.2 {
+            // after a long silence (a tab that was hidden) an average would pass for the speed now
+            if dt > LONGEST_GAP {
+                self.rate = (None, None);
+            } else if dt > 0.2 {
                 self.rate = (mbps(tx, snap.tx_bytes, dt), mbps(rx, snap.rx_bytes, dt));
             }
         }
+        // The agent answers in full every time: what is missing there is no longer known.
+        let whole = snap.taken_ms.is_some();
         // keep the last container list when this poll did not ask for one
-        if snap.containers.is_none() {
+        if snap.containers.is_none() && !whole {
             snap.containers = self.snap.containers.take();
         }
         match (&mut snap.hw, self.snap.hw.take()) {
             // the agent repeats a reading until there is a new one: it keeps its speeds
             (Some(now), Some(before)) if now.at == before.at => *now = before,
             (Some(now), Some(before)) => port_speeds(&before, now),
-            (none @ None, before) => *none = before,
+            (none @ None, before) if !whole => *none = before,
             _ => {}
         }
         // asked for on the same polls, so the last table stands in between
@@ -261,6 +266,9 @@ impl Real {
         }
     }
 }
+
+/// Seconds between two readings beyond which no speed is made from them.
+const LONGEST_GAP: f32 = 20.0;
 
 /// Speed between two readings of one counter. Unknown when a reading is missing or the counter
 /// went down (it wrapped or started again).
@@ -1404,6 +1412,21 @@ mod tests {
     fn reads_the_ping_summary() {
         assert_eq!(parse_ping("64 bytes from 192.0.2.1\nround-trip min/avg/max = 16.426/17.036/17.466 ms\n"), Some(17.036));
         assert_eq!(parse_ping("5 packets transmitted, 0 packets received, 100% packet loss\n"), None);
+    }
+
+    /// An answer of the agent is whole: what it no longer knows must not stay on screen.
+    #[test]
+    fn nothing_the_agent_stopped_telling_is_kept() {
+        let hw = Hardware { ports: Ok(Vec::new()), radios: Ok(Vec::new()), wan_port: None, at: Instant::now() };
+        for taken_ms in [None, Some(1)] {
+            let full = Snapshot { containers: Some(Vec::new()), hw: Some(hw.clone()), ..counted(Some(1)) };
+            let mut r = Real::new(full);
+            r.update(Snapshot { taken_ms, ..counted(Some(2)) }, Instant::now());
+            assert_eq!((r.snap.containers.is_some(), r.snap.hw.is_some()), (taken_ms.is_none(), taken_ms.is_none()));
+        }
+        let (start, mut r) = (Instant::now(), Real::new(counted(Some(0))));
+        r.update(counted(Some(1_000_000)), start + Duration::from_secs(60));
+        assert_eq!(r.rate, (None, None), "a minute's average is not the speed now");
     }
 
     fn counted(rx: Option<u64>) -> Snapshot {

@@ -280,7 +280,8 @@ pub(super) fn hardware(sh: &Arc<Shared>) -> Value {
         let started = crate::server::background(move || {
             let hw = openwrt::read_hardware(|object, method, args| ask(&own.host, object, method, args));
             let v = hardware_json(&hw, hw.at.saturating_duration_since(own.began).as_millis() as u64);
-            *lock(&own.api.network.hardware) = Some((hw.at, v));
+            // its age counts from now: many silent interfaces make the reading itself take long
+            *lock(&own.api.network.hardware) = Some((Instant::now(), v));
             own.api.network.reading.store(false, Ordering::SeqCst);
         });
         if started.is_err() {

@@ -79,13 +79,14 @@ Console, Speed (run by the router), Settings, Traffic, and the search over devic
 Proxy, Policy, Drive, Topology and Timeline exist only for the sample home and stay greyed.
 
 - `/api/snapshot` includes ports, Wi-Fi (read in the background, at most every 10 s) and the connection
-  table. The table is large, so the browser asks for it with every fifth reading (`?conntrack=0`).
+  table. The table is large, so the browser asks for it only while Traffic is open, with every fifth reading
+  (otherwise `?conntrack=0`).
 - Settings keep theme, language, gateway name, menu and notifications in localStorage
   (`rustylab-settings`). Never a password.
 
 ### 3. Traffic (done)
 `traffic/remote.rs` shares what is asked and how answers are read; `webapp/traffic.rs` does it with
-fetch. Connections without a capture come from `/api/traffic/flows` (at most 1000). `webapp/files.rs`
+fetch. Connections without a capture are the router's whole table from `/api/snapshot`, as in the window app. `webapp/files.rs`
 handles upload and drop (64 MB limit, checked first) and downloads of `.pcap` and CSV. "Copy" in
 Follow stream does nothing over plain HTTP.
 
@@ -94,7 +95,7 @@ The console is its own package, `rustylab-web`, the same for every router and on
 same version of the agent. `deploy-router.sh` installs both; `RUSTYLAB_WEB=no` keeps the small agent.
 CI builds the wasm and tests the packages on OpenWrt.
 
-Size with all stages: `app.wasm` 4 599 275 bytes, 1 852 673 compressed.
+Size with all stages: `app.wasm` 4 595 141 bytes, 1 851 238 compressed.
 
 **Still open:** real values, loading time and smoothness on the Pi; Safari and Firefox; ports and Wi-Fi
 were tested only with made-up `ubus` answers.

@@ -37,8 +37,6 @@ const ROW_H: f32 = 22.0;
 /// Limits of what waits while the app is paused: as much as the store itself keeps.
 const HELD_PACKETS: usize = 5000;
 const HELD_BYTES: usize = 8 << 20;
-/// How often a browser asks the agent for the router's connection table, in seconds.
-const TABLE_EVERY: f64 = 5.0;
 /// The name a browser saves the packets under, as the agent's own download is called.
 #[cfg(target_arch = "wasm32")]
 const DOWNLOAD: &str = "rustylab.pcap";
@@ -70,11 +68,6 @@ struct Link {
     preset: Preset,
     /// The agent's router has flow offloading on.
     offload: bool,
-    /// The router's connection table as the agent sent it (browser only), when it was last
-    /// asked for and how often it arrived.
-    table: Option<Result<Vec<Flow>, String>>,
-    table_asked: Option<f64>,
-    tables: u64,
 }
 
 /// Choice and value in the preset controls; the value is what was typed.
@@ -320,12 +313,6 @@ impl TrafficState {
                     self.link.running = running;
                     self.link.error = error;
                 }
-                RemoteMsg::Table(t) => {
-                    if live || self.link.table.is_none() {
-                        self.link.table = Some(t);
-                        self.link.tables += 1;
-                    }
-                }
                 RemoteMsg::Refused(e) => self.link.refused = Some(e),
                 RemoteMsg::Error(e) => {
                     self.link.answered = false;
@@ -449,29 +436,12 @@ impl TrafficState {
         self.link = Link { remote: Some(remote), ..Link::default() };
     }
 
-    /// Asks the agent for the router's connection table, when that is what would be shown.
-    fn ask_table(&mut self, now: f64) {
-        let wanted = self.source == Source::Agent && self.store.packets().is_empty();
-        if !wanted || self.link.table_asked.is_some_and(|t| now - t < TABLE_EVERY) {
-            return;
-        }
-        if let Some(r) = &self.link.remote {
-            r.send(RemoteCmd::Table);
-            self.link.table_asked = Some(now);
-        }
-    }
-
-    /// The table the tabs need was asked for and did not come. `web`: the agent is asked,
-    /// otherwise the router was, over ubus.
+    /// The table the tabs need was asked for and did not come. `web`: captured packets take its
+    /// place, so then nobody waits for it.
     fn table_unread(&self, sim: &Sim, web: bool) -> bool {
-        if self.source == Source::File {
-            false
-        } else if web {
-            // it is not asked for again once there are packets, so an old failure says nothing
-            self.store.packets().is_empty() && matches!(self.link.table, Some(Err(_)))
-        } else {
-            sim.real.as_ref().is_some_and(|r| r.snap.conntrack.is_none())
-        }
+        self.source != Source::File
+            && !(web && !self.store.packets().is_empty())
+            && sim.real.as_ref().is_some_and(|r| r.snap.conntrack.is_none())
     }
 
     /// Sends a command to the connected agent; an earlier refusal is forgotten.
@@ -498,32 +468,25 @@ impl TrafficState {
         // Packets captured by the agent carry host names, so they win over the kernel table.
         let captured = self.source == Source::Agent && !self.store.packets().is_empty();
         let wanted = self.source != Source::File && !captured;
-        // only a browser gets the table from the agent
-        let sent = match &self.link.table {
-            Some(Ok(flows)) if wanted => Some(flows),
-            _ => None,
-        };
-        let table = if wanted && sent.is_none() { kernel_table(sim) } else { None };
+        let table = if wanted { kernel_table(sim) } else { None };
         let lan6 = match table {
             Some(_) => sim.real.as_ref().map(|r| r.snap.lan6.clone()).unwrap_or_default(),
             None => self.store.home_prefixes().to_vec(),
         };
         let key = match table {
-            _ if sent.is_some() => (self.link.tables, 0, u64::MAX - 1, Vec::new()),
             // the table is replaced with each router snapshot
             Some(t) => (sim.real.as_ref().map_or(0, |r| r.snap.uptime_s), t.len(), u64::MAX, lan6.clone()),
             None => (self.store.next_seq(), self.store.packets().len(), self.store.packets().front().map_or(0, |p| p.seq), lan6.clone()),
         };
         if self.flow_cache.as_ref().is_none_or(|c| c.key != key) {
-            let flows = match (sent, table) {
-                (Some(flows), _) => flows.clone(),
-                (None, Some(t)) => conntrack::parse_with(t, &|ip| flows::is_home(ip, &lan6)),
-                (None, None) => self.store.flows(),
+            let flows = match table {
+                Some(t) => conntrack::parse_with(t, &|ip| flows::is_home(ip, &lan6)),
+                None => self.store.flows(),
             };
             let devices = flows::by_device(&flows);
             self.flow_cache = Some(FlowCache { key, flows, devices });
         }
-        table.is_some() || sent.is_some()
+        table.is_some()
     }
 }
 
@@ -606,7 +569,6 @@ pub fn show(ui: &mut Ui, sim: &mut Sim, st: &mut State, mut tab: usize) {
             st.traffic.connect(ui.ctx().clone(), String::new());
         }
         if tab != 0 {
-            st.traffic.ask_table(sim.time);
         }
     }
     if st.traffic.offloading(sim) {
@@ -937,27 +899,6 @@ mod tests {
         t.picked = Some(rx);
         t.reset();
         assert!(tx.send(("x.pcap".to_string(), Ok(good))).is_err());
-    }
-
-    #[test]
-    fn the_agents_table_is_shown_until_packets_are_captured() {
-        let mut sim = Sim::new();
-        sim.real = Some(crate::openwrt::Real::new(crate::openwrt::Snapshot::default()));
-        let mut t = TrafficState::default();
-        t.set_source(Source::Agent);
-        assert!(!t.table_unread(&sim, true), "not asked yet");
-        assert!(!t.update_flows(&sim));
-        t.link.table = Some(Err("no table".into()));
-        assert!(t.table_unread(&sim, true) && !t.update_flows(&sim));
-        let row = "ipv4 2 tcp 6 100 ESTABLISHED src=192.168.1.10 dst=198.51.100.20 sport=5000 dport=443 src=198.51.100.20 dst=203.0.113.77 sport=443 dport=5000\n";
-        t.link.table = Some(Ok(conntrack::parse_with(row, &|ip| flows::is_home(ip, &[]))));
-        t.link.tables += 1;
-        assert!(t.update_flows(&sim) && !t.table_unread(&sim, true));
-        assert_eq!(t.flow_cache.as_ref().map(|c| c.devices.len()), Some(1));
-        t.push(some_packet().packet.raw);
-        assert!(!t.update_flows(&sim), "captured packets carry names");
-        t.link.table = Some(Err("no table".into()));
-        assert!(!t.table_unread(&sim, true), "nobody waits for the table any more");
     }
 
     #[test]

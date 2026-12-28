@@ -28,7 +28,8 @@ pub struct Live {
 /// A counter that went down has wrapped or was reset, so the speed is unknown.
 fn mbps(before: Option<u64>, now: Option<u64>, seconds: f32) -> Option<f32> {
     let bytes = now?.checked_sub(before?)?;
-    (seconds > 0.2).then(|| bytes as f32 * 8.0 / seconds / 1.0e6)
+    // after a long silence an average would pass for the speed now
+    (seconds > 0.2 && seconds <= 20.0).then(|| bytes as f32 * 8.0 / seconds / 1.0e6)
 }
 
 impl Live {
