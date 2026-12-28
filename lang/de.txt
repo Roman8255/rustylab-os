@@ -1659,3 +1659,6 @@ Results: {} => Ergebnisse: {}
 Last => Zuletzt
 Mode => Modus
 Target => Ziel
+Ports: {} => Ports: {}
+Security & controls => Sicherheit & Steuerung
+Services & system => Dienste & System
