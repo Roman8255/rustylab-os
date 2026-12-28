@@ -288,7 +288,7 @@ fn wake_report(sh: &Shared) -> Value {
 
 /// `uci show <file>`: (section, kind, options).
 fn uci_sections(h: &Host, file: &str) -> Result<Vec<(String, String, BTreeMap<String, String>)>, String> {
-    let text = h.runner.run_limited("uci", &["show", file], SHORT, 1 << 18)?;
+    let text = h.runner.run_limited("uci", &["-X", "show", file], SHORT, 1 << 18)?;
     let mut out: Vec<(String, String, BTreeMap<String, String>)> = Vec::new();
     for line in text.lines() {
         let Some((key, value)) = line.split_once('=') else { continue };
@@ -441,6 +441,11 @@ fn set_samba(sh: &Shared, body: &Value, from: IpAddr) -> Result<(), String> {
         let yn = |b: bool| if b { "yes" } else { "no" };
         for (k, v) in [("name", name), ("path", path.as_str()), ("read_only", yn(body["readOnly"] == true)), ("guest_ok", yn(guest))] {
             commands.push(("set", format!("samba4.{id}.{k}={v}")));
+        }
+        if current.is_none() {
+            for (k, v) in [("browseable", "yes"), ("create_mask", "0666"), ("dir_mask", "0777")] {
+                commands.push(("set", format!("samba4.{id}.{k}={v}")));
+            }
         }
         if !users.is_empty() {
             commands.push(("set", format!("samba4.{id}.users={}", users.join(" "))));

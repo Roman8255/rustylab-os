@@ -131,7 +131,7 @@ pub fn available(sim: &Sim, st: &State, m: Module) -> bool {
     if st.sample || matches!(m, Module::Overview | Module::Traffic | Module::Speed | Module::Settings) {
         return true;
     }
-    if m == Module::Docker && st.agent.is_on() {
+    if matches!(m, Module::Docker | Module::Drive) && st.agent.is_on() {
         return true;
     }
     let Some((kind, live)) = &st.rt else { return false };

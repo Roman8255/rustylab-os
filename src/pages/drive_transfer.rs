@@ -131,14 +131,21 @@ impl Transfers {
         });
     }
 
-    /// Into the user's Downloads folder.
-    pub fn download(&mut self, url: &str, password: &str, query: &str, name: &str) {
-        let (url, password, query, name) = (url.to_string(), password.to_string(), query.to_string(), name.to_string());
+    /// Into the user's Downloads folder, one after the other.
+    pub fn download(&mut self, url: &str, password: &str, wanted: Vec<(String, String)>) {
+        let (url, password) = (url.to_string(), password.to_string());
         self.spawn(move || {
             let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).ok_or("the file cannot be saved")?;
             let folder = PathBuf::from(home).join("Downloads");
             let _ = std::fs::create_dir_all(&folder);
-            native::fetch(&url, &password, &query, &name, &folder)
+            let mut last = Ok(String::new());
+            for (query, name) in wanted {
+                last = native::fetch(&url, &password, &query, &name, &folder);
+                if last.is_err() {
+                    break;
+                }
+            }
+            last
         });
     }
 }
@@ -147,7 +154,7 @@ impl Transfers {
 #[cfg(target_arch = "wasm32")]
 impl Transfers {
     pub fn upload(&mut self, _: &str, _: &str, _: &str, _: &str, _: Vec<PathBuf>) {}
-    pub fn download(&mut self, _: &str, _: &str, _: &str, _: &str) {}
+    pub fn download(&mut self, _: &str, _: &str, _: Vec<(String, String)>) {}
 }
 
 #[cfg(not(target_arch = "wasm32"))]
