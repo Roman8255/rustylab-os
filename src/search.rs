@@ -199,7 +199,9 @@ fn run(action: Action, sim: &mut Sim, st: &mut State, ctx: &egui::Context) {
             st.go(Module::Clients, 0);
         }
         Action::Container(i) => {
-            st.dk_sel = i;
+            if let Some(c) = sim.containers.get(i) {
+                st.docker.open(c.name);
+            }
             st.docker_filter.clear();
             st.go(Module::Docker, 0);
         }
