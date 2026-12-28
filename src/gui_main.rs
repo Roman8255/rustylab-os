@@ -839,7 +839,8 @@ impl App {
         for (i, m) in Module::ALL.iter().enumerate() {
             if *m == Module::Settings { continue; }
             if i == 6 {
-                ui.painter().line_segment([pos2(r.center().x - 10.0, y + 2.0), pos2(r.center().x + 10.0, y + 2.0)], Stroke::new(1.0, p.hairline));
+                let half = if wide { r.width() / 2.0 - 16.0 } else { 10.0 };
+                ui.painter().line_segment([pos2(r.center().x - half, y + 2.0), pos2(r.center().x + half, y + 2.0)], Stroke::new(1.0, p.hairline));
                 y += 9.0;
             }
             let on = st.module == *m;
