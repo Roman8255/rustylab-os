@@ -204,7 +204,7 @@ fn run(action: Action, sim: &mut Sim, st: &mut State, ctx: &egui::Context) {
             st.go(Module::Docker, 0);
         }
         Action::Find(m, name) => {
-            if m == Module::Docker { st.docker_filter = name; } else { st.cl_query = name; }
+            if m == Module::Docker { st.docker_filter = name; } else { (st.cl_query, st.cl_filter) = (name, 0); }
             st.go(m, 0);
         }
         Action::Console(i) => crate::pages::console::start(sim, st, i, now),

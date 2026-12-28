@@ -1,7 +1,7 @@
 //! Draws the pages of a connected router without a window and looks at what is on the screen.
 use super::{console, router};
 use crate::connect::{worker::Live, Client, Kind, Status};
-use crate::openwrt::{Cmd, ContainerInfo, Lease, Real, Snapshot};
+use crate::openwrt::{Cmd, ContainerInfo, Hardware, History, Lease, Metrics, Missing, Ping, Radio, Real, Snapshot, Station, Step, WifiNetwork};
 use crate::sim::Sim;
 use crate::{i18n, search, theme, Module, State};
 use egui::{pos2, vec2, Color32, Event, Key, Pos2, Rect, Shape};
@@ -156,17 +156,18 @@ fn everything_fits_the_smallest_window() {
     for lang in 0..i18n::LANGS.len() {
         i18n::set(lang);
         for rail_open in [false, true] {
-            for ours in [true, false] {
-                for m in REAL_PAGES {
-                    let (mut sim, mut st) = if ours { openwrt() } else { (Sim::new(), fibre()) };
+            for kind in 0..3 {
+                let ours = kind != 1;
+                for (m, tab) in REAL_PAGES.map(|m| (m, 0)).into_iter().chain([(Module::Hardware, 0), (Module::Hardware, 1), (Module::Timeline, 0)]) {
+                    let (mut sim, mut st) = match kind { 0 => openwrt(), 1 => (Sim::new(), fibre()), _ => measured() };
                     if !router::available(&sim, &st, m) {
                         continue;
                     }
                     st.rail_open = rail_open;
-                    st.go(m, 0);
+                    st.go(m, tab);
                     let mut screen = Screen::new(SMALL);
                     screen.settle(&mut sim, &mut st);
-                    let at = format!("{} menu {rail_open} openwrt {ours} {m:?}", i18n::LANGS[lang].code);
+                    let at = format!("{} menu {rail_open} router {kind} {m:?} {tab}", i18n::LANGS[lang].code);
                     let texts = screen.texts();
                     for t in &texts {
                         assert!(t.rect.left() >= t.clip.left() - 1.0 && t.rect.right() <= t.clip.right() + 1.0, "{at}: '{}' is cut off, {:?} in {:?}", t.text, t.rect, t.clip);
@@ -192,11 +193,12 @@ fn everything_fits_the_smallest_window() {
 #[test]
 fn real_pages_are_translated() {
     let data = |t: &str| {
-        let known = ["Console", "a-very-long", "Example", "192.168.", "02:00", "203.0.", "Settings", "a-long-con", "Up 3 hours", "Exited", "gw-1", "tablet-of", "LAN2", "Wi-Fi SSID1", "V5R0", "dBm", "°C"];
+        let known = ["host.example", "radio0", "Console", "a-very-long", "Example", "192.168.", "02:00", "203.0.", "Settings", "a-long-con", "Up 3 hours", "Exited", "gw-1", "tablet-of", "LAN2", "Wi-Fi SSID1", "V5R0", "dBm", "°C"];
         known.iter().any(|k| t.contains(k)) || !t.chars().any(char::is_alphabetic)
     };
-    let units = |t: &str| t.split(|c: char| !c.is_alphabetic()).all(|w| ["", "GB", "MB", "Mbps", "M"].contains(&w));
-    let cases: [fn() -> (Sim, State); 5] = [
+    let units = |t: &str| t.split(|c: char| !c.is_alphabetic()).all(|w| ["", "GB", "MB", "Mbps", "Kbps", "Gbps", "M", "h", "min", "ms", "GHz", "MHz", "CH", "dBm"].contains(&w));
+    let cases: [fn() -> (Sim, State); 6] = [
+        measured,
         openwrt,
         || (Sim::new(), fibre()),
         || (Sim::new(), state(None, vec![])),
@@ -205,7 +207,7 @@ fn real_pages_are_translated() {
     ];
     let mut bad = std::collections::BTreeSet::new();
     for (n, case) in cases.iter().enumerate() {
-        for m in REAL_PAGES {
+        for m in REAL_PAGES.into_iter().chain([Module::Hardware, Module::Timeline, Module::Topology]) {
             let texts = |lang: usize| {
                 i18n::set(lang);
                 let (mut sim, mut st) = case();
@@ -321,6 +323,8 @@ fn search_opens_real_devices_and_containers() {
     for (query, page, shown, hidden) in [("living-room", Module::Clients, "a-very-long", "192.168.100.10"), ("02:00:00:00:00:0c", Module::Clients, "192.168.100.12", "a-very-long"), ("backups", Module::Docker, "a-long-container", "Up 3 hours")] {
         st.search_open = true;
         st.search = query.into();
+        // a band chosen earlier must not hide what was searched for
+        st.cl_filter = 1;
         screen.key(&mut sim, &mut st, Key::Enter);
         screen.settle(&mut sim, &mut st);
         assert_eq!((st.module, st.search_open, st.cl_sel), (page, false, None), "{query}");
@@ -462,4 +466,189 @@ fn sample_container_logs_belong_to_the_chosen_one() {
     st.go(Module::Drive, 0);
     screen.settle(&mut sim, &mut st);
     assert!(!screen.shown().contains("Upload"));
+}
+
+/// A router that tells everything the agent can measure: three devices, two of them on Wi-Fi,
+/// and six hours of history with one outage.
+fn measured() -> (Sim, State) {
+    let (mut sim, st) = openwrt();
+    let station = |n: u8, signal, up: f32, down: f32| Station { mac: format!("02:00:00:00:00:{n:02x}"), signal, rx_link: Some(400.0), tx_link: Some(600.0), rx_bytes: Some(7_000_000), tx_bytes: Some(3_000_000_000), rx_mbps: Some(up), tx_mbps: Some(down) };
+    let network = |ssid: &str, stations| WifiNetwork { device: "phy0-ap0".into(), ssid: ssid.into(), mode: "ap".into(), noise: None, stations };
+    let radio = |band, networks| Radio { name: "radio0".into(), up: Some(true), band: Some(band), channel: Some("36".into()), width_mhz: Some(80), networks };
+    let radios = vec![radio("5 GHz", vec![network("Example-Home", Ok(vec![station(10, None, 2.5, 31.0), station(121, None, 0.0, 0.2)]))])];
+    let steps = (0..72).rev().map(|i| {
+        let up = !(20..23).contains(&i);
+        Step { age_s: i * 300, rx: Some(if up { 50_000_000 } else { 0 }), tx: Some(if up { 10_000_000 } else { 0 }), up: Some(up) }
+    });
+    let real = sim.real.as_mut().unwrap();
+    real.snap.hw = Some(Hardware { ports: Err(Missing::Failed), radios: Ok(radios), wan_port: None, at: crate::clock::Instant::now() });
+    real.snap.history = Some(History { step_s: 300, steps: steps.collect() });
+    real.snap.metrics = Metrics {
+        cpu: Some(7.4),
+        connections: Some((1234, 65536)),
+        disk: Some((4_000_000_000, 1_000_000_000)),
+        pings: vec![Ping { host: "one.host.example".into(), ms: Some(9.5) }, Ping { host: "two.host.example".into(), ms: None }],
+    };
+    let status = router::from_openwrt(&real.snap);
+    let mut st = State { rt: state(None, vec![Ok(status.clone()), Ok(status)]).rt, ..st };
+    st.rail_open = false;
+    (sim, st)
+}
+
+fn page(sim: &mut Sim, st: &mut State, m: Module, tab: usize) -> Screen {
+    st.go(m, tab);
+    let mut screen = Screen::new(vec2(1280.0, 2000.0));
+    screen.settle(sim, st);
+    screen
+}
+
+fn assert_shows(screen: &Screen, wanted: &[&str]) {
+    let shown = screen.shown();
+    for w in wanted {
+        assert!(shown.lines().any(|l| l.trim() == *w), "no '{w}' in: {shown}");
+    }
+}
+
+#[test]
+fn measurements_are_shown_where_they_are_known() {
+    let (mut sim, mut st) = measured();
+    let overview = page(&mut sim, &mut st, Module::Overview, 0);
+    assert_shows(&overview, &["7%", "1234 / 65536", "75% / 4.0 GB", "Latency", "9.5 ms", "no answer", "one.host.example"]);
+    // 69 steps up with 60 MB each, in six hours
+    assert_shows(&overview, &["Total over 6 h", "4.1 GB over 6 h", "Line health over 6 h", "95.83%", "Reconnected 1 times"]);
+    assert_shows(&overview, &["Top live traffic", "Since it joined", "This router's Wi-Fi does not report signal strength."]);
+    assert!(!overview.shown().contains("Good "), "{}", overview.shown());
+    assert_shows(&page(&mut sim, &mut st, Module::Hardware, 0), &["1234 / 65536", "75% / 4.0 GB"]);
+    let timeline = page(&mut sim, &mut st, Module::Timeline, 0);
+    assert_shows(&timeline, &["Internet was down for about 15 min, until 1 h 40 min ago", "Now", "Internet connection up"]);
+    assert_shows(&page(&mut sim, &mut st, Module::Speed, 0), &[]);
+
+    // nothing measured: no rows, no zeros, and no way into the time machine
+    let (mut sim, mut st) = openwrt();
+    let shown = page(&mut sim, &mut st, Module::Overview, 0).shown();
+    for absent in ["CPU", "Connections", "Storage", "Latency", "24-hour", "Line health", "line health", "Reconnected", "Top live traffic"] {
+        assert!(!shown.contains(absent), "{absent}: {shown}");
+    }
+    assert!(!router::available(&sim, &st, Module::Timeline));
+    sim.real.as_mut().unwrap().snap.history = Some(History { step_s: 300, steps: vec![Step::default()] });
+    assert!(!router::available(&sim, &st, Module::Timeline), "a history without one reading is none");
+}
+
+/// The access point counts what it receives, which is what the device sends.
+#[test]
+fn what_the_access_point_receives_is_the_upload() {
+    let (mut sim, mut st) = measured();
+    let client = &router::from_openwrt(&sim.real.as_ref().unwrap().snap).clients.unwrap()[0];
+    assert_eq!((client.tx_bytes, client.rx_bytes), (Some(7_000_000), Some(3_000_000_000)));
+    let text = page(&mut sim, &mut st, Module::Overview, 0).texts();
+    // the arrows are painted: the upload is the line above the download
+    let top = |t: &str| text.iter().filter(|x| x.text.trim() == t).map(|x| x.rect.top()).fold(f32::MAX, f32::min);
+    assert!(top("2.5 Mbps") < top("31.0 Mbps"));
+    assert!(top("7.0 MB") < top("3.0 GB"));
+    let clients = page(&mut sim, &mut st, Module::Clients, 0);
+    assert_shows(&clients, &["Download now", "Upload now", "31.0 Mbps", "2.5 Mbps", "5 GHz", "Wired or unknown"]);
+    // no signal told: a dash, not a number
+    assert!(!clients.shown().contains("dBm"), "{}", clients.shown());
+    let mut screen = clients;
+    screen.click(&mut sim, &mut st, "Wired or unknown");
+    screen.settle(&mut sim, &mut st);
+    assert!(screen.shown().contains("192.168.100.12") && !screen.shown().contains("192.168.100.10"), "{}", screen.shown());
+}
+
+fn dots(screen: &Screen) -> usize {
+    fn count(s: &Shape) -> usize {
+        match s {
+            Shape::Circle(c) if c.radius == 2.6 && c.fill == theme::LIGHT.down => 1,
+            Shape::Vec(v) => v.iter().map(count).sum(),
+            _ => 0,
+        }
+    }
+    screen.shapes.iter().map(|c| count(&c.shape)).sum()
+}
+
+#[test]
+fn dots_move_only_on_lines_with_a_known_speed() {
+    let (mut sim, mut st) = openwrt();
+    // one reading: not even the internet line has a speed
+    st.rt = state(None, vec![Ok(router::from_openwrt(&sim.real.as_ref().unwrap().snap))]).rt;
+    assert_eq!(dots(&page(&mut sim, &mut st, Module::Topology, 0)), 0);
+    let (mut sim, mut st) = measured();
+    st.rt = state(None, vec![Ok(router::from_openwrt(&sim.real.as_ref().unwrap().snap))]).rt;
+    let screen = page(&mut sim, &mut st, Module::Topology, 0);
+    assert!(dots(&screen) > 0);
+    assert_shows(&screen, &["31.0 Mbps", "2.5 Mbps"]);
+    // the router stopped answering: the last speeds are not the speeds now
+    st.rt.as_mut().unwrap().1.update(Err("cannot reach the router".into()), Instant::now());
+    let screen = page(&mut sim, &mut st, Module::Topology, 0);
+    assert_eq!(dots(&screen), 0);
+    assert!(!screen.shown().contains("31.0 Mbps"), "{}", screen.shown());
+}
+
+#[test]
+fn topology_labels_stay_in_their_boxes() {
+    fn boxes(s: &Shape, out: &mut Vec<Rect>) {
+        match s {
+            Shape::Rect(r) if r.rect.height() == 46.0 => out.push(r.rect),
+            Shape::Vec(v) => v.iter().for_each(|s| boxes(s, out)),
+            _ => {}
+        }
+    }
+    for lang in 0..i18n::LANGS.len() {
+        i18n::set(lang);
+        let (mut sim, mut st) = measured();
+        let real = sim.real.as_mut().unwrap();
+        for s in real.snap.hw.iter_mut().flat_map(|h| h.radios.iter_mut().flatten()).flat_map(|r| &mut r.networks).flat_map(|n| n.stations.iter_mut().flatten()) {
+            (s.rx_mbps, s.tx_mbps) = (Some(888.0), Some(999.0));
+        }
+        for l in real.snap.leases.iter_mut().flatten() {
+            l.ip = "192.168.188.188".into();
+        }
+        let mut status = router::from_openwrt(&real.snap);
+        let mut live = Live::default();
+        let start = Instant::now();
+        live.update(Ok(status.clone()), start);
+        status.wan_rx_bytes = status.wan_rx_bytes.map(|b| b + 111_000_000);
+        status.wan_tx_bytes = status.wan_tx_bytes.map(|b| b + 99_000_000);
+        live.update(Ok(status), start + std::time::Duration::from_secs(1));
+        st.rt = Some((None, live));
+        let screen = page(&mut sim, &mut st, Module::Topology, 0);
+        assert!(screen.shown().contains("792 Mbps  /  888 Mbps"), "{}", screen.shown());
+        let all_texts = screen.texts();
+        for (i, a) in all_texts.iter().enumerate() {
+            for b in &all_texts[i + 1..] {
+                let common = a.rect.intersect(b.rect);
+                assert!(common.width() < 2.0 || common.height() < 4.0, "{}: '{}' lies over '{}'", i18n::LANGS[lang].code, a.text, b.text);
+            }
+        }
+        let mut all = Vec::new();
+        screen.shapes.iter().for_each(|c| boxes(&c.shape, &mut all));
+        let texts = screen.texts();
+        let wired = i18n::tr("Wired or unknown");
+        assert!(texts.iter().any(|t| t.text == wired), "{wired}: {}", screen.shown());
+        for t in &texts {
+            if let Some(b) = all.iter().find(|b| b.contains(t.rect.center())) {
+                assert!(b.contains_rect(t.rect), "{}: '{}' leaves its box, {:?} in {b:?}", i18n::LANGS[lang].code, t.text, t.rect);
+            }
+        }
+    }
+}
+
+/// Some drivers count neither bytes nor anything to make a speed of, and tell no signal.
+#[test]
+fn columns_nobody_can_fill_are_left_out() {
+    let (mut sim, mut st) = measured();
+    let real = sim.real.as_mut().unwrap();
+    for s in real.snap.hw.iter_mut().flat_map(|h| h.radios.iter_mut().flatten()).flat_map(|r| &mut r.networks).flat_map(|n| n.stations.iter_mut().flatten()) {
+        (s.rx_bytes, s.tx_bytes, s.rx_mbps, s.tx_mbps) = (None, None, None, None);
+    }
+    st.rt = state(None, vec![Ok(router::from_openwrt(&real.snap))]).rt;
+    for (m, tab) in [(Module::Clients, 0), (Module::Hardware, 1), (Module::Overview, 0)] {
+        let shown = page(&mut sim, &mut st, m, tab).shown();
+        for absent in ["Download now", "since joining", "Since it joined", "Speed and traffic are known", "Top live traffic"] {
+            assert!(!shown.contains(absent), "{m:?} {absent}: {shown}");
+        }
+        // the overview has a "Live rate" of the internet line
+        assert!(m == Module::Overview || !shown.contains("Live rate"), "{m:?}: {shown}");
+        assert!(shown.contains("Signal") || m == Module::Overview, "{m:?}: {shown}");
+    }
 }
