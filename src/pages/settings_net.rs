@@ -234,7 +234,7 @@ pub(super) fn known_facts(st: &mut State) -> Vec<(&'static str, String)> {
     }
     let network = ask(st, "/api/network").unwrap_or_default();
     let none = Value::Null;
-    let lan = list(&network["interfaces"], "interfaces").iter().find(|i| text(i, "name") == "lan").unwrap_or(&none);
+    let lan = list(&network, "interfaces").iter().find(|i| text(i, "name") == "lan").unwrap_or(&none);
     let joined = |k: &str| list(lan, k).iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ");
     facts.extend([("Router address", joined("ipv4")), ("Gateway", text(lan, "gateway").to_string()), ("DNS servers", joined("dns"))]);
     facts.retain(|f| !f.1.is_empty());
@@ -374,7 +374,7 @@ fn vpn(ui: &mut Ui, st: &mut State) {
 fn wan(ui: &mut Ui, st: &mut State) {
     let Some(v) = need(ui, st, "/api/network", Icon::Globe, "Broadband") else { return };
     let p = pal(ui);
-    let wan = list(&v["interfaces"], "interfaces").iter().find(|i| text(i, "name") == "wan");
+    let wan = list(&v, "interfaces").iter().find(|i| text(i, "name") == "wan");
     match wan {
         None => missing(ui, st, Icon::Globe, "No internet line of its own", "The router has no interface called wan."),
         Some(wan) => {
