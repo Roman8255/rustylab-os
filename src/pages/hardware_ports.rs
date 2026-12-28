@@ -2,7 +2,7 @@
 //! machine is made of and how busy it is. Drawn from one shape of data, whether the agent, the
 //! window app's own reading or the sample home filled it.
 
-use super::{cooling, list, trend, two, word, Act, NONE};
+use super::{cooling, list, section, trend, two, word, Act, NONE};
 use crate::i18n::{tr, trf};
 use crate::openwrt::{Hardware, Real};
 use crate::sim::{fmt_rate, hash, Sim};
@@ -203,7 +203,7 @@ fn speed_of(v: Option<f32>) -> String {
 
 fn table(ui: &mut Ui, st: &mut State, ports: &[PortRow]) {
     let p = pal(ui);
-    card(ui, |ui| {
+    section(ui, false, |ui| {
         ui.horizontal(|ui| {
             title(ui, "Physical ports");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -305,7 +305,7 @@ fn bar(ui: &mut Ui, label: &str, value: String, frac: f32) {
 fn compute(ui: &mut Ui, sim: &Sim, st: &State, status: Option<&Value>) {
     let p = pal(ui);
     let real = sim.real.as_ref().filter(|_| !st.sample);
-    card(ui, |ui| {
+    section(ui, true, |ui| {
         title(ui, "Compute & sensors");
         ui.add_space(4.0);
         let metrics = real.map(|r| &r.snap.metrics);
@@ -361,7 +361,7 @@ fn compute(ui: &mut Ui, sim: &Sim, st: &State, status: Option<&Value>) {
 }
 
 fn platform(ui: &mut Ui, sim: &Sim, st: &State, ports: usize) {
-    card(ui, |ui| {
+    section(ui, true, |ui| {
         title(ui, "Platform & interfaces");
         ui.add_space(4.0);
         if st.sample {
@@ -422,7 +422,7 @@ pub fn show(ui: &mut Ui, sim: &Sim, st: &mut State, tab: Tab, act: &mut Option<A
         ui,
         st,
         |ui, st| {
-            card(ui, |ui| {
+            section(ui, false, |ui| {
                 title(ui, "Front panel");
                 if let Some(real) = sim.real.as_ref().filter(|_| !st.sample) {
                     ui.add(egui::Label::new(raw(format!("{}  {}", real.snap.model, real.snap.release).trim(), 11.0, p.ink3)).truncate());

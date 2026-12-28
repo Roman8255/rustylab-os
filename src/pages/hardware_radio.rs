@@ -3,7 +3,7 @@
 //! neighbours, the router's own list about the networks and their clients.
 
 use super::ports::{bytes, pair, row, widths};
-use super::{list, two, whole, word, Act, NONE};
+use super::{list, section, two, whole, word, Act, NONE};
 use crate::i18n::{tr, trf};
 use crate::icons::Icon;
 use crate::openwrt::{Missing, WifiNetwork};
@@ -227,7 +227,7 @@ fn table(ui: &mut Ui, radios: &[Radio], answer: Option<&Value>, act: &mut Option
             }
         }
     });
-    card(ui, |ui| {
+    section(ui, false, |ui| {
         let w = widths(ui, [2.2, 0.8, 1.5, 0.9, 0.9, 1.0, 1.0, 1.0]);
         ui.spacing_mut().item_spacing.y = 0.0;
         table_header(ui, &[("Network", w[0]), ("Band", w[1]), ("Channel / width", w[2]), ("TX power", w[3]), ("Noise", w[4]), ("Link rate", w[5]), ("Same channel", w[6]), ("Rating", w[7])]);
@@ -236,23 +236,28 @@ fn table(ui: &mut Ui, radios: &[Radio], answer: Option<&Value>, act: &mut Option
             for (i, n) in networks.into_iter().enumerate() {
                 row(ui, (&r.name, i), &w, 46.0, false, |ui, column| match column {
                     0 => {
-                        ui.vertical(|ui| {
-                            ui.add_space(7.0);
-                            ui.spacing_mut().item_spacing.y = 1.0;
-                            let name = n.map(|n| if n.ssid.is_empty() { n.device.as_str() } else { n.ssid.as_str() }).filter(|s| !s.is_empty()).unwrap_or(&r.name);
-                            // a network may be called like a text of the app, so it is not translated
-                            ui.add(egui::Label::new(raw(name, 13.0, p.ink).strong()).truncate());
-                            let under = match n {
-                                Some(n) if n.device.is_empty() => format!("{} · {}", r.name, tr("off")),
-                                Some(n) => match (&n.stations, n.mode == "sta") {
-                                    (Ok(list), false) => format!("{} · {}", r.name, trf("{} clients", &[&list.len().to_string()])),
-                                    (_, true) => format!("{} · {}", r.name, tr("uplink")),
-                                    _ => r.name.clone(),
-                                },
-                                None => String::new(),
-                            };
-                            ui.add(egui::Label::new(raw(under, 11.0, p.ink3)).truncate());
-                        });
+                        let name = n.map(|n| if n.ssid.is_empty() { n.device.as_str() } else { n.ssid.as_str() }).filter(|s| !s.is_empty()).unwrap_or(&r.name);
+                        let under = match n {
+                            Some(n) if n.device.is_empty() => format!("{} · {}", r.name, tr("off")),
+                            Some(n) => match (&n.stations, n.mode == "sta") {
+                                (Ok(list), false) => format!("{} · {}", r.name, trf("{} clients", &[&list.len().to_string()])),
+                                (_, true) => format!("{} · {}", r.name, tr("uplink")),
+                                _ => r.name.clone(),
+                            },
+                            None => String::new(),
+                        };
+                        // a network may be called like a text of the app, so it is not translated
+                        let name = egui::Label::new(raw(name, 13.0, p.ink).strong()).truncate();
+                        if under.is_empty() {
+                            ui.add(name);
+                        } else {
+                            ui.vertical(|ui| {
+                                ui.add_space(7.0);
+                                ui.spacing_mut().item_spacing.y = 1.0;
+                                ui.add(name);
+                                ui.add(egui::Label::new(raw(under, 11.0, p.ink3)).truncate());
+                            });
+                        }
                     }
                     1 => {
                         ui.label(raw(r.band(), 12.0, p.ink));
@@ -323,7 +328,7 @@ fn notes(ui: &mut Ui, radios: &[Radio]) {
 
 fn spectrum_card(ui: &mut Ui, st: &mut State, radios: &[Radio], heard: bool) {
     let p = pal(ui);
-    card(ui, |ui| {
+    section(ui, true, |ui| {
         let scanned: Vec<&Radio> = radios.iter().filter(|r| r.neighbours.is_some()).collect();
         st.hardware.band = st.hardware.band.min(scanned.len().saturating_sub(1));
         ui.horizontal(|ui| {
@@ -401,8 +406,10 @@ fn spectrum(ui: &mut Ui, r: &Radio, neighbours: &[Value]) {
         }
     }
     if let Some(c) = own {
-        // ours has no signal of its own to show: full height
-        hill(c as f32, -30.0, p.blue, 2.0);
+        // ours has no signal of its own: its band is marked, with no height to read off
+        let band = Rect::from_min_max(pos2(x(c as f32 - 2.0), plot.top()), pos2(x(c as f32 + 2.0), plot.bottom()));
+        painter.rect_filled(band, 0.0, p.blue.gamma_multiply(0.12));
+        painter.line_segment([band.left_bottom(), band.right_bottom()], Stroke::new(3.0, p.blue));
         painter.text(pos2(x(c as f32), plot.top() - 7.0), egui::Align2::CENTER_CENTER, trf("Channel {}", &[&c.to_string()]), font.clone(), p.blue);
     }
     let mut marked: Vec<u64> = neighbours.iter().filter_map(|n| n["channel"].as_u64()).chain(own).collect();
@@ -420,7 +427,7 @@ fn spectrum(ui: &mut Ui, r: &Radio, neighbours: &[Value]) {
 /// How the clients' signal is spread, and who is weak.
 fn health(ui: &mut Ui, clients: &[Client]) {
     let p = pal(ui);
-    card(ui, |ui| {
+    section(ui, true, |ui| {
         let joined: Vec<(&Client, i32)> = clients.iter().filter(|c| !c.uplink).filter_map(|c| Some((c, c.signal?))).collect();
         let mut weak: Vec<&(&Client, i32)> = joined.iter().filter(|(_, s)| *s < WEAK).collect();
         weak.sort_by_key(|(_, s)| *s);
@@ -479,11 +486,14 @@ fn client_table(ui: &mut Ui, st: &mut State, clients: &[Client]) {
     // the faster band first, others after them
     bands.sort_unstable_by_key(|b| (["6 GHz", "5 GHz", "2.4 GHz"].iter().position(|x| x == b).unwrap_or(3), *b));
     bands.dedup();
-    let weak = |c: &&Client| c.signal.is_some_and(|s| s < WEAK);
-    let mut names = vec![trf("All {}", &[&clients.len().to_string()])];
-    names.extend(bands.iter().map(|b| format!("{b} · {}", clients.iter().filter(|c| c.band == *b).count())));
+    let weak = |c: &&Client| !c.uplink && c.signal.is_some_and(|s| s < WEAK);
+    let joined = || clients.iter().filter(|c| !c.uplink);
+    let mut names = vec![trf("All {}", &[&joined().count().to_string()])];
+    names.extend(bands.iter().map(|b| format!("{b} · {}", joined().filter(|c| c.band == *b).count())));
     names.push(trf("Weak {}", &[&clients.iter().filter(weak).count().to_string()]));
     st.hardware.filter = st.hardware.filter.min(names.len() - 1);
+    hline(ui);
+    ui.add_space(8.0);
     kit::section_head(ui, "Wireless client signal", "", |ui| {
         seg_raw(ui, &mut st.hardware.filter, &names.iter().map(String::as_str).collect::<Vec<_>>());
     });
@@ -493,7 +503,7 @@ fn client_table(ui: &mut Ui, st: &mut State, clients: &[Client]) {
     let linked = clients.iter().any(|c| c.link.0.or(c.link.1).is_some());
     let live = clients.iter().any(|c| c.now.0.or(c.now.1).is_some());
     let total = clients.iter().any(|c| c.total.0.or(c.total.1).is_some());
-    card(ui, |ui| {
+    section(ui, false, |ui| {
         let columns: Vec<(&str, f32, usize)> = [("Client", 2.0, true), ("Network", 1.6, true), ("Band", 0.8, true), ("Link rate", 1.2, linked), ("Signal", 1.0, true), ("Live rate", 1.2, live), ("Since it joined", 1.2, total)]
             .into_iter()
             .enumerate()
@@ -509,6 +519,10 @@ fn client_table(ui: &mut Ui, st: &mut State, clients: &[Client]) {
             row(ui, ("client", i), &w, 46.0, false, |ui, column| {
                 use super::super::router_devices::rate;
                 let two_lines = |ui: &mut Ui, top: &str, under: &str| {
+                    if under.is_empty() {
+                        ui.add(egui::Label::new(raw(top, 13.0, p.ink)).truncate());
+                        return;
+                    }
                     ui.vertical(|ui| {
                         ui.add_space(7.0);
                         ui.spacing_mut().item_spacing.y = 1.0;
@@ -518,6 +532,7 @@ fn client_table(ui: &mut Ui, st: &mut State, clients: &[Client]) {
                 };
                 match columns[column].2 {
                     0 => two_lines(ui, &c.name, &c.address),
+                    1 if c.uplink => two_lines(ui, &c.network, &format!("{} · {}", c.radio, tr("uplink"))),
                     1 => two_lines(ui, &c.network, &c.radio),
                     2 => {
                         ui.label(raw(&c.band, 12.0, p.ink2));
