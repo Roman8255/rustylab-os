@@ -117,6 +117,9 @@ The install has two packages of one version:
 
 `deploy-router.sh` installs both. A router with little flash keeps the small agent alone with
 `RUSTYLAB_WEB=no scripts/deploy-router.sh root@192.168.1.1` (this also removes a console that is there).
+The choice is not remembered: give it again at every upgrade, or the console is installed.
+When only the static program is copied (`dist/rustylab-os`, no package), the console is taken from `dist/web`
+beside it, so build both from the same source (`scripts/build-web.sh dist/web`).
 The console depends on the agent of exactly the same version. By hand, upgrade both files in one command; remove both
 with `opkg remove rustylab-web rustylab-agent` or `apk del rustylab-web rustylab-agent`, the console alone with
 `rustylab-web`. If `opkg` upgrades the agent alone, the new agent switches the old console off and shows the light page
