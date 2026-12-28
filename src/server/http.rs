@@ -238,7 +238,7 @@ fn head(code: u16, ctype: &str, len: usize, extra: &str) -> String {
 }
 
 fn head_with(code: u16, ctype: &str, len: u64, extra: &str, cache: &str, scripts: &str) -> String {
-    let reason = match code { 200 => "OK", 206 => "Partial Content", 409 => "Conflict", 413 => "Content Too Large", 416 => "Range Not Satisfiable", 400 => "Bad Request", 401 => "Unauthorized", 403 => "Forbidden", 404 => "Not Found", 415 => "Unsupported Media Type", 429 => "Too Many Requests", 500 => "Internal Server Error", 503 => "Service Unavailable", _ => "Error" };
+    let reason = match code { 200 => "OK", 202 => "Accepted", 206 => "Partial Content", 409 => "Conflict", 413 => "Content Too Large", 416 => "Range Not Satisfiable", 400 => "Bad Request", 401 => "Unauthorized", 403 => "Forbidden", 404 => "Not Found", 415 => "Unsupported Media Type", 429 => "Too Many Requests", 500 => "Internal Server Error", 503 => "Service Unavailable", _ => "Error" };
     format!(
         "HTTP/1.1 {code} {reason}\r\nContent-Type: {ctype}\r\nContent-Length: {len}\r\nCache-Control: {cache}\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nContent-Security-Policy: default-src 'self'; style-src 'self' 'unsafe-inline'; script-src {scripts}; img-src 'self' data:\r\nConnection: close\r\n{extra}\r\n"
     )
