@@ -450,22 +450,75 @@ fn icon_buttons_and_segments_show_the_focus() {
 }
 
 #[test]
-fn sample_container_logs_belong_to_the_chosen_one() {
+fn sample_container_details_belong_to_the_chosen_one() {
     let mut sim = Sim::new();
     let mut st = State { sample: true, ..State::default() };
     st.go(Module::Docker, 0);
     let mut screen = Screen::new(vec2(1280.0, 2000.0));
     screen.settle(&mut sim, &mut st);
-    let (first, second) = (sim.containers[0].name, sim.containers[1].name);
-    let logs = |s: &Screen, name: &str| s.shown().contains(&format!("] {name} · "));
-    assert!(logs(&screen, first) && !logs(&screen, second));
-    screen.click(&mut sim, &mut st, "Show logs");
-    assert!(!logs(&screen, first) && logs(&screen, second));
-    screen.click(&mut sim, &mut st, "Hide logs");
-    assert!(!logs(&screen, first) && !logs(&screen, second));
-    st.go(Module::Drive, 0);
+    let second = sim.containers[1].name;
+    assert!(screen.shown().contains(second) && !screen.shown().contains("Image version"));
+    st.docker.open(second);
     screen.settle(&mut sim, &mut st);
-    assert!(!screen.shown().contains("Upload"));
+    assert!(screen.shown().contains("Sampled every 5 min"), "{}", screen.shown());
+    for (tab, text) in [("Config", "Restart policy"), ("Logs", "request handled in"), ("Trend", "Resource usage, last 24 hours")] {
+        screen.click(&mut sim, &mut st, tab);
+        screen.settle(&mut sim, &mut st);
+        assert!(screen.shown().contains(text), "{tab}: {}", screen.shown());
+    }
+    screen.click(&mut sim, &mut st, "Close");
+    screen.settle(&mut sim, &mut st);
+    assert!(!screen.shown().contains("Sampled every 5 min"));
+    // the management container shows its routes
+    st.docker.open("caddy-tls");
+    screen.settle(&mut sim, &mut st);
+    screen.click(&mut sim, &mut st, "Routes");
+    screen.settle(&mut sim, &mut st);
+    assert!(screen.shown().contains("media.example.com"), "{}", screen.shown());
+    // the smallest window and every language draw it too
+    for lang in 0..i18n::LANGS.len() {
+        i18n::set(lang);
+        let mut small = Screen::new(SMALL);
+        small.settle(&mut sim, &mut st);
+    }
+    i18n::set(0);
+}
+
+#[test]
+fn containers_come_from_the_agent_when_there_is_one() {
+    let (addr, _, log) = crate::server::testkit::up_odd("docker-page", |cmd| {
+        cmd.starts_with("docker ps -a --no-trunc").then(|| Ok(r#"{"ID":"0123456789ab","Names":"demo-web","Image":"example/web","State":"running","Status":"Up 3 hours","Ports":"0.0.0.0:8080->80/tcp","Networks":"bridge","Labels":""}"#.into()))
+    });
+    let mut sim = Sim::empty();
+    let mut st = State::default();
+    st.agent_url = format!("http://{addr}");
+    st.agent.connect(&st.agent_url, "pw");
+    st.go(Module::Docker, 0);
+    let mut screen = Screen::new(vec2(1280.0, 800.0));
+    let wait = |screen: &mut Screen, sim: &mut Sim, st: &mut State, text: &str| {
+        for _ in 0..500 {
+            screen.settle(sim, st);
+            if screen.shown().contains(text) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("{text}: {}", screen.shown());
+    };
+    wait(&mut screen, &mut sim, &mut st, "demo-web");
+    let restarts = || log.lock().unwrap().iter().filter(|l| l.starts_with("docker restart")).count();
+    screen.click(&mut sim, &mut st, "Restart");
+    screen.settle(&mut sim, &mut st);
+    assert_eq!(restarts(), 0, "one press does nothing");
+    screen.click(&mut sim, &mut st, "Confirm restart");
+    wait(&mut screen, &mut sim, &mut st, "Restart");
+    for _ in 0..500 {
+        if restarts() == 1 {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("not restarted");
 }
 
 /// A router that tells everything the agent can measure: three devices, two of them on Wi-Fi,

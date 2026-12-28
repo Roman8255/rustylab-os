@@ -5,8 +5,9 @@
 //! These run when someone asks, not in the once-a-second sampling, so they keep a short
 //! cache of their own and use `Runner::run_limited`. What a command printed is never passed on
 //! or logged: Wi-Fi status and error texts can contain passwords. Answers are built from named
-//! fields, reasons are fixed texts.
+//! fields, reasons are fixed texts. The one exception are a container's logs (`docker.rs`).
 
+pub(super) mod docker;
 mod network;
 mod safety;
 mod system;
@@ -28,6 +29,7 @@ const FRESH: Duration = Duration::from_secs(5);
 /// What these requests remember between two calls.
 #[derive(Default)]
 pub(super) struct State {
+    docker: docker::State,
     network: network::State,
     system: system::State,
     /// One-time confirmation tokens, see `server::safety`.
@@ -38,6 +40,7 @@ pub(super) struct State {
 impl State {
     /// Something on the router was changed: the next answers must be read again.
     pub(super) fn changed(&self) {
+        self.docker.changed();
         self.network.firewall.clear();
         self.system.services.clear();
     }
@@ -60,12 +63,12 @@ pub(super) fn conntrack(sh: &Shared) -> Option<String> {
 }
 
 pub(super) fn get(sh: &Arc<Shared>, path: &str, query: &str) -> Option<Answer> {
-    network::get(sh, path).or_else(|| system::get(sh, path, query)).or_else(|| safety::get(sh, path))
+    network::get(sh, path).or_else(|| system::get(sh, path, query)).or_else(|| safety::get(sh, path)).or_else(|| docker::get(sh, path, query))
 }
 
 /// `from`: who asks, for `server::safety::Tokens::consume`.
 pub(super) fn post(sh: &Arc<Shared>, path: &str, body: &Value, _from: std::net::IpAddr) -> Option<Result<(), String>> {
-    system::post(sh, path, body).or_else(|| safety::post(sh, path, body))
+    system::post(sh, path, body).or_else(|| safety::post(sh, path, body)).or_else(|| docker::post(sh, path, body))
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {

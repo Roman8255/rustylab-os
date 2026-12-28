@@ -31,6 +31,10 @@ pub fn show(ui: &mut egui::Ui, sim: &mut Sim, st: &mut State) {
     }
     // real data only, unless the sample home was asked for
     if !st.sample {
+        // the agent tells more about containers than the router's own list
+        if st.module == Module::Docker && st.agent.is_on() {
+            return docker::show(ui, sim, st);
+        }
         return router::real(ui, sim, st);
     }
     match st.module {
