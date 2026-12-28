@@ -427,11 +427,11 @@ pub(super) fn get(sh: &Arc<Shared>, path: &str, query: &str) -> Option<Answer> {
     Some(answer.map(Reply::json))
 }
 
-pub(super) fn post(sh: &Arc<Shared>, path: &str, body: &Value) -> Option<Result<(), String>> {
-    (path == "/api/docker/action").then(|| act(sh, body))
+pub(super) fn post(sh: &Arc<Shared>, path: &str, body: &Value, from: std::net::IpAddr) -> Option<Result<(), String>> {
+    (path == "/api/docker/action").then(|| act(sh, body, from))
 }
 
-fn act(sh: &Shared, body: &Value) -> Result<(), String> {
+fn act(sh: &Shared, body: &Value, from: std::net::IpAddr) -> Result<(), String> {
     let (name, action) = (body["name"].as_str().unwrap_or(""), body["action"].as_str().unwrap_or(""));
     if !valid_container(name) || !["start", "stop", "restart"].contains(&action) {
         return Err("bad container request".into());
@@ -443,6 +443,9 @@ fn act(sh: &Shared, body: &Value) -> Result<(), String> {
     }
     if action != "start" && protection(name) == "guarded" && body["confirmed"] != true {
         return Err("This container needs a second confirmation.".into());
+    }
+    if action != "start" {
+        super::safety::confirmed(sh, body, &format!("docker.{action}"), name, from)?;
     }
     sh.host.docker(name, action).map_err(|e| if protection(name) == "locked" { e } else { "Docker could not do that.".into() })
 }
@@ -558,11 +561,36 @@ mod tests {
         assert_eq!(get_code(addr, "/api/docker/logs?name=--help"), 400);
     }
 
+    #[cfg(feature = "gui")]
+    #[test]
+    fn the_window_sends_the_confirmation_along() {
+        let fake = fake();
+        let (addr, _sh) = fake.serve("docker-confirm");
+        let mut agent = crate::agent::Agent::default();
+        agent.connect(&format!("http://{addr}"), "pw");
+        assert!(agent.post_confirmed("/api/docker/action", json!({"name": "web", "action": "restart"}), "docker.restart", "web"));
+        let result = (0..500).find_map(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            agent.take_result("/api/docker/action")
+        });
+        assert!(matches!(result, Some(Ok(_))), "{result:?}");
+        assert_eq!(fake.ran("docker restart web"), 1);
+    }
+
     #[test]
     fn protected_containers_are_kept_and_guarded_ones_need_a_yes() {
         let fake = fake();
         let (addr, _) = fake.serve("docker-act");
-        let act = |name: &str, action: &str, yes: bool| post(addr, "/api/docker/action", json!({"name": name, "action": action, "confirmed": yes})).0;
+        let act = |name: &str, action: &str, yes: bool| {
+            let mut body = json!({"name": name, "action": action, "confirmed": yes});
+            if action == "stop" || action == "restart" {
+                let ticket = post(addr, "/api/confirm", json!({"op": format!("docker.{action}"), "target": name})).1;
+                body["token"] = ticket["token"].clone();
+                std::thread::sleep(std::time::Duration::from_millis(450));
+            }
+            post(addr, "/api/docker/action", body).0
+        };
+        assert_eq!(post(addr, "/api/docker/action", json!({"name": "web", "action": "stop"})).0, 400, "no token");
         assert_eq!(act("web", "restart", false), 200);
         assert_eq!(act("web", "rm", false), 400);
         assert_eq!(act("caddy-tls", "stop", true), 400);

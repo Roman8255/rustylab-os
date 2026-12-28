@@ -328,12 +328,9 @@ fn finish_actions(st: &mut State, t: f64) {
         st.docker.armed = None;
     }
     let Some((name, action, since)) = st.docker.busy.clone() else { return };
-    for done in st.agent.take_results() {
-        if done.path != ACTION_PATH {
-            continue;
-        }
+    while let Some(result) = st.agent.take_result(ACTION_PATH) {
         st.docker.busy = None;
-        match done.result {
+        match result {
             Ok(_) => st.notify_toast(t, trf("{}: {} done", &[&name, &tr(label_of(action))])),
             Err(e) => st.docker.error = Some(format!("{} {}", trf("{} was not completed. Try again.", &[&name]), super::messages::error(&e))),
         }
@@ -366,7 +363,12 @@ fn press(sim: &mut Sim, st: &mut State, source: Source, name: String, action: &'
     let cmd = Cmd::Docker { name: name.clone(), action: action.into() };
     match source {
         Source::Agent => {
-            if st.agent.post(ACTION_PATH, json!({"name": name, "action": action, "confirmed": true})) {
+            let body = json!({"name": name, "action": action, "confirmed": true});
+            let sent = match action {
+                "start" => st.agent.post(ACTION_PATH, body),
+                _ => st.agent.post_confirmed(ACTION_PATH, body, &format!("docker.{action}"), &name),
+            };
+            if sent {
                 st.docker.busy = Some((name, action, Instant::now()));
             }
         }

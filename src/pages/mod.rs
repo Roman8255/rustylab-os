@@ -8,6 +8,7 @@ pub mod overview;
 pub mod policy;
 pub mod proxy;
 pub mod router;
+pub mod safety;
 mod router_chart;
 mod router_devices;
 mod router_stats;

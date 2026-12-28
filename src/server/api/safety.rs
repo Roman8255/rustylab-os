@@ -8,6 +8,15 @@ use super::Answer;
 use crate::server::http::Reply;
 use crate::server::{safety, Shared};
 use serde_json::{json, Value};
+use std::net::IpAddr;
+use std::time::Instant;
+
+/// Uses up the `token` of a request the user said yes to (`POST /api/confirm`).
+pub(super) fn confirmed(sh: &Shared, body: &Value, op: &str, target: &str, from: IpAddr) -> Result<(), String> {
+    let token = body["token"].as_str().unwrap_or("");
+    let ok = sh.api.tokens.consume(token, op, target, from, Instant::now());
+    ok.then_some(()).ok_or_else(|| "the confirmation has expired, try again".into())
+}
 
 pub(super) fn get(sh: &Shared, path: &str) -> Option<Answer> {
     (path == "/api/safety").then(|| Ok(Reply::json(safety::status(&sh.host).map_or_else(|| json!({"pending": false}), |p| p.json()))))
