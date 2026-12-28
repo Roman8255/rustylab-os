@@ -16,6 +16,15 @@ pub(super) struct Form {
 }
 
 pub(super) fn show(ui: &mut Ui, form: &mut Form, v: &Value, act: &mut Option<Act>) {
+    // without Nikki's settings there is nothing to start and no rules of its own
+    if v["version"].is_string() {
+        controls(ui, form, v, act);
+        ui.add_space(14.0);
+    }
+    names(ui, form, v, act);
+}
+
+fn controls(ui: &mut Ui, form: &mut Form, v: &Value, act: &mut Option<Act>) {
     let p = pal(ui);
     card(ui, |ui| {
         title(ui, "Nikki");
@@ -64,7 +73,11 @@ pub(super) fn show(ui: &mut Ui, form: &mut Form, v: &Value, act: &mut Option<Act
             }
         });
     });
-    ui.add_space(14.0);
+}
+
+/// Local DNS names are answered by dnsmasq, with or without Nikki.
+fn names(ui: &mut Ui, form: &mut Form, v: &Value, act: &mut Option<Act>) {
+    let p = pal(ui);
     card(ui, |ui| {
         title(ui, "Local DNS names");
         if list(v, "names").is_empty() {
