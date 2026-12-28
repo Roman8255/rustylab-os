@@ -19,7 +19,7 @@ const FILE_BYTES: u64 = 128 << 10;
 const KEEP_S: u64 = 90 * 86400;
 const PAGE: usize = 200;
 /// A board without a battery clock does not know the date after a start: nothing is dated then.
-const CLOCK_SET: u64 = 1_700_000_000;
+pub(super) const CLOCK_SET: u64 = 1_700_000_000;
 
 static WRITING: Mutex<()> = Mutex::new(());
 

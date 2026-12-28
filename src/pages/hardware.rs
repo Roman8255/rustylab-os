@@ -21,6 +21,7 @@ use std::time::Duration;
 
 const POSTS: [&str; 5] = ["/api/hardware/scan", "/api/hardware/fan", "/api/hardware/governor", "/api/hardware/services", "/api/hardware/services/delete"];
 const NONE: &str = "—";
+const SOCKET: egui::Vec2 = vec2(66.0, 64.0);
 
 /// What the page remembers between two frames.
 #[derive(Default)]
@@ -170,10 +171,20 @@ fn ports_tab(ui: &mut Ui, sim: &Sim, st: &mut State, data: &Data, act: &mut Opti
     services::card(ui, &mut st.hardware, data.services.as_ref(), act);
 }
 
+/// The middle of socket `i` of a row of `n`: the row is centred as a group.
+fn socket_x(center: f32, i: usize, n: usize, pitch: f32) -> f32 {
+    center + (i as f32 - (n as f32 - 1.0) / 2.0) * pitch
+}
+
+/// How many sockets fit side by side.
+fn per_row(width: f32, gap: f32) -> usize {
+    (((width + gap) / (SOCKET.x + gap)) as usize).max(1)
+}
+
 /// One socket of the front panel.
-fn socket(ui: &mut Ui, port: &Value, chosen: bool) -> bool {
+fn socket(ui: &mut Ui, r: Rect, port: &Value, chosen: bool) -> bool {
     let p = pal(ui);
-    let (r, resp) = ui.allocate_exact_size(vec2(66.0, 64.0), Sense::click());
+    let resp = ui.interact(r, ui.scope_id().with(("socket", word(port, "name"))), Sense::click());
     let color = match (port["carrier"].as_bool(), port["speed_mbps"].as_u64()) {
         (Some(true), Some(s)) if s >= 2500 => p.blue,
         (Some(true), Some(s)) if s < 1000 => p.warn,
@@ -204,13 +215,18 @@ fn front_panel(ui: &mut Ui, st: &mut State, status: &Value, data: &Data) {
     card(ui, |ui| {
         title(ui, "Front panel");
         ui.add_space(6.0);
-        ui.horizontal_wrapped(|ui| {
-            for port in ports {
-                if socket(ui, port, st.hardware.port.as_deref() == Some(word(port, "name"))) {
+        let gap = ui.spacing().item_spacing.x;
+        let width = ui.available_width();
+        for row in ports.chunks(per_row(width, gap)) {
+            let (area, _) = ui.allocate_exact_size(vec2(width, SOCKET.y), Sense::hover());
+            for (i, port) in row.iter().enumerate() {
+                let x = socket_x(area.center().x, i, row.len(), SOCKET.x + gap);
+                let r = Rect::from_center_size(pos2(x, area.center().y), SOCKET);
+                if socket(ui, r, port, st.hardware.port.as_deref() == Some(word(port, "name"))) {
                     st.hardware.port = Some(word(port, "name").into());
                 }
             }
-        });
+        }
     });
     let Some(port) = ports.iter().find(|x| st.hardware.port.as_deref() == Some(word(x, "name"))) else { return };
     ui.add_space(14.0);
@@ -533,6 +549,16 @@ mod tests {
         assert_eq!((speed(&port), errors(&port), rate(&port["rx_mbps"]), whole(&port["rpm"], "rpm")), ("—".into(), None, "—".into(), "—".into()));
         assert_eq!(speed(&json!({"speed_mbps": 2500, "duplex": "full"})), "2.5 Gbps");
         assert_eq!(same_channel(&json!({"channel": 36, "neighbours": null})), None);
+    }
+
+    #[test]
+    fn the_ports_are_centred_as_a_group() {
+        let row = |n| (0..n).map(|i| socket_x(100.0, i, n, 74.0)).collect::<Vec<_>>();
+        assert_eq!(row(1), [100.0]);
+        assert_eq!(row(2), [63.0, 137.0]);
+        assert_eq!(row(3), [26.0, 100.0, 174.0]);
+        // six ports where five fit: a full row and one in the middle below
+        assert_eq!((per_row(5.0 * 66.0 + 4.0 * 8.0, 8.0), per_row(10.0, 8.0)), (5, 1));
     }
 
     #[test]

@@ -35,6 +35,7 @@ mod overview;
 mod nikki;
 mod proxy_apps;
 mod proxy_direct;
+mod port_history;
 mod safety;
 pub(super) mod speed;
 mod system;
