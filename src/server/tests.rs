@@ -744,19 +744,27 @@ fn the_browser_gets_what_the_agent_measures() {
     assert_eq!((m.cpu, m.connections, m.disk), (None, Some((42, 16384)), Some((1_024_000, 614_400))), "no /proc/stat here");
     let ms: Vec<_> = m.pings.iter().map(|p| (p.host.as_str(), p.ms)).collect();
     assert_eq!(ms, [("1.1.1.1", Some(9.5)), ("8.8.8.8", None), ("9.9.9.9", None)]);
-    // a quarter busy between two readings
-    write("proc/stat", "cpu  100 0 100 700 100 0 0 0 0 0\ncpu0 1 2 3 4\n");
-    sh.sample();
-    write("proc/stat", "cpu  120 0 105 760 115 0 0 0 0 0\n");
-    sh.sample();
-    let cpu = sh.status.lock().unwrap().cpu.unwrap();
-    assert!((cpu - 25.0).abs() < 0.01, "{cpu}");
     assert!(log.lock().unwrap().iter().all(|l| !l.starts_with("ping") || super::metrics::PING_HOSTS.iter().any(|h| l == &format!("ping -q -c 3 {h}"))));
 
     assert_eq!(get_code(addr, "/api/history"), 200);
     let h = crate::webapp::api::history(&get_json(addr, "/api/history")).unwrap();
     assert_eq!(h.step_s, 300);
     assert!(matches!(crate::http::get(&format!("http://{addr}/api/history")).call().unwrap_err(), crate::http::Error::Status(401, _)));
+}
+
+/// Without the threads of `start`, whose own readings would come in between.
+#[test]
+fn the_processor_needs_two_readings() {
+    let sh = Shared::new(host("cpu", Box::new(Rec(Default::default())), Default::default()), "pw".into(), 0);
+    let stat = |text: &str| {
+        std::fs::write(sh.host.root.join("proc/stat"), text).unwrap();
+        sh.sample();
+        sh.status.lock().unwrap().cpu
+    };
+    assert_eq!(stat("cpu  100 0 100 700 100 0 0 0 0 0\ncpu0 1 2 3 4\n"), None);
+    // a quarter busy between the two
+    let cpu = stat("cpu  120 0 105 760 115 0 0 0 0 0\n").unwrap();
+    assert!((cpu - 25.0).abs() < 0.01, "{cpu}");
 }
 
 #[test]
