@@ -161,7 +161,7 @@ fn quick_links(sim: &Sim, st: &State) -> Vec<Jump> {
         clients = count("{} clients", sim.clients_online());
         // the sample home's six sockets, as on its overview
         ports = format!("{:.0}°C · {}", sim.temp(sim.time), count("Ports: {}", 6));
-        radios = format!("{} AP", sim.aps.len());
+        radios = count("{} clients", sim.devices.iter().filter(|d| d.band != Band::Wired).count());
     } else {
         if let Some(all) = st.rt.as_ref().and_then(|(_, live)| live.status.as_ref()).and_then(|s| s.clients.as_ref()) {
             clients = count("{} clients", all.len());
@@ -170,19 +170,17 @@ fn quick_links(sim: &Sim, st: &State) -> Vec<Jump> {
             let hw = snap.hw.as_ref();
             let sockets = hw.and_then(|h| h.ports.as_ref().ok()).filter(|all| !all.is_empty()).map(|all| count("Ports: {}", all.len()));
             ports = snap.temp_c.map(|t| format!("{t:.0}°C")).into_iter().chain(sockets).collect::<Vec<_>>().join(" · ");
-            if let Some(all) = hw.and_then(|h| h.radios.as_ref().ok()).filter(|all| !all.is_empty()) {
-                let access: Vec<_> = all.iter().flat_map(|r| &r.networks).filter(|n| n.mode == "ap").collect();
-                if !access.is_empty() {
-                    aps = format!("{} AP", access.len());
-                    // a network that does not list its devices leaves the sum unknown
-                    let listed: Option<usize> = access.iter().map(|n| n.stations.as_ref().ok().map(Vec::len)).sum();
-                    radios = listed.map_or_else(|| aps.clone(), |n| count("{} clients", n));
-                }
+            // Wi-Fi networks that are on. They are not access points: one radio can carry several.
+            let on: Vec<_> = hw.and_then(|h| h.radios.as_ref().ok()).into_iter().flatten().flat_map(|r| &r.networks).filter(|n| n.mode == "ap" && !n.device.is_empty()).collect();
+            if !on.is_empty() {
+                // a network that does not list its devices leaves the sum unknown
+                let listed: Option<usize> = on.iter().map(|n| n.stations.as_ref().ok().map(Vec::len)).sum();
+                radios = listed.map_or_else(String::new, |n| count("{} clients", n));
             }
         }
     }
     vec![
-        to(Module::Topology.name(), Icon::Topology, Module::Topology, 0, String::new()),
+        to(Module::Topology.tabs()[0], Icon::Topology, Module::Topology, 0, String::new()),
         to(Module::Clients.name(), Icon::Laptop, Module::Clients, 0, clients),
         to(Module::Speed.name(), Icon::Gauge, Module::Speed, 0, String::new()),
         to(Module::Topology.tabs()[1], Icon::Home, Module::Topology, 1, aps),
@@ -309,4 +307,43 @@ fn link_row(ui: &mut Ui, l: &Jump, corners: CornerRadius) -> Response {
     ui.painter().line(vec![tip + vec2(-4.0, -4.0), tip, tip + vec2(-4.0, 4.0)], Stroke::new(1.5, p.ink3));
     ui.painter().text(tip - vec2(14.0, 0.0), Align2::RIGHT_CENTER, &l.value, FontId::proportional(fs::SM), p.ink3);
     pressable(ui, resp, l.title, rect, r::CTRL as f32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A narrow window has one card in a row: everything to the last row is there and fits.
+    #[test]
+    fn a_narrow_page_keeps_its_text_inside() {
+        const WIDTH: f32 = 420.0;
+        for lang in 0..crate::i18n::LANGS.len() {
+            crate::i18n::set(lang);
+            let ctx = egui::Context::default();
+            crate::theme::apply(&ctx, true);
+            let (mut sim, mut st) = (Sim::new(), State { sample: true, ..State::default() });
+            let mut shapes = Vec::new();
+            for _ in 0..3 {
+                let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(WIDTH, 3000.0))), ..Default::default() };
+                shapes = crate::draw_frame(&ctx, input, |ui| show(ui, &mut sim, &mut st)).shapes;
+            }
+            let mut all = Vec::new();
+            for s in &shapes {
+                if let egui::Shape::Text(t) = &s.shape {
+                    // an unknown figure is painted as nothing, which has no place
+                    if t.galley.text().is_empty() {
+                        continue;
+                    }
+                    let right = t.visual_bounding_rect().right();
+                    assert!(right <= WIDTH, "{} ends at {right}: {}", crate::i18n::LANGS[lang].code, t.galley.text());
+                    all.push(t.galley.text().to_string());
+                }
+            }
+            let up = sim.containers.iter().filter(|c| c.running).count();
+            for expected in [crate::i18n::tr(Module::Settings.name()), format!("{up}/{}", sim.containers.len())] {
+                assert!(all.contains(&expected), "{expected} is missing in {all:?}");
+            }
+        }
+        crate::i18n::set(0);
+    }
 }
