@@ -17,6 +17,11 @@ pub fn hostname() -> Option<String> {
     web_sys::window()?.location().hostname().ok().filter(|h| !h.is_empty())
 }
 
+/// `http://host:port` of the agent that handed out the page.
+pub fn origin() -> Option<String> {
+    web_sys::window()?.location().origin().ok().filter(|o| !o.is_empty())
+}
+
 fn here() -> Option<(String, String)> {
     let location = web_sys::window()?.location();
     Some((location.pathname().ok()?, location.search().ok()?))

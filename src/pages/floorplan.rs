@@ -250,12 +250,10 @@ pub fn show(ui: &mut Ui, sim: &mut Sim, st: &mut State) {
     let layout = serde_json::from_str::<Value>(&data.layout_text).ok().and_then(|v| parse(&v));
     body(ui, |ui| {
         let Some(layout) = layout else {
-            card(ui, |ui| {
-                title(ui, "No floor plan yet");
-                muted(ui, "Import a floor plan JSON file, or drop it on this window.");
-                importer(ui, &mut st.floorplan, sample);
-                note(ui, &st.floorplan);
-            });
+            super::kit::unavailable(ui, crate::icons::Icon::Home, "No floor plan yet", "Import a floor plan JSON file, or drop it on this window.", &[]);
+            ui.add_space(12.0);
+            importer(ui, &mut st.floorplan, sample);
+            note(ui, &st.floorplan);
             return;
         };
         plan(ui, st, &layout, &data);

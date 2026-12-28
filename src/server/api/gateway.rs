@@ -437,7 +437,11 @@ fn lease_file(secs: &[Section]) -> Option<String> {
 
 /// `known`: the list is complete; else the page must not call it empty.
 fn upnp_status(h: &Host) -> Value {
-    let Ok(secs) = sections(h, "upnpd") else { return json!({"known": false, "enabled": null, "leases": []}) };
+    let Ok(secs) = sections(h, "upnpd") else {
+        // without miniupnpd there is nothing to list, which is not the same as a failed read
+        let absent = !h.root.join("etc/config/upnpd").exists();
+        return json!({"known": absent, "enabled": absent.then_some(false), "leases": []});
+    };
     let enabled = secs.iter().any(|s| s.id == "config" && s.get("enabled") == "1");
     let mut known = false;
     let mut leases = Vec::new();
