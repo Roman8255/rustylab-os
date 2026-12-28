@@ -117,6 +117,11 @@ impl AgentBuilder {
     pub fn max_idle_connections(self, n: usize) -> Self {
         AgentBuilder { config: self.config.max_idle_connections(n).max_idle_connections_per_host(n), ..self }
     }
+    /// Through this HTTP proxy, for the autopilot's probes of one exit.
+    pub fn proxy(self, url: &str) -> Result<Self, String> {
+        let proxy = ureq::Proxy::new(url).map_err(|_| "bad proxy address".to_string())?;
+        Ok(AgentBuilder { config: self.config.proxy(Some(proxy)), ..self })
+    }
     /// Connect only to these addresses, whatever a URL says.
     pub fn only(self, ips: Vec<IpAddr>) -> Self {
         AgentBuilder { only: Some(ips), ..self }

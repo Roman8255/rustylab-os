@@ -11,7 +11,7 @@
 //! * `POST /api/proxy/mode` `{"mode", "token"}`, `/select` `{"group","name"}`,
 //!   `/delay` `{"group"?}`, `/close` `{"id"}` or `{"all":true,"token"}`, `/rules` `{}`
 
-use super::{autopilot, lock, proxy_traffic as traffic, unavailable, Answer, Cache};
+use super::{autopilot, lock, proxy_direct as direct, proxy_traffic as traffic, unavailable, Answer, Cache};
 use crate::http;
 use crate::server::http::{parse_query, Reply};
 use crate::server::Shared;
@@ -38,6 +38,7 @@ pub(super) struct State {
     rules: Cache<Option<u64>>,
     job: Mutex<Job>,
     pub(super) sampled: Mutex<traffic::Sampler>,
+    direct: Mutex<direct::Direct>,
     pub(super) autopilot: Mutex<autopilot::Engine>,
 }
 
@@ -54,6 +55,11 @@ struct Job {
     running: bool,
     done: u64,
     failed: u64,
+}
+
+/// Something about the core was changed: the next status is read again.
+pub(super) fn changed(sh: &Shared) {
+    sh.api.proxy.changed();
 }
 
 pub(super) fn now() -> u64 {
@@ -369,13 +375,36 @@ fn start_job(sh: &Arc<Shared>, kind: &'static str, work: impl FnOnce(&Shared) ->
     started
 }
 
-/// One look at the connections. `false`: the core did not answer.
+/// The global IPv6 prefixes of the home, as the LAN bridge has them.
+fn lan6(sh: &Shared) -> Vec<std::net::Ipv6Addr> {
+    let out = sh.host.runner.run_limited("ip", &["-6", "-o", "addr", "show", "dev", "br-lan"], Duration::from_secs(5), 4096).unwrap_or_default();
+    out.split_whitespace().filter_map(|w| w.split('/').next()?.parse().ok()).collect()
+}
+
+/// The device ends of the connections the core lists.
+fn carried(answer: Option<&Value>) -> std::collections::HashSet<direct::End> {
+    answer.and_then(|a| a["connections"].as_array()).into_iter().flatten()
+        .filter_map(|c| {
+            let m = &c["metadata"];
+            let port = m["sourcePort"].as_str().and_then(|p| p.parse().ok()).or_else(|| m["sourcePort"].as_u64().and_then(|p| u16::try_from(p).ok()))?;
+            Some((m["sourceIP"].as_str()?.parse().ok()?, port))
+        })
+        .collect()
+}
+
+/// One look at the connections. `false`: neither the core nor the kernel's table told anything.
 pub(super) fn sample(sh: &Shared) -> bool {
     let answer = Mihomo::find(sh).and_then(|m| m.get("/connections").ok());
     let mut s = lock(&sh.api.proxy.sampled);
     s.restore(&sh.host, now());
     let ok = answer.is_some();
     s.take(answer.as_ref(), now());
+    let table = super::conntrack(sh);
+    let past = lock(&sh.api.proxy.direct).take(table.as_deref(), &carried(answer.as_ref()), &lan6(sh));
+    let ok = ok || past.is_some();
+    if let Some(deltas) = past {
+        s.past(&deltas, now());
+    }
     s.store(&sh.host, now());
     ok
 }
@@ -383,6 +412,7 @@ pub(super) fn sample(sh: &Shared) -> bool {
 /// Counts the traffic.
 pub(in crate::server) fn watch(sh: &Arc<Shared>) {
     let mut wait = EVERY;
+    super::nikki::restore_names(&sh.host);
     loop {
         std::thread::sleep(wait);
         wait = if sample(sh) { EVERY } else { AGAIN };
