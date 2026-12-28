@@ -9,6 +9,9 @@
 
 pub(super) mod autopilot;
 pub(super) mod docker;
+mod dns;
+pub(super) mod events;
+mod gateway;
 pub(super) mod proxy;
 mod proxy_traffic;
 mod network;
@@ -68,11 +71,17 @@ pub(super) fn conntrack(sh: &Shared) -> Option<String> {
 }
 
 pub(super) fn get(sh: &Arc<Shared>, path: &str, query: &str) -> Option<Answer> {
+    if let Some(a) = gateway::get(sh, path).or_else(|| dns::get(sh, path)).or_else(|| events::get(sh, path)) {
+        return Some(a);
+    }
     network::get(sh, path).or_else(|| system::get(sh, path, query)).or_else(|| safety::get(sh, path)).or_else(|| docker::get(sh, path, query)).or_else(|| proxy::get(sh, path, query)).or_else(|| autopilot::get(sh, path))
 }
 
 /// `from`: who asks, for `server::safety::Tokens::consume`.
 pub(super) fn post(sh: &Arc<Shared>, path: &str, body: &Value, from: std::net::IpAddr) -> Option<Result<(), String>> {
+    if let Some(r) = gateway::post(sh, path, body, from).or_else(|| dns::post(sh, path, body, from)).or_else(|| events::post(sh, path, body)) {
+        return Some(r);
+    }
     system::post(sh, path, body).or_else(|| safety::post(sh, path, body)).or_else(|| docker::post(sh, path, body, from)).or_else(|| proxy::post(sh, path, body, from)).or_else(|| autopilot::post(sh, path, body, from))
 }
 

@@ -228,6 +228,8 @@ pub fn start(host: Host, password: String, listen: &str) -> Result<(SocketAddr, 
     background(move || api::proxy::watch(&proxied))?;
     let piloted = sh.clone();
     background(move || api::autopilot::watch(&piloted))?;
+    let events = sh.clone();
+    background(move || api::events::watch(&events))?;
     let measuring = sh.clone();
     background(move || measuring.measure_on())?;
     let shared = sh.clone();
