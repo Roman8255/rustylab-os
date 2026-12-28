@@ -39,6 +39,8 @@ pub struct Shown<'a> {
     pub trace: &'a Trace,
     /// Already translated.
     pub error: Option<String>,
+    /// Said quietly in the same place: something is not set up, nothing failed.
+    pub missing: Option<String>,
     pub ready: bool,
     pub stoppable: bool,
     /// Named under a finished test that has no curve.
@@ -86,10 +88,10 @@ fn readout(ui: &mut Ui, s: &Shown) {
         }));
     }
     let y = if s.run == Run::Idle { r.center().y } else { r.top() + 68.0 };
-    match &s.error {
-        Some(e) => {
-            let galley = painter.layout(e.clone(), FontId::proportional(13.0), p.bad, r.width());
-            painter.galley(pos2(c - galley.size().x / 2.0, y - galley.size().y / 2.0), galley, p.bad);
+    match s.error.as_ref().map(|e| (e, p.bad)).or(s.missing.as_ref().map(|m| (m, p.ink2))) {
+        Some((e, color)) => {
+            let galley = painter.layout(e.clone(), FontId::proportional(13.0), color, r.width());
+            painter.galley(pos2(c - galley.size().x / 2.0, y - galley.size().y / 2.0), galley, color);
         }
         None => {
             text(pos2(c, y), line.join("    "), 11.5, p.ink3);

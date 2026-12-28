@@ -125,7 +125,7 @@ fn wan(ui: &mut Ui, sim: &Sim, st: &mut State) {
         (_, true) => st.title().to_string(),
         _ => tr("Router"),
     };
-    let shown = hero::Shown { stops: &hero::WAN_STOPS, run, down, up, latency, jitter: None, trace: &st.speed_trace, error, ready: true, stoppable: false, target: "speed.cloudflare.com" };
+    let shown = hero::Shown { stops: &hero::WAN_STOPS, run, down, up, latency, jitter: None, trace: &st.speed_trace, error, missing: None, ready: true, stoppable: false, target: "speed.cloudflare.com" };
     if hero::show(ui, &shown) == Some(hero::Press::Start) { st.speed_start = true; }
     if running { ui.ctx().request_repaint(); }
     hero::route(ui, (Icon::Globe, &tr("Internet"), &internet_address(sim, st)), (Icon::Disk, "speed.cloudflare.com", &runner), false);

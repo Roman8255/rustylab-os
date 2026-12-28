@@ -88,14 +88,14 @@ pub fn lan(ui: &mut Ui, sim: &Sim, st: &mut State) {
     }
     let error = match &lan.result {
         Some(Err(e)) => Some(crate::pages::messages::error(e)),
-        _ if !st.agent.is_on() => Some(tr("Set the router agent's address in Settings.")),
         _ => None,
     };
+    let missing = (!st.agent.is_on()).then(|| tr("Set the router agent's address in Settings."));
     let name = st.title().to_string();
     let model = sim.real.as_ref().map(|r| r.snap.model.clone()).filter(|m| !m.is_empty()).unwrap_or_else(|| "LAN".into());
     let target = st.agent.target();
     let r = result.unwrap_or_default();
-    let shown = Shown { stops: &hero::LAN_STOPS, run, down: r.down, up: r.up, latency: r.latency, jitter: r.jitter, trace: &lan.trace, error, ready: target.is_some(), stoppable: true, target: &name };
+    let shown = Shown { stops: &hero::LAN_STOPS, run, down: r.down, up: r.up, latency: r.latency, jitter: r.jitter, trace: &lan.trace, error, missing, ready: target.is_some(), stoppable: true, target: &name };
     match hero::show(ui, &shown) {
         Some(Press::Stop) => {
             st.speed_page.lan.stop.store(true, Ordering::Relaxed);
@@ -121,7 +121,7 @@ pub fn lan(ui: &mut Ui, sim: &Sim, st: &mut State) {
 /// The stage of a proxy test that cannot run: why, and what the router does know.
 fn no_proxy(ui: &mut Ui, sim: &Sim, st: &State, why: String) {
     let trace = Trace::default();
-    let shown = Shown { stops: &hero::WAN_STOPS, run: Run::Idle, down: None, up: None, latency: None, jitter: None, trace: &trace, error: Some(why), ready: false, stoppable: false, target: "" };
+    let shown = Shown { stops: &hero::WAN_STOPS, run: Run::Idle, down: None, up: None, latency: None, jitter: None, trace: &trace, error: None, missing: Some(why), ready: false, stoppable: false, target: "" };
     hero::show(ui, &shown);
     hero::route(ui, (Icon::Globe, &tr("Internet"), &internet_address(sim, st)), (Icon::Disk, &tr("No node available"), &tr("Proxy")), false);
     ui.add_space(14.0);
@@ -186,7 +186,7 @@ pub fn proxy(ui: &mut Ui, sim: &Sim, st: &mut State) {
     let ready = running.is_none() && !view.node.is_empty();
     // the node the numbers belong to, which is not always the one chosen for the next test
     let tested = v["node"].as_str().unwrap_or("");
-    let shown = Shown { stops: &hero::WAN_STOPS, run, down: number("down"), up: number("up"), latency: number("latency"), jitter: None, trace: &view.trace, error, ready, stoppable: false, target: tested };
+    let shown = Shown { stops: &hero::WAN_STOPS, run, down: number("down"), up: number("up"), latency: number("latency"), jitter: None, trace: &view.trace, error, missing: None, ready, stoppable: false, target: tested };
     if hero::show(ui, &shown) == Some(Press::Start) {
         view.error = None;
         view.trace = Default::default();
