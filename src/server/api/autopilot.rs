@@ -139,13 +139,15 @@ impl Engine {
     }
 
     /// The user chose a node by hand.
-    pub fn chosen(&mut self, group: &str, name: &str, now: u64) {
+    pub fn chosen(&mut self, host: &Host, group: &str, name: &str, now: u64) {
+        self.load(host);
         self.round += 1;
         if let Some(lane) = self.lanes.get_mut(group) {
             let from = std::mem::replace(&mut lane.now, name.to_string());
             lane.overridden = true;
             lane.managed = Some(name.to_string());
             self.event(now, "override", group, &from, name, "chosen by hand", false);
+            self.save(host);
         }
     }
 
@@ -238,7 +240,7 @@ fn config(host: &Host) -> Option<Config> {
 /// Checks the configured groups when it is time to.
 pub(super) fn tick(sh: &Arc<Shared>, now: u64) {
     let Some(cfg) = config(&sh.host) else { return };
-    let (round, probe_now) = {
+    let mut round = {
         let mut e = lock(&sh.api.proxy.autopilot);
         e.load(&sh.host);
         let forced = std::mem::take(&mut e.probe_now);
@@ -246,7 +248,7 @@ pub(super) fn tick(sh: &Arc<Shared>, now: u64) {
             return;
         }
         e.checked = now;
-        (e.round, forced)
+        e.round
     };
     let Some(core) = Mihomo::find(sh) else { return };
     let Ok(proxies) = core.get("/proxies") else { return };
@@ -273,8 +275,8 @@ pub(super) fn tick(sh: &Arc<Shared>, now: u64) {
             }
         }
         let mut e = lock(&sh.api.proxy.autopilot);
-        // the user changed something while the probes ran
-        if e.round != round && !probe_now {
+        // the user, or another check, changed something while the probes ran
+        if e.round != round {
             return;
         }
         let before = e.events.front().cloned();
@@ -282,6 +284,9 @@ pub(super) fn tick(sh: &Arc<Shared>, now: u64) {
             // asked while holding the lock, so that a change by the user cannot slip in between
             let ok = core.select(group, &to).is_ok();
             e.switched(group, &current, &to, ok, now);
+            // a check running beside this one has read the group before the switch
+            e.round += 1;
+            round = e.round;
             sh.api.proxy.changed();
         }
         if e.events.front() != before.as_ref() {
