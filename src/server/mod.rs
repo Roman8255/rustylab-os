@@ -224,6 +224,8 @@ pub fn start(host: Host, password: String, listen: &str) -> Result<(SocketAddr, 
     })?;
     let containers = sh.clone();
     background(move || api::docker::watch(&containers))?;
+    let devices = sh.clone();
+    background(move || api::watch_devices(&devices))?;
     let measuring = sh.clone();
     background(move || measuring.measure_on())?;
     let shared = sh.clone();
