@@ -110,6 +110,11 @@ impl Shared {
         self.history.lock().unwrap().json(now)
     }
 
+    pub(super) fn wan_json(&self, query: &str) -> Value {
+        let secs = query.split('&').find_map(|p| p.strip_prefix("secs=")?.parse().ok()).unwrap_or(3600);
+        self.wan.lock().unwrap().json(self.uptime(), wall(), secs)
+    }
+
     fn record(&self, counters: Option<(u64, u64)>) {
         let (link, now) = (history::link(&self.host), self.uptime());
         let mut log = self.history.lock().unwrap();
@@ -138,6 +143,16 @@ impl Shared {
             }
             _ => None,
         };
+        {
+            let now = self.uptime();
+            let mut wan = self.wan.lock().unwrap();
+            wan.add(now, rate);
+            wan.save(&self.host, now, wall(), self.booted.0.map(|_| self.booted.1.as_str()));
+        }
+        // a new start of the agent: the light page's chart goes on where it was
+        if s.hist.is_empty() && s.last.is_none() {
+            s.hist = self.wan.lock().unwrap().recent(self.uptime(), MAX_HISTORY as u64).into();
+        }
         s.cpu = s.ticks.zip(ticks).and_then(|(before, now)| metrics::cpu_percent(before, now));
         s.ticks = ticks;
         let first = s.hist.is_empty() && s.last.is_none() && counters.is_some();
@@ -253,4 +268,9 @@ impl Shared {
             "containers": containers_json(s.containers.as_deref()),
         })
     }
+}
+
+/// Seconds since 1970 by the router's clock, which may not be set yet.
+fn wall() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
