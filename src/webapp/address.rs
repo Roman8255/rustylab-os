@@ -12,6 +12,11 @@ pub struct Address {
     listening: bool,
 }
 
+/// The name of the machine that handed out the page.
+pub fn hostname() -> Option<String> {
+    web_sys::window()?.location().hostname().ok().filter(|h| !h.is_empty())
+}
+
 fn here() -> Option<(String, String)> {
     let location = web_sys::window()?.location();
     Some((location.pathname().ok()?, location.search().ok()?))

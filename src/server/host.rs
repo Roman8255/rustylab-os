@@ -27,6 +27,10 @@ pub trait Runner: Send + Sync {
     fn detach(&self, cmd: &str, args: &[&str]) -> Result<(), String> {
         self.run(cmd, args).map(|_| ())
     }
+    /// Standard output and error output of a program, each cut to its last `max` bytes. For logs.
+    fn run_both(&self, cmd: &str, args: &[&str], time: Duration, max: u64) -> Result<(String, String), String> {
+        self.run_limited(cmd, args, time, max).map(|out| (out, String::new()))
+    }
 }
 
 pub struct SysRunner;
@@ -84,6 +88,48 @@ impl Runner for SysRunner {
             Err(if err.is_empty() { format!("{cmd} exited with {status}") } else { err })
         }
     }
+
+    fn run_both(&self, cmd: &str, args: &[&str], time: Duration, max: u64) -> Result<(String, String), String> {
+        let until = Instant::now() + time;
+        let mut child = Command::new(cmd).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("{cmd}: {e}"))?;
+        let (out, err) = (tail(child.stdout.take(), max as usize), tail(child.stderr.take(), max as usize));
+        let status = loop {
+            match child.try_wait().map_err(|e| format!("{cmd}: {e}"))? {
+                Some(status) => break status,
+                None if Instant::now() >= until => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!("{cmd} did not finish in time"));
+                }
+                None => std::thread::sleep(Duration::from_millis(5)),
+            }
+        };
+        if !status.success() {
+            return Err(format!("{cmd} exited with {status}"));
+        }
+        let read = |r: Receiver<Vec<u8>>| r.recv_timeout(Duration::from_secs(2)).map(|t| String::from_utf8_lossy(&t).into_owned()).map_err(|_| format!("the answer of {cmd} could not be read"));
+        Ok((read(out)?, read(err)?))
+    }
+}
+
+/// Reads a pipe to its end and hands over its last `max` bytes.
+fn tail(pipe: Option<impl Read + Send + 'static>, max: usize) -> Receiver<Vec<u8>> {
+    let (send, receive) = channel();
+    let read = move || {
+        let (mut kept, mut chunk) = (Vec::new(), [0u8; 8192]);
+        if let Some(mut pipe) = pipe {
+            while let Ok(n @ 1..) = pipe.read(&mut chunk) {
+                kept.extend_from_slice(chunk.get(..n).unwrap_or_default());
+                if kept.len() > max.saturating_mul(2) {
+                    kept.drain(..kept.len() - max);
+                }
+            }
+        }
+        kept.drain(..kept.len().saturating_sub(max));
+        let _ = send.send(kept);
+    };
+    let _ = std::thread::Builder::new().spawn(read);
+    receive
 }
 
 /// Reads a pipe to its end and hands over at most `max` + 1 bytes of it.
@@ -285,6 +331,14 @@ impl Host {
     pub fn docker(&self, name: &str, action: &str) -> Result<(), String> {
         if !valid_container(name) || !["start", "stop", "restart"].contains(&action) {
             return Err("bad container request".into());
+        }
+        if action != "start" {
+            // `name` may be an id: ask Docker what the container is called
+            let shown = self.runner.run("docker", &["inspect", "--type", "container", "--format", "{{.Name}}", name])?;
+            let called = shown.trim().trim_start_matches('/');
+            if openwrt::protection(if called.is_empty() { name } else { called }) == "locked" {
+                return Err("The management entry is protected.".into());
+            }
         }
         self.runner.run("docker", &[action, name]).map(|_| ())
     }

@@ -222,6 +222,8 @@ pub fn start(host: Host, password: String, listen: &str) -> Result<(SocketAddr, 
         std::thread::sleep(Duration::from_secs(5));
         slow.refresh(true);
     })?;
+    let containers = sh.clone();
+    background(move || api::docker::watch(&containers))?;
     let measuring = sh.clone();
     background(move || measuring.measure_on())?;
     let shared = sh.clone();
