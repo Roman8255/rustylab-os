@@ -3,12 +3,17 @@
 #   deploy/openwrt/install.sh root@192.168.1.1 dist                       the fitting package from a folder
 #   deploy/openwrt/install.sh root@192.168.1.1 dist/rustylab-agent_….ipk  this package
 #   deploy/openwrt/install.sh root@192.168.1.1 dist/rustylab-os           only the static program (no package)
+# The browser console goes with it: the package rustylab-web of the same version from the same folder,
+# or for the program alone the folder "web" beside it. RUSTYLAB_WEB=no keeps a small router with the
+# agent alone and removes a console that is there.
 # A password as third argument, or in RUSTYLAB_PASSWORD, is set as the password of the console.
 set -eu
 HOST="${1:?router, e.g. root@192.168.1.1}"
 FILE="${2:?package, folder with packages, or the built rustylab-os file}"
 PASS="${3:-${RUSTYLAB_PASSWORD:-}}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
+WEB="${RUSTYLAB_WEB:-yes}"
+case "$WEB" in yes|no) ;; *) echo "RUSTYLAB_WEB is yes or no." >&2; exit 1 ;; esac
 case "$PASS" in
   *'
 '*) echo "The password must be one line." >&2; exit 1 ;;
@@ -28,8 +33,9 @@ trap 'exit 1' INT TERM
 INFO="$(on_router '. /etc/openwrt_release
   if command -v apk >/dev/null; then m=apk; else m=ipk; fi
   if [ -s /lib/apk/packages/rustylab-agent.list ] || [ -s /usr/lib/opkg/info/rustylab-agent.list ]; then p=yes; else p=no; fi
-  echo "$DISTRIB_ARCH $m $p $(uname -m)"' </dev/null)"
-read -r ARCH KIND PACKAGED MACHINE <<EOF
+  if [ -s /lib/apk/packages/rustylab-web.list ] || [ -s /usr/lib/opkg/info/rustylab-web.list ]; then w=yes; else w=no; fi
+  echo "$DISTRIB_ARCH $m $p $w $(uname -m)"' </dev/null)"
+read -r ARCH KIND PACKAGED WEBPKG MACHINE <<EOF
 $INFO
 EOF
 [ -n "${MACHINE:-}" ] || { echo "$HOST does not look like an OpenWrt router." >&2; exit 1; }
@@ -51,9 +57,35 @@ case "$FILE" in
       *_"$ARCH.$KIND") ;;
       *) echo "This router needs a package that ends in _$ARCH.$KIND" >&2; exit 1 ;;
     esac
-    if [ "$KIND" = apk ]; then add="apk add --allow-untrusted"; else add="opkg install"; fi
-    echo "Installing $(basename "$FILE")"
-    on_router "f=/tmp/rustylab-agent.$KIND; cat > \$f && $add \$f; r=\$?; rm -f \$f; exit \$r" < "$FILE"
+    if [ "$KIND" = apk ]; then add="apk add --allow-untrusted"; del="apk del"; all=noarch; else add="opkg install"; del="opkg remove"; all=all; fi
+    # the console of the same version as the agent, never just the newest one
+    version="$(basename "$FILE")"
+    version="${version#rustylab-agent_}"
+    version="${version%_"$ARCH.$KIND"}"
+    web="$(dirname "$FILE")/rustylab-web_${version}_$all.$KIND"
+    if [ "$WEB" = no ]; then
+      web=
+    elif [ ! -f "$web" ]; then
+      [ "$WEBPKG" = no ] || {
+        echo "The browser console is installed on this router, but there is no $web" >&2
+        echo "Build it (scripts/package-openwrt.sh), or remove the console with RUSTYLAB_WEB=no." >&2
+        exit 1
+      }
+      echo "No $(basename "$web"): installing the agent without the browser console."
+      web=
+    fi
+    if [ "$WEB" = no ] && [ "$WEBPKG" = yes ]; then
+      echo "Removing the browser console"
+      on_router "$del rustylab-web" </dev/null
+    fi
+    second=
+    if [ -n "$web" ]; then
+      second="/tmp/rustylab-web.$KIND"
+      on_router "cat > $second" < "$web"
+    fi
+    echo "Installing $(basename "$FILE")${web:+ and $(basename "$web")}"
+    # in one command: the package manager must not see one version without the other
+    on_router "f=/tmp/rustylab-agent.$KIND; cat > \$f && $add \$f $second; r=\$?; rm -f \$f $second; exit \$r" < "$FILE"
     ;;
   *)
     [ "$PACKAGED" = no ] || { echo "The package is installed on this router. Upgrade it with a package: scripts/package-openwrt.sh" >&2; exit 1; }
@@ -74,21 +106,38 @@ case "$FILE" in
     find "$stage" -type f -exec chmod 644 {} +
     chmod 600 "$stage/etc/config/rustylab"
     chmod 755 "$stage/usr/bin/rustylab-os" "$stage/etc/init.d/rustylab-agent" "$stage/usr/libexec/rpcd/rustylab"
+    webdir="$(dirname "$FILE")/web"
+    if [ "$WEB" = yes ]; then
+      for f in index.html boot.js app.js.gz app.wasm.gz; do [ -f "$webdir/$f" ] || WEB=no; done
+      [ "$WEB" = yes ] || echo "No browser console in $webdir (scripts/build-web.sh $webdir makes it): installing the agent without it."
+    fi
+    if [ "$WEB" = yes ]; then
+      echo "With the browser console from $webdir"
+      mkdir -p "$stage/usr/share/rustylab/web"
+      for f in index.html boot.js app.js.gz app.wasm.gz; do
+        cp "$webdir/$f" "$stage/usr/share/rustylab/web/$f"
+        chmod 644 "$stage/usr/share/rustylab/web/$f"
+      done
+    fi
     # Everything is copied beside first and then moved: a running program cannot be written over,
     # and a broken connection leaves the old files whole.
     # shellcheck disable=SC2016 # runs on the router
     COPYFILE_DISABLE=1 tar --format ustar -C "$stage" -cf - . | on_router '
       set -e
       new=/etc/.rustylab-new
-      rm -rf "$new"; mkdir -m 700 "$new"
+      # an old console does not fit the new program, and its room is needed
+      rm -rf "$new" /usr/share/rustylab/web
+      mkdir -m 700 "$new"
       tar -xf - -C "$new"
       chown -R 0:0 "$new"
       [ ! -f /etc/config/rustylab ] || rm "$new/etc/config/rustylab"
       cd "$new"
-      find . -type f | while read -r f; do
+      page=./usr/share/rustylab/web/index.html
+      find . -type f ! -path "$page" | while read -r f; do
         mkdir -p "/$(dirname "$f")"
         mv -f "$f" "/$f"
       done
+      [ ! -f "$page" ] || mv -f "$page" "/$page"
       cd /
       rm -rf "$new" /tmp/luci-indexcache /tmp/luci-indexcache.* /tmp/luci-modulecache
       sh /etc/uci-defaults/90-rustylab && rm -f /etc/uci-defaults/90-rustylab

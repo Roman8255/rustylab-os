@@ -1,6 +1,7 @@
 #!/bin/sh
 # Tests the OpenWrt packages and the installer in real OpenWrt systems (Docker): install, password,
-# upgrade, backup, removal. Needs a built static agent for this computer's processor.
+# upgrade, backup, removal, without and with the browser console. Needs a built static agent for this
+# computer's processor. The console is built here (scripts/build-web.sh); WEB=folder takes a built one.
 #   scripts/e2e-package.sh [static program] [OpenWrt version...]
 # Publishes no ports; the containers get no rights beyond their own network.
 . "$(dirname "$0")/common.sh"
@@ -18,12 +19,21 @@ if [ -z "$BIN" ]; then
 fi
 
 DIR="$RUN_DIR/e2e-package"
-rm -rf "$DIR" && mkdir -p "$DIR/pkg" "$DIR/shim"
+rm -rf "$DIR" && mkdir -p "$DIR/pkg" "$DIR/shim" "$DIR/web" "$DIR/web2"
+if [ -z "${WEB:-}" ]; then
+  scripts/build-web.sh "$DIR/web"
+else
+  for f in index.html boot.js app.js.gz app.wasm.gz; do cp "$WEB/$f" "$DIR/web/$f"; done
+fi
+# the console of the second version differs, so that a mixed set shows
+cp "$DIR"/web/* "$DIR/web2/"
+echo '// second version' >> "$DIR/web2/boot.js"
+sed 's/?v=[0-9a-f]*/?v=e2e2/' "$DIR/web/index.html" > "$DIR/web2/index.html"
 cp "$BIN" "$DIR/pkg/old-program"
 # the second version has another program: one more byte at the end, which it does not mind
 { cat "$BIN"; echo; } > "$DIR/newer"
-ARCHS="$ARCH" OUT="$DIR/pkg" scripts/package-openwrt.sh "$FAMILY" "$BIN"
-ARCHS="$ARCH" OUT="$DIR/pkg" PACKAGE_RELEASE=2 scripts/package-openwrt.sh "$FAMILY" "$DIR/newer"
+ARCHS="$ARCH" OUT="$DIR/pkg" WEB="$DIR/web" scripts/package-openwrt.sh "$FAMILY" "$BIN"
+ARCHS="$ARCH" OUT="$DIR/pkg" WEB="$DIR/web2" PACKAGE_RELEASE=2 scripts/package-openwrt.sh "$FAMILY" "$DIR/newer"
 cp docker/package-test-old.init "$DIR/pkg/old.init"
 
 # "ssh" for install.sh: runs the command in the container named as host instead
@@ -51,11 +61,22 @@ installer() {
   box="$1"
   install() { PATH="$DIR/shim:$PATH" deploy/openwrt/install.sh "root@$box" "$@"; }
   value() { in_box "$box" 'echo "$(uci get rustylab.agent.port) $(cat /etc/rustylab/password) $(ls -l /etc/rustylab/password | cut -c1-10)"'; }
-  # the program alone, over the running one
-  install "$DIR/newer" || return 1
+  # files <folder> : the console on the box is exactly the one of that folder
+  files() { for f in index.html boot.js app.js.gz app.wasm.gz; do docker exec "$box" cat "/usr/share/rustylab/web/$f" | cmp -s - "$1/$f" || return 1; done; }
+  no_console() { in_box "$box" '[ -z "$(ls /usr/share/rustylab/web 2>/dev/null)" ]'; }
+  has_web_package() { in_box "$box" 'ls /lib/apk/packages/rustylab-web.list /usr/lib/opkg/info/rustylab-web.list 2>/dev/null | grep -q .'; }
+  # the program alone, over the running one; without the console first, then with it
+  RUSTYLAB_WEB=no install "$DIR/newer" || return 1
   [ "$(value)" = '4190 e2e "only" $pass -rw-------' ] || { echo "FAIL: install.sh lost settings: $(value)"; return 1; }
   in_box "$box" 'sleep 1; [ "$(readlink /proc/$(pgrep -f "^/usr/bin/rustylab-os --serve")/exe)" = /usr/bin/rustylab-os ] && [ ! -e /etc/rustylab/agent.env ]' ||
     { echo "FAIL: install.sh did not start the new program"; return 1; }
+  no_console || { echo "FAIL: install.sh put a console on a router that wants none"; return 1; }
+  install "$DIR/newer" || return 1
+  files "$DIR/web" || { echo "FAIL: install.sh did not copy the console beside the program"; return 1; }
+  RUSTYLAB_WEB=no install "$DIR/newer" || return 1
+  no_console || { echo "FAIL: install.sh left the old console"; return 1; }
+  # left unowned, for the package to take over
+  install "$DIR/newer" || return 1
   # the fitting package from a folder, with a new password that has quotes
   # (the newer of the two versions there)
   install "$DIR/pkg" "it's \"new\" \\ 1" > "$DIR/$version.install" || { cat "$DIR/$version.install"; return 1; }
@@ -63,7 +84,16 @@ installer() {
   [ "$(value)" = "4190 it's \"new\" \\ 1 -rw-------" ] || { echo "FAIL: install.sh with a package: $(value)"; return 1; }
   in_box "$box" 'ls /lib/apk/packages/rustylab-agent.list /usr/lib/opkg/info/rustylab-agent.list 2>/dev/null | grep -q .' || { echo "FAIL: not installed as a package"; return 1; }
   ! install "$DIR/newer" 2>/dev/null || { echo "FAIL: install.sh wrote over a package"; return 1; }
-  echo "ok: install.sh keeps settings, with the program alone and with the package"
+  has_web_package && files "$DIR/web2" || { echo "FAIL: install.sh did not install the console of the same version"; return 1; }
+  RUSTYLAB_WEB=no install "$DIR/pkg" || return 1
+  ! has_web_package && no_console || { echo "FAIL: RUSTYLAB_WEB=no did not remove the console"; return 1; }
+  install "$DIR/pkg" || return 1
+  has_web_package && files "$DIR/web2" || { echo "FAIL: install.sh did not bring the console back"; return 1; }
+  # a new agent without its console: refused while one is installed
+  mkdir -p "$DIR/$version.bare" && cp "$DIR"/pkg/rustylab-agent_* "$DIR/$version.bare/"
+  ! install "$DIR/$version.bare" 2>/dev/null || { echo "FAIL: install.sh upgraded the agent without its console"; return 1; }
+  [ "$(value)" = "4190 it's \"new\" \\ 1 -rw-------" ] || { echo "FAIL: install.sh lost settings: $(value)"; return 1; }
+  echo "ok: install.sh keeps settings and a matching console, with the program alone and with the packages"
 }
 
 run() {
