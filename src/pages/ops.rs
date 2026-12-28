@@ -55,7 +55,8 @@ fn source(ui: &mut Ui, st: &mut State, (icon, name): (Icon, &str), path: &str, s
     }
     let v = ask_agent(ui, st, path)?;
     if v["available"] == false {
-        kit::unavailable(ui, icon, name, &tr(v["reason"].as_str().unwrap_or("Nothing to show here yet")), &[]);
+        let known = super::settings_net::known_facts(st);
+        kit::unavailable(ui, icon, name, &tr(v["reason"].as_str().unwrap_or("Nothing to show here yet")), &known);
         return None;
     }
     Some(v)

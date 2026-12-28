@@ -225,7 +225,7 @@ fn missing(ui: &mut Ui, st: &mut State, icon: Icon, name: &str, why: &str) {
 }
 
 /// What the router tells about itself and its network, whatever else it lacks.
-fn known_facts(st: &mut State) -> Vec<(&'static str, String)> {
+pub(super) fn known_facts(st: &mut State) -> Vec<(&'static str, String)> {
     let mut facts = Vec::new();
     if let Ok(v) = ask(st, "/api/status") {
         for (label, key) in [("Router", "model"), ("Firmware", "release")] {
@@ -258,8 +258,9 @@ fn named(ui: &mut Ui, main: &str, detail: &str, end: impl FnOnce(&mut Ui)) {
     let p = pal(ui);
     entry(ui, 54.0, |ui| {
         line(ui, raw(main, 13.0, p.ink).strong());
-        // the plain font has no arrow
-        line(ui, mono(detail, 11.5, p.ink3));
+        // only the monospace font has the arrow
+        let detail = if detail.contains('→') { mono(detail, 11.5, p.ink3) } else { raw(detail, 12.0, p.ink3) };
+        line(ui, detail);
     }, end);
 }
 
