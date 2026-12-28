@@ -63,7 +63,8 @@ pub(super) fn get(sh: &Arc<Shared>, path: &str, query: &str) -> Option<Answer> {
     network::get(sh, path).or_else(|| system::get(sh, path, query)).or_else(|| safety::get(sh, path))
 }
 
-pub(super) fn post(sh: &Arc<Shared>, path: &str, body: &Value) -> Option<Result<(), String>> {
+/// `from`: who asks, for `server::safety::Tokens::consume`.
+pub(super) fn post(sh: &Arc<Shared>, path: &str, body: &Value, _from: std::net::IpAddr) -> Option<Result<(), String>> {
     system::post(sh, path, body).or_else(|| safety::post(sh, path, body))
 }
 

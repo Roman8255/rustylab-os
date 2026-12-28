@@ -349,24 +349,27 @@ pub fn stage_uci(host: &Host, file: &str, commands: &[(&str, &str)]) -> Result<E
         return Err("bad settings change".into());
     }
     let (before, _) = read_config(host, file)?;
+    // a name of our own: under the live one `uci` would mix in unsaved changes of others
+    const COPY: &str = "rustylabstage";
     let stage = host.root.join("tmp").join(format!("rustylab-stage-{}", random_id()?));
-    let result = staged(host, &stage, file, &before, commands);
+    let result = staged(host, &stage, COPY, file, &before, commands);
     let _ = std::fs::remove_dir_all(&stage);
     Ok(Edit { file: file.into(), after: result?, before })
 }
 
-fn staged(host: &Host, stage: &Path, file: &str, before: &str, commands: &[(&str, &str)]) -> Result<String, Error> {
+fn staged(host: &Host, stage: &Path, copy_name: &str, file: &str, before: &str, commands: &[(&str, &str)]) -> Result<String, Error> {
     let (conf, delta) = (stage.join("conf"), stage.join("delta"));
     for d in [&conf, &delta] {
         std::fs::create_dir_all(d).map_err(other("make a work folder"))?;
     }
     #[cfg(unix)]
     std::fs::set_permissions(stage, std::os::unix::fs::PermissionsExt::from_mode(0o700)).map_err(other("protect the work folder"))?;
-    let copy = conf.join(file);
+    let copy = conf.join(copy_name);
     replace(&copy, before.as_bytes(), 0o600).map_err(other("copy the settings"))?;
     let (c, t) = (conf.to_string_lossy(), delta.to_string_lossy());
-    for (op, arg) in commands.iter().copied().chain([("commit", file)]) {
-        host.runner.run("uci", &["-c", &c, "-t", &t, op, arg]).map_err(|_| Error::Other(format!("uci did not take the change of {file}")))?;
+    let renamed = commands.iter().map(|(op, arg)| (*op, format!("{copy_name}{}", arg.strip_prefix(file).unwrap_or(arg))));
+    for (op, arg) in renamed.chain([("commit", copy_name.to_string())]) {
+        host.runner.run("uci", &["-c", &c, "-t", &t, op, &arg]).map_err(|_| Error::Other(format!("uci did not take the change of {file}")))?;
     }
     std::fs::read_to_string(&copy).map_err(other("read the new settings"))
 }
@@ -475,18 +478,21 @@ fn change(host: &Host, j: &mut Journal) -> Result<(), Error> {
 /// our own, so it neither waits nor gives up.
 fn restore(host: &Host, j: &mut Journal, asked: bool) -> Result<(), Error> {
     let now = clock(host);
-    // all files first: with one changed elsewhere none is touched
-    for f in &j.files {
-        let (live, _) = read_config(host, &f.name)?;
-        if live != f.old && live != f.new {
+    // all files first: with one changed elsewhere, or unreadable, none is touched.
+    // The journal is written only when its state changes: this runs every few seconds.
+    let ours = j.files.iter().all(|f| read_config(host, &f.name).is_ok_and(|(live, _)| live == f.old || live == f.new));
+    if !ours {
+        if !j.drift {
             j.drift = true;
             save(host, j)?;
-            return Err(Error::Drift);
         }
+        return Err(Error::Drift);
     }
-    j.drift = false;
-    j.restoring = true;
-    save(host, j)?;
+    if j.drift || !j.restoring {
+        j.drift = false;
+        j.restoring = true;
+        save(host, j)?;
+    }
     for f in &j.files {
         if read_config(host, &f.name)?.0 != f.old {
             replace(&config_path(host, &f.name), f.old.as_bytes(), f.mode).map_err(other("write the old settings"))?;
@@ -584,11 +590,14 @@ pub fn guard(host: &Host, tick: Duration) -> Result<(), Error> {
     let f = OpenOptions::new().create(true).truncate(false).write(true).open(dir(host).join("guard.lock")).map_err(other("open the lock"))?;
     // waits, not gives up: the guard before may be on its way out
     f.lock().map_err(other("lock"))?;
-    let mut said = String::new();
+    let (mut said, mut shown) = (String::new(), None);
     loop {
         let Some(p) = status(host) else { return Ok(()) };
-        if let Err(e) = replace(&dir(host).join("guard.alive"), p.id.as_bytes(), 0o600) {
-            log_line(&format!("network recovery: {e}"));
+        if shown.as_ref() != Some(&p.id) {
+            match replace(&dir(host).join("guard.alive"), p.id.as_bytes(), 0o600) {
+                Ok(()) => shown = Some(p.id),
+                Err(e) => log_line(&format!("network recovery: {e}")),
+            }
         }
         let problem = recover(host).err().filter(|e| *e != Error::Busy).map(|e| e.to_string()).unwrap_or_default();
         if problem != said && !problem.is_empty() {

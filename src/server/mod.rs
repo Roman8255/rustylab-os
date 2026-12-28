@@ -133,7 +133,7 @@ fn handle(stream: TcpStream, from: IpAddr, sh: Arc<Shared>) {
                 "/api/speedtest" => sh.start_speed_test().map(|()| None),
                 "/api/action" => sh.host.action(&s("name")).map(|()| None),
                 "/api/traffic" => sh.traffic_action(&body).map(|()| None),
-                p => api::post(&sh, p, &body).unwrap_or_else(|| Err("unknown request".into())).map(|()| None),
+                p => api::post(&sh, p, &body, from).unwrap_or_else(|| Err("unknown request".into())).map(|()| None),
             };
             let (code, mut out) = match result {
                 Ok(None) => (200, json!({"ok": true})),
@@ -205,13 +205,17 @@ pub fn start(host: Host, password: String, listen: &str) -> Result<(SocketAddr, 
     // apart from the others: a reload takes long. A second line behind the guard.
     background(move || {
         safety::resume(&recovering.host);
+        let mut said = String::new();
         loop {
             std::thread::sleep(Duration::from_secs(5));
-            if let Err(e) = safety::recover(&recovering.host) {
-                if !matches!(e, safety::Error::Busy | safety::Error::Manual | safety::Error::Drift) {
-                    host::log_line(&format!("network recovery: {e}"));
-                }
+            let problem = match safety::recover(&recovering.host) {
+                Err(e) if !matches!(e, safety::Error::Busy | safety::Error::Manual | safety::Error::Drift) => e.to_string(),
+                _ => String::new(),
+            };
+            if problem != said && !problem.is_empty() {
+                host::log_line(&format!("network recovery: {problem}"));
             }
+            said = problem;
         }
     })?;
     background(move || loop {

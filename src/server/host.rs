@@ -310,6 +310,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_detached_program_runs_on_by_itself() {
+        let file = std::env::temp_dir().join(format!("rustylab-detach-{}", std::process::id()));
+        let _ = std::fs::remove_file(&file);
+        let began = Instant::now();
+        SysRunner.detach("sh", &["-c", "sleep 1; : > \"$0\"", file.to_str().unwrap()]).unwrap();
+        assert!(began.elapsed() < Duration::from_millis(900));
+        while !file.exists() {
+            assert!(began.elapsed() < Duration::from_secs(20));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        std::fs::remove_file(&file).unwrap();
+        assert!(SysRunner.detach("/no/such/program", &[]).is_err());
+    }
+
+    #[test]
     fn a_command_is_ended_and_its_answer_limited() {
         let run = |cmd: &str, args: &[&str], ms: u64, max: u64| SysRunner.run_limited(cmd, args, Duration::from_millis(ms), max);
         assert_eq!(run("echo", &["hi"], 5000, 100).unwrap(), "hi\n");
