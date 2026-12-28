@@ -5,11 +5,13 @@ use super::num;
 use crate::agent::Reply;
 use crate::clock::SystemTime;
 use crate::i18n::{tr, trf};
+use crate::icons::{self, Icon};
 use crate::speedtest::Report;
 use crate::theme::{pal, pal_for, Pal};
 use crate::widgets::*;
+use crate::widgets_controls::{table_header, table_row};
 use crate::State;
-use egui::{pos2, vec2, Align2, FontId, Rect, Sense, Stroke, Ui};
+use egui::{pos2, vec2, Align, Align2, FontId, Layout, Rect, Sense, Stroke, Ui};
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -22,6 +24,8 @@ const FILTERS: [(&str, &str); 4] = [("All", ""), ("Internet", "wan"), ("LAN", "l
 
 #[derive(Default)]
 pub struct View {
+    /// The list is folded out.
+    shown: bool,
     filter: usize,
     all: bool,
     /// The result whose picture is open.
@@ -77,11 +81,6 @@ fn stamp(at: u64) -> String {
     format!("{year}-{month:02}-{day:02} {:02}:{:02} UTC", at / 3600 % 24, at / 60 % 60)
 }
 
-fn when(at: u64) -> String {
-    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    if now.saturating_sub(at) < 86_400 { ago(now.saturating_sub(at)) } else { stamp(at) }
-}
-
 fn mode_name(mode: &str) -> &'static str {
     FILTERS.iter().find(|f| f.1 == mode).map_or("Internet", |f| f.0)
 }
@@ -97,7 +96,100 @@ fn target(v: &Value) -> String {
     }
 }
 
-pub fn show(ui: &mut Ui, st: &mut State) {
+/// `12-31 14:05`, or how long ago within a day.
+fn short(at: u64) -> String {
+    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    if now.saturating_sub(at) < 86_400 { ago(now.saturating_sub(at)) } else { stamp(at)[5..16].to_string() }
+}
+
+fn chevron(ui: &Ui, c: egui::Pos2, down: bool, color: egui::Color32) {
+    let d = if down { 2.5 } else { -2.5 };
+    let s = Stroke::new(1.4, color);
+    ui.painter().line_segment([pos2(c.x - 4.5, c.y - d), pos2(c.x, c.y + d)], s);
+    ui.painter().line_segment([pos2(c.x, c.y + d), pos2(c.x + 4.5, c.y - d)], s);
+}
+
+/// The line that folds the history out: how many results there are and, while folded, the last one.
+fn head(ui: &mut Ui, open: &mut bool, count: &str, last: Option<&Value>) {
+    let p = pal(ui);
+    hline(ui);
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::click());
+    let name = tr("Test history");
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
+    focus_ring(ui, r, 8.0, &resp);
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if resp.clicked() {
+        *open = !*open;
+    }
+    let y = r.center().y;
+    icons::draw(ui.painter(), Icon::Clock, Rect::from_center_size(pos2(r.left() + 12.0, y), vec2(15.0, 15.0)), p.ink3);
+    let title = ui.painter().text(pos2(r.left() + 28.0, y), Align2::LEFT_CENTER, name, FontId::proportional(13.5), if resp.hovered() { p.blue } else { p.ink });
+    let count = ui.painter().text(pos2(title.right() + 8.0, y), Align2::LEFT_CENTER, count, FontId::proportional(12.0), p.ink3);
+    chevron(ui, pos2(r.right() - 8.0, y), !*open, p.ink3);
+    let Some(v) = last.filter(|_| !*open) else { return };
+    let room = Rect::from_min_max(pos2(count.right() + 12.0, r.top()), pos2(r.right() - 24.0, r.bottom()));
+    let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(room).layout(Layout::right_to_left(Align::Center)));
+    ui.spacing_mut().item_spacing.x = 10.0;
+    let wide = room.width() > 320.0;
+    if wide {
+        ui.label(raw(short(v["at"].as_u64().unwrap_or(0)), 11.0, p.ink3));
+        if let Some(ms) = value(v, "latency") {
+            ui.label(raw(format!("{ms:.0} ms"), 11.0, p.ink2));
+        }
+    }
+    rl(&mut ui, format!("↓ {}", num(value(v, "down"))), 11.5, p.down);
+    rl(&mut ui, format!("↑ {}", num(value(v, "up"))), 11.5, p.up);
+    if wide {
+        ui.label(rt("Last", 11.0, p.ink3));
+    }
+}
+
+/// The rows as a table; a narrow page leaves out the target and the latency.
+/// Returns what is to be deleted.
+fn table(ui: &mut Ui, rows: &[&Value], open: &mut Option<Value>) -> Option<Value> {
+    let p = pal(ui);
+    let room = ui.available_width() - 24.0;
+    let columns: &[(usize, &str, f32)] = if room > 520.0 {
+        &[(0, "Time", 0.17), (1, "Mode", 0.11), (2, "Target", 0.21), (3, "Upload", 0.12), (4, "Download", 0.12), (5, "Latency", 0.17), (6, "", 0.10)]
+    } else {
+        &[(0, "Time", 0.28), (1, "Mode", 0.20), (3, "Upload", 0.17), (4, "Download", 0.19), (6, "", 0.16)]
+    };
+    let head: Vec<(&str, f32)> = columns.iter().map(|c| (c.1, c.2 * room)).collect();
+    let widths: Vec<f32> = head.iter().map(|c| c.1).collect();
+    table_header(ui, &head);
+    let mut delete = None;
+    for (n, v) in rows.iter().enumerate() {
+        let at = v["at"].as_u64().unwrap_or(0);
+        let speed = |k: &str| value(v, k).map_or("–".to_string(), |n| format!("{} Mbps", num(Some(n))));
+        let row = table_row(ui, (n, at), &widths, |ui, i| match columns[i].0 {
+            0 => { ui.label(raw(short(at), 12.0, p.ink2)).on_hover_text(stamp(at)); }
+            1 => badge(ui, mode_name(v["mode"].as_str().unwrap_or("")), p.ink2, p.subtle),
+            2 => { ui.label(raw(target(v), 12.5, p.ink)); }
+            3 => { rl(ui, format!("↑ {}", speed("up")), 12.0, p.up); }
+            4 => { rl(ui, format!("↓ {}", speed("down")), 12.0, p.down); }
+            5 => {
+                let ms = |k: &str| value(v, k).map(|n| format!("{n:.1}"));
+                let text = match (ms("latency"), ms("jitter")) {
+                    (Some(l), Some(j)) => format!("{l} / {j} ms"),
+                    (Some(l), None) => format!("{l} ms"),
+                    _ => "–".into(),
+                };
+                ui.label(raw(text, 12.0, p.ink2));
+            }
+            _ => {
+                if link(ui, "Delete").clicked() {
+                    delete = Some(json!({"id": v["id"]}));
+                }
+            }
+        });
+        if row.on_hover_text(tr("Show the result")).clicked() {
+            *open = Some((*v).clone());
+        }
+    }
+    delete
+}
+
+pub fn show(ui: &mut Ui, st: &mut State, tab: usize) {
     let p = pal(ui);
     let reload = std::mem::take(&mut st.speed_page.history.reload);
     // a change made here is asked for again at once by the agent link
@@ -106,76 +198,67 @@ pub fn show(ui: &mut Ui, st: &mut State) {
         Reply::Ready(v) => Some(Ok(v["items"].as_array().cloned().unwrap_or_default())),
         Reply::Failed(e) => Some(Err(e.to_string())),
         Reply::Off => None,
-        Reply::Loading => return,
+        Reply::Loading => Some(Ok(Vec::new())),
     };
     for path in [PATH, DELETE] {
         while let Some(result) = st.agent.take_result(path) {
             st.speed_page.history.error = result.err();
         }
     }
-    card(ui, |ui| {
-        ui.label(rt("Test history", 14.0, p.ink).strong());
-        ui.add_space(8.0);
-        let items = match answer {
-            None => return muted(ui, "Results are kept by the router agent. Set its address in Settings."),
-            Some(Err(e)) => {
-                ui.label(raw(crate::pages::messages::error(&e), 13.0, p.bad));
-                return;
+    let mode = ["wan", "lan", "proxy"][tab.min(2)];
+    let items = match answer {
+        Some(Ok(items)) => items,
+        other => {
+            head(ui, &mut st.speed_page.history.shown, "–", None);
+            match other {
+                Some(Err(e)) => { ui.label(raw(crate::pages::messages::error(&e), 13.0, p.bad)); }
+                _ => muted(ui, "Results are kept by the router agent. Set its address in Settings."),
             }
-            Some(Ok(items)) => items,
-        };
-        if let Some(e) = &st.speed_page.history.error {
-            ui.label(raw(crate::pages::messages::error(e), 12.5, p.bad));
+            return;
         }
-        let view = &mut st.speed_page.history;
-        ui.horizontal(|ui| {
-            let labels = FILTERS.map(|f| f.0);
-            seg(ui, &mut view.filter, &labels, false);
-        });
-        ui.add_space(8.0);
+    };
+    let view = &mut st.speed_page.history;
+    head(ui, &mut view.shown, &items.len().to_string(), items.iter().find(|v| v["mode"] == mode));
+    if let Some(e) = &view.error {
+        ui.label(raw(crate::pages::messages::error(e), 12.5, p.bad));
+    }
+    let mut delete = None;
+    if view.shown {
         let filter = FILTERS[view.filter.min(3)].1;
         let rows: Vec<&Value> = items.iter().filter(|v| filter.is_empty() || v["mode"] == filter).collect();
+        ui.horizontal(|ui| {
+            seg(ui, &mut view.filter, &FILTERS.map(|f| f.0), false);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.label(raw(trf("{} results", &[&rows.len().to_string()]), 12.0, p.ink3));
+            });
+        });
+        ui.add_space(8.0);
         if rows.is_empty() {
-            return muted(ui, "No results yet.");
-        }
-        let mut delete = None;
-        for v in rows.iter().take(if view.all { usize::MAX } else { SHORT }) {
+            ui.vertical_centered(|ui| {
+                ui.add_space(14.0);
+                muted(ui, "No results yet.");
+                ui.add_space(14.0);
+            });
+        } else {
+            let count = if view.all { rows.len() } else { SHORT.min(rows.len()) };
+            delete = table(ui, &rows[..count], &mut view.open);
+            ui.add_space(8.0);
             ui.horizontal(|ui| {
-                let mode = v["mode"].as_str().unwrap_or("");
-                let line = format!("{} · {}", when(v["at"].as_u64().unwrap_or(0)), tr(mode_name(mode)));
-                let label = ui.add(egui::Label::new(raw(line, 13.0, p.ink)).sense(Sense::click()));
-                if label.on_hover_text(tr("Show the result")).clicked() {
-                    view.open = Some((*v).clone());
+                if rows.len() > SHORT && link(ui, if view.all { "Show fewer" } else { "Show all" }).clicked() {
+                    view.all = !view.all;
                 }
-                ui.label(raw(fit(ui, &target(v), 12.5, 180.0), 12.5, p.ink3));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if link(ui, "Delete").clicked() {
-                        delete = Some(json!({"id": v["id"]}));
+                if link(ui, if view.ask_clear { "Really delete every result?" } else { "Delete history" }).clicked() {
+                    if view.ask_clear {
+                        delete = Some(json!({"all": true}));
                     }
-                    if let Some(ms) = value(v, "latency") {
-                        ui.label(raw(format!("{ms:.0} ms"), 12.0, p.ink3));
-                    }
-                    rl(ui, format!("↑ {}", num(value(v, "up"))), 13.0, p.up);
-                    rl(ui, format!("↓ {}", num(value(v, "down"))), 13.0, p.down);
-                });
+                    view.ask_clear = !view.ask_clear;
+                }
             });
         }
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            if rows.len() > SHORT && link(ui, if view.all { "Show fewer" } else { "Show all" }).clicked() {
-                view.all = !view.all;
-            }
-            if link(ui, if view.ask_clear { "Really delete every result?" } else { "Delete history" }).clicked() {
-                if view.ask_clear {
-                    delete = Some(json!({"all": true}));
-                }
-                view.ask_clear = !view.ask_clear;
-            }
-        });
-        if let Some(body) = delete {
-            st.agent.post(DELETE, body);
-        }
-    });
+    }
+    if let Some(body) = delete {
+        st.agent.post(DELETE, body);
+    }
     dialog(ui.ctx(), st);
 }
 

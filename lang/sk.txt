@@ -1629,3 +1629,13 @@ All logs => Všetky záznamy
 No open alerts => Žiadne otvorené upozornenia
 asleep => spí
 24h via proxy core => 24 h cez proxy jadro
+# --- Speed test: the stage ---
+This device => Toto zariadenie
+Wi-Fi or cable => Wi-Fi alebo kábel
+Target node => Cieľový uzol
+No node available => Žiadny dostupný uzol
+{} nodes available => Dostupné uzly: {}
+{} results => Výsledky: {}
+Last => Posledný
+Mode => Režim
+Target => Cieľ
