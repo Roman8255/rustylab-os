@@ -1,5 +1,5 @@
 //! The "Packets" tab: list, detail tree and hex view.
-use super::{follow, source_bar, txt, Selected, Source, TrafficState, ROW_H};
+use super::{follow, source_bar, txt, Selected, Source, TrafficState, BIG_STORE, ROW_H};
 use crate::i18n::{tr, trf};
 use crate::theme::{pal, Pal};
 use crate::traffic::filter::{narrowed, Filter};
@@ -9,11 +9,13 @@ use crate::widgets::*;
 use crate::State;
 use egui::{pos2, vec2, Align, Align2, Color32, FontId, Frame, Key, Layout, Margin, Modifiers, Rect, ScrollArea, Sense, TextEdit, Ui};
 
+const TYPING_PAUSE: std::time::Duration = std::time::Duration::from_millis(400);
+
 impl TrafficState {
     /// Re-reads the filter text and brings `shown` up to date. Returns how many
     /// rows left the top of the list because the store dropped their packets.
     fn refresh_shown(&mut self) -> usize {
-        if self.filter_text != self.applied_text {
+        if self.filter_text != self.applied_text && !self.still_typing() {
             self.applied_text = self.filter_text.clone();
             match Filter::parse(&self.filter_text) {
                 Ok(f) => {
@@ -38,6 +40,21 @@ impl TrafficState {
         }
         self.scanned = packets.back().map_or(self.scanned, |p| p.seq + 1);
         gone
+    }
+
+    /// Matching a field filter against a very long list takes a moment: there it waits for
+    /// a pause in the typing instead of stalling every letter.
+    fn still_typing(&mut self) -> bool {
+        if self.store.packets().len() <= BIG_STORE {
+            return false;
+        }
+        match &self.typed {
+            Some((text, at)) if *text == self.filter_text => at.elapsed() < TYPING_PAUSE,
+            _ => {
+                self.typed = Some((self.filter_text.clone(), crate::clock::Instant::now()));
+                true
+            }
+        }
     }
 
     pub(super) fn packet(&self, seq: u64) -> Option<&Packet> {
@@ -95,6 +112,9 @@ pub(super) fn packets(ui: &mut Ui, st: &mut State) {
         let web = st.web;
         let t = &mut st.traffic;
         let gone = t.refresh_shown();
+        if t.filter_text != t.applied_text {
+            ui.ctx().request_repaint_after(TYPING_PAUSE);
+        }
         t.arrow_keys(ui);
         ui.add_space(4.0);
         counters(ui, t, p);
@@ -119,8 +139,7 @@ pub(super) fn packets(ui: &mut Ui, st: &mut State) {
                 t.mark = None;
                 t.jump = true;
             }
-        });
-        ui.horizontal_wrapped(|ui| {
+            ui.add_space(8.0);
             ui.spacing_mut().interact_size.y = 32.0;
             // a browser chooses itself where a download goes
             if !web {

@@ -112,6 +112,8 @@ pub struct TrafficState {
     note: Option<Note>,
     filter_text: String,
     applied_text: String,
+    /// What was last seen in the field of a long list, and when it changed.
+    typed: Option<(String, crate::clock::Instant)>,
     filter: Filter,
     filter_error: Option<String>,
     /// The filter examples are shown.
@@ -259,6 +261,22 @@ impl TrafficState {
             Some("mb") => Limits { memory: n.saturating_mul(1 << 20), ..Limits::NONE },
             Some("minutes") => Limits { age_us: self.keep_value.saturating_mul(60_000_000), ..Limits::NONE },
             _ => Limits::NONE,
+        }
+    }
+
+    /// A starting number for a newly chosen kind of limit: the usual one, but never less than
+    /// what is there now, so that choosing alone removes nothing.
+    fn fitting_keep(&self, kind: usize) -> u64 {
+        let packets = self.store.packets();
+        match KEEP.get(kind).map(|k| k.0) {
+            Some("packets") => 100_000.max(packets.len() as u64),
+            Some("mb") => 500.max((self.store.memory() as u64).div_ceil(1 << 20)),
+            Some("minutes") => {
+                let oldest = packets.iter().map(|p| p.raw.ts_us).min().unwrap_or(0);
+                let newest = packets.iter().map(|p| p.raw.ts_us).max().unwrap_or(0);
+                30.max((newest - oldest).div_ceil(60_000_000))
+            }
+            _ => 0,
         }
     }
 
@@ -819,12 +837,13 @@ fn agent_bar(ui: &mut Ui, t: &mut TrafficState, router_url: &str, web: bool) {
 fn keep_bar(ui: &mut Ui, t: &mut TrafficState) {
     let p = pal(ui);
     ui.horizontal_wrapped(|ui| {
+        // the label level with the choice beside it
+        ui.spacing_mut().interact_size.y = 34.0;
         ui.label(txt(tr("Drop old packets"), 12.5, p.ink2));
         let before = t.keep_kind;
         seg(ui, &mut t.keep_kind, &KEEP.map(|k| k.1), false);
         if t.keep_kind != before {
-            // a number that fits the new choice
-            t.keep_value = [0, 100_000, 500, 30].get(t.keep_kind).copied().unwrap_or(0);
+            t.keep_value = t.fitting_keep(t.keep_kind);
             t.keep_text = None;
         }
         if t.keep_kind != 0 {
@@ -1143,6 +1162,20 @@ mod tests {
         assert_eq!(t.store.packets().front().map(|p| p.seq), Some(1));
         t.reset();
         assert!(!t.full() && t.refused == 0);
+    }
+
+    #[test]
+    fn choosing_a_kind_of_limit_removes_nothing() {
+        let mut t = TrafficState::default();
+        for i in 0..150_000u64 {
+            // two hours of small frames
+            t.push(RawPacket { ts_us: i * 48_000, orig_len: 60, data: vec![0; 60] });
+        }
+        for kind in 0..KEEP.len() {
+            (t.keep_kind, t.keep_value) = (kind, t.fitting_keep(kind));
+            t.store.set_limits(t.limits());
+            assert_eq!((t.store.packets().len(), t.store.dropped()), (150_000, 0), "{}", KEEP[kind].0);
+        }
     }
 
     #[test]

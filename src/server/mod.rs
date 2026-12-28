@@ -207,3 +207,13 @@ pub fn start(host: Host, password: String, listen: &str) -> Result<(SocketAddr, 
     background(move || accept(&listener, &shared))?;
     Ok((bound, sh))
 }
+
+#[cfg(test)]
+mod budget_tests {
+    #[test]
+    fn the_capture_buffer_follows_the_free_memory_within_bounds() {
+        let b = |kb: u64| super::capture_budget(&format!("MemAvailable: {kb} kB"));
+        assert_eq!((b(16 << 10), b(512 << 10), b(8 << 20)), (8 << 20, 32 << 20, 64 << 20));
+        assert_eq!(super::capture_budget(""), 8 << 20);
+    }
+}
