@@ -120,6 +120,10 @@ fn handle(stream: TcpStream, from: IpAddr, sh: Arc<Shared>) {
             }
             let body: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
             let s = |k: &str| body.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+            // counted nowhere and nothing to read again: many of these come during one test
+            if p == http::LAN_UP {
+                return respond(&stream, 200, "application/json", br#"{"ok":true}"#, "");
+            }
             // changes nothing on the router, and its answer is not just "ok"
             if p == "/api/confirm" {
                 return match sh.api.tokens.issue(&s("op"), &s("target"), from, Instant::now()) {
