@@ -155,7 +155,9 @@ pub fn leave_empty_page(sim: &Sim, st: &mut State) {
     if !waiting && !available(sim, st, st.module) {
         st.go(Module::Overview, 0);
     }
-    if st.tab[st.module.idx()] >= tabs(st, st.module).len() {
+    // the settings show one tab in the bar; their sections, in the side list, are tabs too
+    let open = if st.module == Module::Settings { st.module.tabs() } else { tabs(st, st.module) };
+    if st.tab[st.module.idx()] >= open.len() {
         st.tab[st.module.idx()] = 0;
     }
 }
