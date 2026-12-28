@@ -86,6 +86,10 @@ fn handle(stream: TcpStream, from: IpAddr, sh: Arc<Shared>) {
     if sh.password.is_empty() && !is_loopback_name(req.host.as_deref()) {
         return refuse(&stream, 403, "without a password only http://localhost and http://127.0.0.1 are answered", "");
     }
+    // assistants come with a token of their own, which opens nothing else
+    if req.method == "POST" && req.path == "/mcp" {
+        return api::ai::mcp(&stream, &req, &sh, from);
+    }
     let (verdict, slowed) = sh.guard.lock().unwrap().check(from, req.auth.as_deref(), &sh.password, Instant::now());
     if slowed {
         host::log_line(&format!("several wrong passwords from {from}, slowing it down"));
@@ -133,6 +137,7 @@ fn handle(stream: TcpStream, from: IpAddr, sh: Arc<Shared>) {
                 "/api/speedtest" => sh.start_speed_test().map(|()| None),
                 "/api/action" => sh.host.action(&s("name")).map(|()| None),
                 "/api/traffic" => sh.traffic_action(&body).map(|()| None),
+                "/api/tokens" => api::ai::change(&sh, &body),
                 p => api::post(&sh, p, &body, from).unwrap_or_else(|| Err("unknown request".into())).map(|()| None),
             };
             let (code, mut out) = match result {
@@ -144,6 +149,7 @@ fn handle(stream: TcpStream, from: IpAddr, sh: Arc<Shared>) {
             if let Some(pending) = safety::status(&sh.host).filter(|_| code == 200) {
                 out["pending"] = pending.json();
             }
+            api::journal::audit(&sh, p, &body, from, code == 200);
             // also after a failure: part of it may have been done
             sh.api.changed();
             // Capture changes nothing on the router, so no costly re-read for it. A pause that
@@ -228,6 +234,8 @@ pub fn start(host: Host, password: String, listen: &str) -> Result<(SocketAddr, 
     background(move || api::proxy::watch(&proxied))?;
     let piloted = sh.clone();
     background(move || api::autopilot::watch(&piloted))?;
+    let journal = sh.clone();
+    background(move || api::journal::watch(&journal))?;
     let measuring = sh.clone();
     background(move || measuring.measure_on())?;
     let shared = sh.clone();
