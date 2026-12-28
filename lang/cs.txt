@@ -1657,3 +1657,4 @@ Device profile => Profil zařízení
 Weak => Slabý signál
 Search devices => Hledat zařízení
 Bluetooth device => Bluetooth zařízení
+Internet access => Přístup k internetu

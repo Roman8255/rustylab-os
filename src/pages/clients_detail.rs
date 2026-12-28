@@ -58,6 +58,8 @@ fn head(ui: &mut Ui, sim: &mut Sim, st: &mut State, c: &Value, status: &Value) {
         ui.add_space(8.0);
         ui.vertical(|ui| {
             ui.horizontal(|ui| {
+                // badges as tall as their text, not as a button
+                ui.spacing_mut().interact_size.y = 14.0;
                 ui.label(raw(name, 18.0, p.ink).strong());
                 if c["online"] == true { badge(ui, "Online", p.ok, p.ok_soft) } else { badge(ui, "Offline", p.ink3, p.subtle) }
                 badge(ui, &band_text(c), p.ink2, p.subtle);
@@ -210,9 +212,7 @@ fn controls(ui: &mut Ui, sim: &mut Sim, st: &mut State, c: &Value, status: &Valu
             }
         });
         hline(ui);
-        ui.add_space(4.0);
         control::pause_controls(ui, sim, st, status, mac, name);
-        ui.add_space(4.0);
         setting(ui, "Speed limit and schedule", |ui| {
             if button(ui, "Edit", false).clicked() {
                 let policy = control::of(status, mac).map_or(Value::Null, |d| d["policy"].clone());

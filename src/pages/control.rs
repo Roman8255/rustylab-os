@@ -7,7 +7,7 @@ use crate::theme::pal;
 use crate::widgets::*;
 use crate::widgets_controls::{confirm, modal, text_input, toggle};
 use crate::State;
-use egui::{pos2, vec2, Rect, Sense, Ui};
+use egui::{pos2, vec2, Align, Layout, Rect, Sense, Ui};
 use serde_json::{json, Value};
 use std::time::Duration;
 
@@ -127,34 +127,40 @@ pub fn pause_controls(ui: &mut Ui, sim: &mut Sim, st: &mut State, status: &Value
     let device = of(status, mac);
     let paused = device.is_some_and(|d| d["paused"] == true);
     let lifted = device.and_then(|d| d["lifted"].as_u64());
-    ui.horizontal_wrapped(|ui| {
+    // what holds now at the left, what can be done at the right, like the other settings
+    ui.horizontal(|ui| {
+        ui.set_min_height(34.0);
         if paused {
             let left = left_text(device.and_then(|d| d["remaining"].as_u64()));
             ui.label(raw(format!("{} · {left}", tr("Paused")), 13.0, p.warn));
-            if button(ui, "Allow 1 hour", false).clicked() {
-                send(sim, st, "/api/control/device", json!({"mac": mac, "action": "allow"}));
-            }
         } else if let Some(s) = lifted {
             ui.label(raw(format!("{} · {}", tr("Temporarily allowed"), left_text(Some(s))), 13.0, p.warn));
+        } else {
+            ui.label(rt(if status["armed"] == true { "Pause internet" } else { "Internet access" }, 13.0, p.ink));
         }
-        if status["armed"] == true && (paused || lifted.is_some()) || device.is_some_and(|d| d["policy"]["enabled"] == true) {
-            if button(ui, "Restore", false).clicked() {
-                send(sim, st, "/api/control/device", json!({"mac": mac, "action": "release"}));
-            }
-        }
-        // without the switch on the router, the pause as before: a firewall rule until resumed
-        if status["armed"] != true {
-            if button(ui, if paused { "Resume internet" } else { "Pause internet" }, false).clicked() {
-                send(sim, st, "/api/pause", json!({"mac": mac, "pause": !paused}));
-            }
-        } else if !paused {
-            ui.label(rt("Pause internet", 13.0, p.ink2));
-            for (label, duration) in [("15 min", "15m"), ("1 hour", "1h"), ("Until restored", "forever")] {
-                if button(ui, label, false).clicked() {
-                    question(st, "Pause internet", trf("Pause the internet for {}?", &[name]), "Pause", "/api/control/device", json!({"mac": mac, "action": "pause", "duration": duration}), "client.restrict", &mac.to_uppercase());
+        // laid out from the right edge: the last one first
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            // without the switch on the router, the pause as before: a firewall rule until resumed
+            if status["armed"] != true {
+                if button_as(ui, if paused { "Resume internet" } else { "Pause internet" }, if paused { Variant::Secondary } else { Variant::Danger }).clicked() {
+                    send(sim, st, "/api/pause", json!({"mac": mac, "pause": !paused}));
+                }
+            } else if !paused {
+                for (label, duration) in [("Until restored", "forever"), ("1 hour", "1h"), ("15 min", "15m")] {
+                    if button_as(ui, label, Variant::Danger).clicked() {
+                        question(st, "Pause internet", trf("Pause the internet for {}?", &[name]), "Pause", "/api/control/device", json!({"mac": mac, "action": "pause", "duration": duration}), "client.restrict", &mac.to_uppercase());
+                    }
                 }
             }
-        }
+            if status["armed"] == true && (paused || lifted.is_some()) || device.is_some_and(|d| d["policy"]["enabled"] == true) {
+                if button(ui, "Restore", false).clicked() {
+                    send(sim, st, "/api/control/device", json!({"mac": mac, "action": "release"}));
+                }
+            }
+            if paused && button(ui, "Allow 1 hour", false).clicked() {
+                send(sim, st, "/api/control/device", json!({"mac": mac, "action": "allow"}));
+            }
+        });
     });
     if status["armed"] != true {
         muted(ui, "Timed pauses, limits and schedules are not enabled. Create the file /etc/rustylab/ctl-armed on the router.");
