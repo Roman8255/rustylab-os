@@ -170,8 +170,8 @@ fn a_sleeping_disk_is_not_asked_for_smart() {
     let fake = Fake::default()
         .on("hdparm -C /dev/sda", "/dev/sda:\n drive state is:  standby\n")
         .on("smartctl -A /dev/nvme0n1", "SMART/Health Information (NVMe Log 0x02)\nTemperature: 41 Celsius\n")
-        .on("uci show samba4", "samba4.cfg1=samba\nsamba4.share1=sambashare\nsamba4.share1.name='media'\nsamba4.share1.path='/mnt/data/share'\nsamba4.share1.guest_ok='yes'\n")
-        .on("uci show hd-idle", "hd-idle.cfg1=hd-idle\nhd-idle.cfg1.enabled='1'\nhd-idle.cfg1.idle_time_interval='10'\n");
+        .on("uci -X show samba4", "samba4.cfg1=samba\nsamba4.share1=sambashare\nsamba4.share1.name='media'\nsamba4.share1.path='/mnt/data/share'\nsamba4.share1.guest_ok='yes'\n")
+        .on("uci -X show hd-idle", "hd-idle.cfg1=hd-idle\nhd-idle.cfg1.enabled='1'\nhd-idle.cfg1.idle_time_interval='10'\n");
     let (addr, sh) = up("drive-disks", &fake);
     for (disk, rotational) in [("sda", "1"), ("nvme0n1", "0"), ("loop0", "0")] {
         put(&sh, &format!("sys/block/{disk}/size"), "2000\n");

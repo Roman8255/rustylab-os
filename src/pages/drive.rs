@@ -52,6 +52,8 @@ pub struct View {
     picked: BTreeSet<String>,
     search: String,
     hidden: bool,
+    /// 0 name, 1 size, 2 time; largest and newest first.
+    sort: usize,
     /// Grows with "Refresh", so that the list is asked anew.
     round: u32,
     ask: Option<Ask>,
@@ -120,19 +122,18 @@ pub(crate) fn size_text(bytes: Option<u64>) -> String {
     format!("{v:.1} TB")
 }
 
-/// `2026-12-28 14:05` (UTC) of seconds since 1970.
+/// `2026-12-28 14:05` on the clock where the window is.
 fn date(secs: i64) -> String {
-    let (days, rest) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
-    // days since 1970 to a civil date (H. Hinnant's algorithm)
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let (d, m) = (doy - (153 * mp + 2) / 5 + 1, if mp < 10 { mp + 3 } else { mp - 9 });
-    let y = yoe + era * 400 + i64::from(m <= 2);
-    format!("{y}-{m:02}-{d:02} {:02}:{:02}", rest / 3600, rest / 60 % 60)
+    crate::clock::date_of(secs).map_or_else(|| "—".into(), |(y, m, d, h, min)| format!("{y}-{m:02}-{d:02} {h:02}:{min:02}"))
+}
+
+/// Why there may be no fresh SMART reading.
+fn smart_note(state: &str) -> Option<&'static str> {
+    match state {
+        "active" => None,
+        "standby" => Some("The disk sleeps. Its attributes were not read, so as not to wake it."),
+        _ => Some("Whether the disk sleeps could not be read (hdparm is needed), so it was not asked."),
+    }
 }
 
 fn encode(s: &str) -> String {
@@ -200,7 +201,7 @@ fn roots(ui: &mut Ui, st: &mut State) -> Option<Value> {
     st.drive.root = st.drive.root.min(list.len().saturating_sub(1));
     if list.len() > 1 {
         let names: Vec<&str> = list.iter().map(|r| word(r, "name")).collect();
-        if seg(ui, &mut st.drive.root, &names, false) {
+        if seg_raw(ui, &mut st.drive.root, &names) {
             st.drive.dir.clear();
             st.drive.scan_dir.clear();
             st.drive.picked.clear();
@@ -303,10 +304,18 @@ fn usage(ui: &mut Ui, st: &mut State) {
         ui.horizontal(|ui| {
             let folder = e["dir"] == true;
             let label = egui::Label::new(raw(word(e, "name"), fs::BASE, if folder { p.blue } else { p.ink })).truncate();
-            if ui.add_sized([220.0, 18.0], label.sense(Sense::click())).clicked() && folder {
+            let left = egui::Layout::left_to_right(egui::Align::Center);
+            let pressed = ui.allocate_ui_with_layout(vec2(220.0, 18.0), left, |ui| {
+                ui.set_min_width(220.0);
+                ui.add(label.sense(Sense::click())).clicked()
+            });
+            if pressed.inner && folder {
                 st.drive.scan_dir.push(word(e, "name").to_string());
             }
-            ui.add_sized([80.0, 18.0], egui::Label::new(raw(size_text(Some(bytes)), fs::SM, p.ink2)));
+            ui.allocate_ui_with_layout(vec2(80.0, 18.0), left, |ui| {
+                ui.set_min_width(80.0);
+                ui.label(raw(size_text(Some(bytes)), fs::SM, p.ink2));
+            });
             ui.allocate_ui(vec2(220.0, 8.0), |ui| progress(ui, bytes as f32 / total as f32, p.blue, 6.0));
         });
     }
@@ -334,6 +343,7 @@ fn files(ui: &mut Ui, st: &mut State) {
             st.drive.round += 1;
         }
         checkbox(ui, &mut st.drive.hidden, "Show hidden files");
+        seg(ui, &mut st.drive.sort, &["Name", "Size", "Modified"], false);
         ui.add_enabled_ui(writable, |ui| {
             if button(ui, "New folder", false).clicked() {
                 st.drive.text.clear();
@@ -374,20 +384,25 @@ fn files(ui: &mut Ui, st: &mut State) {
         ui.label(rt("The folder is very large, only a part of it is shown.", fs::SM, p.warn));
     }
     let entries = list_of(&v, "entries");
+    // what is not listed (hidden again, gone) must not be deleted or moved unseen
+    st.drive.picked.retain(|n| entries.iter().any(|e| word(e, "name") == n));
     let picked: Vec<String> = entries.iter().map(|e| word(e, "name").to_string()).filter(|n| st.drive.picked.contains(n)).collect();
     if !picked.is_empty() {
         ui.horizontal_wrapped(|ui| {
             ui.label(rt(trf("{} selected", &[&picked.len().to_string()]), fs::SM, p.ink2));
             let file = picked.len() == 1 && entries.iter().any(|e| word(e, "name") == picked[0] && e["kind"] == "file");
             if ui.add_enabled_ui(entries.iter().any(|e| e["kind"] == "file" && st.drive.picked.contains(word(e, "name"))), |ui| button(ui, "Download", false)).inner.clicked() && !st.sample {
+                let mut wanted = Vec::new();
                 for e in entries.iter().filter(|e| e["kind"] == "file" && picked.iter().any(|n| n == word(e, "name"))) {
                     let full = if dir.is_empty() { word(e, "name").to_string() } else { format!("{dir}/{}", word(e, "name")) };
-                    let query = format!("/api/files/raw?root={}&path={}", encode(&name), encode(&full));
-                    if st.web {
+                    wanted.push((format!("/api/files/raw?root={}&path={}", encode(&name), encode(&full)), word(e, "name").to_string()));
+                }
+                if st.web {
+                    for (query, _) in wanted {
                         ui.ctx().open_url(egui::OpenUrl::new_tab(query));
-                    } else {
-                        st.drive.transfers.download(&st.agent_url, &st.agent_pass, &query, word(e, "name"));
                     }
+                } else {
+                    st.drive.transfers.download(&st.agent_url, &st.agent_pass, wanted);
                 }
             }
             if file && button(ui, "Preview", false).clicked() {
@@ -415,7 +430,15 @@ fn files(ui: &mut Ui, st: &mut State) {
     }
     let needle = st.drive.search.to_lowercase();
     let mut shown: Vec<&Value> = entries.iter().filter(|e| word(e, "name").to_lowercase().contains(&needle)).collect();
-    shown.sort_by_key(|e| (e["kind"] != "dir", word(e, "name").to_lowercase()));
+    let by = st.drive.sort;
+    shown.sort_by_key(|e| {
+        let number = match by {
+            1 => e["size"].as_u64().map_or(0, |n| n as i64),
+            2 => e["mtime"].as_i64().unwrap_or(0),
+            _ => 0,
+        };
+        (e["kind"] != "dir", std::cmp::Reverse(number), word(e, "name").to_lowercase())
+    });
     if shown.is_empty() {
         empty_state(ui, Icon::Folder, if needle.is_empty() { "This folder is empty" } else { "No files here match this keyword" }, None);
         return;
@@ -526,13 +549,13 @@ fn smart(ui: &mut Ui, st: &mut State) {
     let Some(v) = ready(ui, answer) else { return };
     let names: Vec<&str> = list_of(&v, "disks").iter().map(|d| word(d, "name")).collect();
     st.drive.disk = st.drive.disk.min(names.len().saturating_sub(1));
-    seg(ui, &mut st.drive.disk, &names, false);
+    seg_raw(ui, &mut st.drive.disk, &names);
     let Some(disk) = names.get(st.drive.disk) else { return };
     let answer = ask(st, &format!("/api/disks/smart?disk={}", encode(disk)), Duration::from_secs(60));
     let Some(v) = ready(ui, answer) else { return };
     ui.add_space(8.0);
-    if word(&v, "state") != "active" {
-        ui.label(rt("The disk sleeps. Its attributes were not read, so as not to wake it.", fs::BASE, p.ink2));
+    if let Some(note) = smart_note(word(&v, "state")) {
+        ui.label(rt(note, fs::BASE, p.ink2));
     }
     if let Some(at) = v["readAt"].as_i64() {
         muted(ui, &trf("Read at {}", &[&date(at)]));
@@ -577,7 +600,10 @@ fn samba(ui: &mut Ui, st: &mut State) {
                 if s["guest"] == true {
                     badge(ui, "Guests", p.warn, p.track);
                 }
-                ui.label(raw(word(s, "users"), fs::SM, p.ink3));
+                // an empty label would break the line in a wrapped row
+                if !word(s, "users").is_empty() {
+                    ui.label(raw(word(s, "users"), fs::SM, p.ink3));
+                }
                 if button(ui, "Edit", false).clicked() {
                     st.drive.share = Share { id: word(s, "id").into(), name: word(s, "name").into(), path: word(s, "path").into(), users: word(s, "users").into(), read_only: s["readOnly"] == true, guest: s["guest"] == true };
                     st.drive.ask = Some(Ask::Share);
@@ -770,10 +796,35 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
+    fn with_an_agent_the_page_is_reachable_and_draws_its_answers() {
+        let (addr, sh, _) = crate::server::testkit::up("drive-page", "pw");
+        std::fs::create_dir_all(sh.host.root.join("mnt/data/share/docs")).unwrap();
+        std::fs::create_dir_all(sh.host.root.join("etc/rustylab")).unwrap();
+        std::fs::write(sh.host.root.join("etc/rustylab/drives"), "Data=/mnt/data/share\n").unwrap();
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx, false);
+        let mut st = State { module: Module::Drive, ..State::default() };
+        st.agent.connect(&format!("http://{addr}"), "pw");
+        let sim = crate::sim::Sim::new();
+        assert!(crate::pages::router::available(&sim, &st, Module::Drive));
+        for tab in 0..Module::Drive.tabs().len() {
+            st.tab[Module::Drive.idx()] = tab;
+            for _ in 0..30 {
+                let _ = crate::draw_frame(&ctx, egui::RawInput::default(), |ui| show(ui, &mut st));
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        assert!(matches!(st.agent.get("/api/files/roots", NEVER), Reply::Ready(v) if v["roots"][0]["name"] == "Data"));
+        assert!(matches!(st.agent.get("/api/samba", NEVER), Reply::Ready(_)));
+    }
+
+    #[test]
     fn sizes_dates_and_names() {
         assert_eq!((size_text(None), size_text(Some(0)), size_text(Some(1500))), ("—".into(), "0 B".into(), "1.5 KB".into()));
-        assert_eq!(date(0), "1970-01-01 00:00");
-        assert_eq!(date(1_798_466_700), "2026-12-28 14:05");
+        // the local clock: only the shape and the day in the middle of a month are certain
+        assert_eq!((date(1_798_466_700).len(), &date(1_797_336_000)[..10]), (16, "2026-12-15"));
+        assert!(smart_note("active").is_none() && smart_note("standby") != smart_note("unknown"));
         assert_eq!(renamed("IMG_1.jpg", "IMG_", "trip "), "trip 1.jpg");
         assert_eq!(renamed("a.b", "", "x-"), "x-a.b");
     }
