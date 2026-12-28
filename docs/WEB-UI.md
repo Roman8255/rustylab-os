@@ -1,6 +1,6 @@
 # Plan: the desktop console in the browser
 
-Status: **stage 1 is done (Overview), the rest is a proposal.**
+Status: **all four stages are done; not yet tried on a real router.**
 
 Goal: open `http://router:4180/` and get the same pages as the window app, drawn by the same
 `src/pages/*.rs`, compiled to WebAssembly and served by the router agent.
@@ -73,23 +73,31 @@ Built with `scripts/build-web.sh` (profile `web`, `opt-level = "s"`, without `wa
   and Topology will need them in stage 2.
 - The browser console cannot be read by a screen reader, being one drawn picture; the light page can.
 
-### 2. All other pages and actions
-Clients, Policy, Docker, Console, Topology, Hardware, Timeline, Speed (run by the agent), Settings,
-search. Settings are kept in the browser.
+### 2. All other pages and actions (done)
+Every page the window app opens for a connected OpenWrt router: Overview, Clients, Docker, Hardware,
+Console, Speed (run by the router), Settings, Traffic, and the search over devices and containers.
+Proxy, Policy, Drive, Topology and Timeline exist only for the sample home and stay greyed.
 
-**Done when** every page draws from live data and pause, container and quick actions work.
+- `/api/snapshot` includes ports, Wi-Fi (read in the background, at most every 10 s) and the connection
+  table. The table is large, so the browser asks for it with every fifth reading (`?conntrack=0`).
+- Settings keep theme, language, gateway name, menu and notifications in localStorage
+  (`rustylab-settings`). Never a password.
 
-### 3. Traffic
-Live capture and connections over the existing `/api/traffic/*`; opening and saving `.pcap` becomes
-file upload and download.
+### 3. Traffic (done)
+`traffic/remote.rs` shares what is asked and how answers are read; `webapp/traffic.rs` does it with
+fetch. Connections without a capture come from `/api/traffic/flows` (at most 1000). `webapp/files.rs`
+handles upload and drop (64 MB limit, checked first) and downloads of `.pcap` and CSV. "Copy" in
+Follow stream does nothing over plain HTTP.
 
-**Done when** a capture started in the browser shows packets and can be saved.
+### 4. Packaging (done)
+The console is its own package, `rustylab-web`, the same for every router and only for exactly the
+same version of the agent. `deploy-router.sh` installs both; `RUSTYLAB_WEB=no` keeps the small agent.
+CI builds the wasm and tests the packages on OpenWrt.
 
-### 4. Packaging
-`docker/router.Dockerfile`, `scripts/`, `Makefile`, `install.sh`, README, release workflow, a wasm
-check in CI, tests for the new routes (including 401 without password).
+Size with all stages: `app.wasm` 4 599 275 bytes, 1 852 673 compressed.
 
-**Done when** `scripts/deploy-router.sh` installs the full web console on a clean router.
+**Still open:** real values, loading time and smoothness on the Pi; Safari and Firefox; ports and Wi-Fi
+were tested only with made-up `ubus` answers.
 
 ## What differs in the browser
 

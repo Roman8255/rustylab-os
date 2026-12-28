@@ -14,6 +14,9 @@ The architecture is `DISTRIB_ARCH` in `/etc/openwrt_release` on the router. Ther
 `aarch64_generic`, `aarch64_cortex-a53`, `aarch64_cortex-a72` and `aarch64_cortex-a76`. MIPS and 32-bit ARM
 routers are not supported. The package takes about 0.75 MB to download and 1.5 MB unpacked.
 
+There is also `rustylab-web_<version>_all.ipk` / `_noarch.apk`, the browser console, the same for every router.
+It is optional, about 1.8 MB, and needs the agent of exactly the same version.
+
 **The packages are not signed.** Compare the file with `SHA256SUMS` of the release, or check where it was built:
 `gh attestation verify <file> --repo Roman8255/rustylab-os`.
 
@@ -72,7 +75,11 @@ does not restart it. Messages: `logread -e rustylab`.
 
 ## Upgrade
 
-Install the newer file the same way. Settings and password stay. When the default settings differ from yours, the package manager
+Install the newer file the same way. Settings and password stay. With the console, give both files in one
+command: `opkg install /tmp/rustylab-agent_*.ipk /tmp/rustylab-web_*.ipk` or
+`apk add --allow-untrusted /tmp/rustylab-agent_*.apk /tmp/rustylab-web_*.apk`. If `opkg` upgrades the agent
+alone, the light page shows until the matching console is installed; `apk` refuses such an upgrade.
+`RUSTYLAB_WEB=no scripts/deploy-router.sh …` keeps the router without the console. When the default settings differ from yours, the package manager
 puts them beside as `/etc/config/rustylab-opkg` or `/etc/config/rustylab.apk-new`; you can delete that file.
 
 **After a firmware upgrade** (`sysupgrade`) the settings and the password are still there, but the package is not: OpenWrt
@@ -86,8 +93,8 @@ listens on the LAN address only, no longer on all addresses.
 ## Remove
 
 ```sh
-opkg remove rustylab-agent        # 23.05, 24.10
-apk del rustylab-agent            # 25.12 and newer
+opkg remove rustylab-web rustylab-agent        # 23.05, 24.10
+apk del rustylab-web rustylab-agent            # 25.12 and newer
 ```
 
 Devices you paused stay paused: their firewall rules (`rustylab_pause_…`) are named during the removal, not deleted. To let one back:
@@ -97,6 +104,8 @@ uci delete firewall.rustylab_pause_024CAB00000A
 uci commit firewall
 /etc/init.d/firewall reload
 ```
+
+Leave out the name you did not install; `rustylab-web` can also be removed alone.
 
 The password stays in `/etc/rustylab`, changed settings in `/etc/config/rustylab`; delete them if you do not want them any more.
 
