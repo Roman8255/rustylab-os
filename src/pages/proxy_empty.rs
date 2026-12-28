@@ -43,15 +43,18 @@ pub(super) fn show(ui: &mut Ui, sim: &Sim, st: &mut State, tab: usize, data: &Da
     }
     facts.extend(home_facts(sim));
     kit::unavailable(ui, Icon::Globe, title, why, &facts);
-    ui.add_space(10.0);
-    ui.horizontal(|ui| {
-        if nikki == Some(true) && button(ui, "Start Nikki", true).clicked() {
-            *act = Some(Act::Ask(Ask::Nikki("start")));
-        }
-        if tab == 2 && button(ui, "Open the traffic inspector", false).clicked() {
-            st.go(Module::Traffic, 1);
-        }
-    });
+    let start = nikki == Some(true);
+    if start || tab == 2 {
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            if start && button(ui, "Start Nikki", true).clicked() {
+                *act = Some(Act::Ask(Ask::Nikki("start")));
+            }
+            if tab == 2 && button(ui, "Open the traffic inspector", false).clicked() {
+                st.go(Module::Traffic, 1);
+            }
+        });
+    }
     ui.add_space(14.0);
     match tab {
         1 => {
@@ -100,7 +103,7 @@ fn direct(ui: &mut Ui, st: &mut State, tab: usize, data: &Data) {
     let all = devices.iter().map(|r| total(r)).sum::<u64>().max(1) as f32;
     card(ui, |ui| {
         use super::parts::{center, head, line, row, table_width, Col};
-        const COLS: [Col; 5] = [("Device", 2.6, false), ("Traffic share", 2.4, false), ("Upload / download", 1.8, true), ("Connections", 1.0, true), ("Total", 1.0, true)];
+        const COLS: [Col; 4] = [("Device", 2.6, false), ("Traffic share", 2.4, false), ("Upload / download", 1.8, true), ("Total", 1.0, true)];
         let wide = table_width(ui, 640.0);
         egui::ScrollArea::horizontal().show(ui, |ui| {
             let widths = head(ui, &COLS, wide);
@@ -124,7 +127,6 @@ fn direct(ui: &mut Ui, st: &mut State, tab: usize, data: &Data) {
                         let number = |k: &str| r[k].as_u64().unwrap_or(0);
                         match i {
                             2 => line(ui, &format!("↑ {}   ↓ {}", size(number("up")), size(number("down"))), 12.0, p.ink2),
-                            3 => line(ui, &number("conns").to_string(), 12.0, p.ink2),
                             _ => line(ui, &size(total(r)), 13.0, p.ink),
                         }
                     }
