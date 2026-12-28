@@ -1649,3 +1649,13 @@ Network shares are not available => Netzwerkfreigaben sind nicht verfügbar
 {} shared folders / {} connected => Freigaben: {} / verbunden: {}
 Shared folders => Freigegebene Ordner
 No preview => Keine Vorschau
+# --- Speed test: the stage ---
+This device => Dieses Gerät
+Wi-Fi or cable => WLAN oder Kabel
+Target node => Zielknoten
+No node available => Kein Knoten verfügbar
+Nodes available: {} => Verfügbare Knoten: {}
+Results: {} => Ergebnisse: {}
+Last => Zuletzt
+Mode => Modus
+Target => Ziel
