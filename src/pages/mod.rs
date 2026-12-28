@@ -13,6 +13,7 @@ pub mod messages;
 pub mod ops;
 pub mod overview;
 mod overview_cards;
+mod overview_view;
 pub mod policy;
 pub mod proxy;
 pub mod router;

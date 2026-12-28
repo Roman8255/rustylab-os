@@ -164,70 +164,126 @@ pub fn draw(p: &Painter, icon: Icon, rect: Rect, color: Color32) {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind { Ap, Desktop, Laptop, Phone, Tablet, Tv, Console, Nas, Camera, Appliance, Light, Watch, Speaker }
 
-/// A rounded tile with a simple device silhouette, used instead of product photos.
+/// A rounded rectangle whose colour runs from the top left to the bottom right corner.
+fn shaded(p: &Painter, r: Rect, radius: f32, from: Color32, to: Color32) {
+    let radius = radius.min(r.width() / 2.0).min(r.height() / 2.0);
+    let mix = |at: Pos2| {
+        let t = (((at.x - r.left()) / r.width() + (at.y - r.top()) / r.height()) / 2.0).clamp(0.0, 1.0);
+        let c = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * t) as u8;
+        Color32::from_rgb(c(from.r(), to.r()), c(from.g(), to.g()), c(from.b(), to.b()))
+    };
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(r.center(), mix(r.center()));
+    let corners = [(r.right() - radius, r.top() + radius, -0.25), (r.right() - radius, r.bottom() - radius, 0.0), (r.left() + radius, r.bottom() - radius, 0.25), (r.left() + radius, r.top() + radius, 0.5)];
+    for (x, y, turn) in corners {
+        for i in 0..=4 {
+            let a = std::f32::consts::TAU * (turn + 0.25 * i as f32 / 4.0);
+            let at = pos2(x + radius * a.cos(), y + radius * a.sin());
+            mesh.colored_vertex(at, mix(at));
+        }
+    }
+    let n = mesh.vertices.len() as u32 - 1;
+    for i in 0..n {
+        mesh.add_triangle(0, 1 + i, 1 + (i + 1) % n);
+    }
+    p.add(Shape::mesh(mesh));
+}
+
+/// A rounded tile with the picture of a device.
 pub fn device_glyph(p: &Painter, rect: Rect, kind: Kind, dark: bool) {
-    let tile = if dark { Color32::from_rgb(0x2a, 0x2d, 0x35) } else { Color32::from_rgb(0xee, 0xf1, 0xf6) };
-    p.rect_filled(rect, rect.width() * 0.26, tile);
+    let tile = if dark { Color32::from_rgb(0x23, 0x25, 0x2b) } else { Color32::from_rgb(0xf2, 0xf4, 0xf7) };
+    p.rect_filled(rect, rect.width() * 0.2, tile);
+    device_art(p, rect.shrink(rect.width() * 0.06), kind);
+}
+
+pub fn device_art(p: &Painter, rect: Rect, kind: Kind) {
     let c = rect.center();
-    let u = rect.width() / 44.0;
-    let body = if dark { Color32::from_rgb(0xb8, 0xbf, 0xcc) } else { Color32::from_rgb(0x2b, 0x30, 0x3b) };
-    let screen = Color32::from_rgb(0x4d, 0x7c, 0xff);
+    let u = rect.width().min(rect.height()) / 40.0; // design grid is 40x40
+    let rgb = |v: u32| Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8);
     let r = |w: f32, h: f32, dx: f32, dy: f32| Rect::from_center_size(pos2(c.x + dx * u, c.y + dy * u), vec2(w * u, h * u));
+    let at = |dx: f32, dy: f32| pos2(c.x + dx * u, c.y + dy * u);
+    let metal = |a: Rect, rad: f32| shaded(p, a, rad * u, rgb(0xf4f6f9), rgb(0x9aa3b2));
+    let black = |a: Rect, rad: f32| shaded(p, a, rad * u, rgb(0x3a3f4b), rgb(0x12141a));
+    let screen = |a: Rect, rad: f32| shaded(p, a, rad * u, rgb(0x38bdf8), rgb(0x6d4cf0));
+    let blue = rgb(0x4d8dff);
+    let edge = Stroke::new(1.0 * u, rgb(0x6b7280));
+    let outlined = |a: Rect, rad: f32| {
+        p.rect_stroke(a, rad * u, edge, egui::StrokeKind::Outside);
+    };
     match kind {
         Kind::Ap => {
-            p.rect_filled(r(24.0, 6.0, 0.0, 1.0), 3.0 * u, body);
-            p.circle_filled(pos2(c.x + 8.0 * u, c.y + 1.0 * u), 1.2 * u, screen);
+            black(r(15.0, 32.0, 0.0, 0.0), 3.0);
+            outlined(r(15.0, 32.0, 0.0, 0.0), 3.0);
+            p.line_segment([at(-3.5, -13.0), at(-3.5, 13.0)], Stroke::new(1.0 * u, rgb(0x4b5162)));
+            p.circle_filled(at(1.5, 11.0), 1.2 * u, rgb(0xcbd5e1));
         }
         Kind::Desktop => {
-            p.rect_filled(r(26.0, 15.0, 0.0, -3.0), 2.5 * u, body);
-            p.rect_filled(r(22.0, 11.0, 0.0, -3.0), 1.5 * u, screen);
-            p.rect_filled(r(8.0, 4.0, 0.0, 8.0), 1.0, body);
+            metal(r(34.0, 13.0, 0.0, 1.0), 4.0);
+            p.rect_filled(r(8.0, 2.0, -7.0, 3.0), u, rgb(0x4b5162));
+            p.circle_filled(at(10.0, 3.0), 1.2 * u, rgb(0x34d399));
         }
         Kind::Laptop => {
-            p.rect_filled(r(24.0, 15.0, 0.0, -3.0), 2.0 * u, body);
-            p.rect_filled(r(20.0, 11.0, 0.0, -3.0), 1.0 * u, screen);
-            p.rect_filled(r(30.0, 2.5, 0.0, 6.5), 1.2 * u, body);
+            metal(r(30.0, 20.0, 0.0, -4.0), 2.5);
+            black(r(27.0, 17.0, 0.0, -4.0), 1.5);
+            screen(r(25.0, 15.0, 0.0, -4.0), 1.0);
+            metal(r(38.0, 3.5, 0.0, 9.0), 1.7);
         }
-        Kind::Phone | Kind::Watch => {
-            let (w, h) = if kind == Kind::Phone { (12.0, 24.0) } else { (14.0, 16.0) };
-            p.rect_filled(r(w, h, 0.0, 0.0), 3.0 * u, body);
-            p.rect_filled(r(w - 3.0, h - 4.0, 0.0, 0.0), 2.0 * u, screen);
+        Kind::Phone => {
+            black(r(18.0, 34.0, 0.0, 0.0), 4.5);
+            outlined(r(18.0, 34.0, 0.0, 0.0), 4.5);
+            screen(r(15.0, 31.0, 0.0, 0.0), 3.0);
+            p.rect_filled(r(6.0, 2.2, 0.0, -12.5), 1.1 * u, rgb(0x0b0d12));
+        }
+        Kind::Watch => {
+            black(r(9.0, 34.0, 0.0, 0.0), 3.0);
+            metal(r(18.0, 21.0, 0.0, 0.0), 6.0);
+            screen(r(14.0, 17.0, 0.0, 0.0), 4.0);
         }
         Kind::Tablet => {
-            p.rect_filled(r(22.0, 28.0, 0.0, 0.0), 3.0 * u, body);
-            p.rect_filled(r(18.0, 24.0, 0.0, 0.0), 1.5 * u, screen);
+            black(r(34.0, 27.0, 0.0, 0.0), 4.0);
+            outlined(r(34.0, 27.0, 0.0, 0.0), 4.0);
+            screen(r(30.0, 23.0, 0.0, 0.0), 2.0);
         }
         Kind::Tv => {
-            p.rect_filled(r(30.0, 18.0, 0.0, -2.0), 2.0 * u, body);
-            p.rect_filled(r(26.0, 14.0, 0.0, -2.0), 1.0 * u, screen);
-            p.rect_filled(r(10.0, 2.0, 0.0, 9.0), 1.0, body);
+            black(r(36.0, 23.0, 0.0, -3.0), 2.0);
+            outlined(r(36.0, 23.0, 0.0, -3.0), 2.0);
+            screen(r(33.0, 20.0, 0.0, -3.0), 1.0);
+            metal(r(14.0, 2.5, 0.0, 12.0), 1.0);
         }
         Kind::Console => {
-            p.rect_filled(r(11.0, 28.0, 0.0, 0.0), 4.0 * u, Color32::from_rgb(0xf3, 0xf4, 0xf6));
-            p.rect_stroke(r(11.0, 28.0, 0.0, 0.0), 4.0 * u, Stroke::new(1.5 * u, body), egui::StrokeKind::Middle);
-            p.rect_filled(r(3.0, 22.0, 0.0, 0.0), 1.5 * u, screen);
+            black(r(36.0, 20.0, 0.0, 0.0), 9.0);
+            outlined(r(36.0, 20.0, 0.0, 0.0), 9.0);
+            p.rect_filled(r(9.0, 3.0, -8.0, 0.0), u, blue);
+            p.rect_filled(r(3.0, 9.0, -8.0, 0.0), u, blue);
+            p.circle_filled(at(7.0, 2.0), 2.0 * u, blue);
+            p.circle_filled(at(11.5, -2.5), 2.0 * u, rgb(0xe2e8f0));
         }
         Kind::Nas => {
-            p.rect_filled(r(18.0, 26.0, 0.0, 0.0), 3.0 * u, body);
-            for i in 0..3 {
-                p.rect_filled(r(12.0, 3.0, 0.0, -7.0 + 6.5 * i as f32), 1.0, screen);
-            }
+            shaded(p, r(25.0, 33.0, 0.0, 0.0), 4.0 * u, rgb(0x33558a), rgb(0x111a2e));
+            outlined(r(25.0, 33.0, 0.0, 0.0), 4.0);
+            p.circle_stroke(at(0.0, -4.0), 5.5 * u, Stroke::new(2.0 * u, blue));
+            p.circle_filled(at(0.0, 10.0), 1.3 * u, rgb(0x34d399));
         }
         Kind::Camera => {
-            p.circle_filled(pos2(c.x, c.y), 11.0 * u, body);
-            p.circle_filled(pos2(c.x, c.y), 5.0 * u, screen);
+            metal(r(12.0, 8.0, 0.0, 13.0), 3.0);
+            p.circle_filled(at(0.0, -3.0), 14.0 * u, rgb(0xe8ebf0));
+            p.circle_filled(at(0.0, -3.0), 8.0 * u, rgb(0x171a21));
+            p.circle_filled(at(0.0, -3.0), 3.6 * u, blue);
         }
         Kind::Appliance => {
-            p.rect_filled(r(20.0, 26.0, 0.0, 0.0), 3.0 * u, body);
-            p.circle_filled(pos2(c.x, c.y + 3.0 * u), 6.0 * u, screen);
+            metal(r(28.0, 34.0, 0.0, 0.0), 4.0);
+            p.circle_filled(at(0.0, 4.0), 9.5 * u, rgb(0x4b5162));
+            p.circle_filled(at(0.0, 4.0), 7.0 * u, rgb(0x38bdf8));
+            p.circle_filled(at(8.0, -11.0), 1.8 * u, rgb(0x2563eb));
         }
         Kind::Light => {
-            p.circle_filled(pos2(c.x, c.y), 9.0 * u, Color32::from_rgb(0xf5, 0xc5, 0x42));
-            p.rect_filled(r(10.0, 4.0, 0.0, 10.0), 1.0, body);
+            p.circle_filled(at(0.0, -4.0), 11.0 * u, rgb(0xfbd24e));
+            metal(r(11.0, 9.0, 0.0, 10.0), 2.0);
         }
         Kind::Speaker => {
-            p.rect_filled(r(18.0, 20.0, 0.0, 1.0), 8.0 * u, body);
-            p.circle_filled(pos2(c.x, c.y - 4.0 * u), 3.0 * u, screen);
+            black(r(22.0, 30.0, 0.0, 0.0), 10.0);
+            outlined(r(22.0, 30.0, 0.0, 0.0), 10.0);
+            p.circle_filled(at(0.0, -9.0), 4.0 * u, blue);
         }
     }
 }
