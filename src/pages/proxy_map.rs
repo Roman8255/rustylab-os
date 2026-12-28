@@ -2,7 +2,7 @@
 //! Natural Earth 1:50m (public domain), simplified.
 
 use super::{list, size, word};
-use crate::i18n::{tr, trf};
+use crate::i18n::trf;
 use crate::theme::pal;
 use crate::widgets::*;
 use egui::{pos2, vec2, Pos2, Rect, Sense, Shape, Stroke, Ui};
@@ -55,7 +55,16 @@ pub(super) fn map(ui: &mut Ui, rows: &[Value], selected: &mut Option<String>, ho
             None => Stroke::new(0.6, p.ink3.gamma_multiply(0.5)),
         };
         for ring in &c.rings {
-            painter.add(Shape::closed_line(ring.iter().map(|q| place(*q)).collect(), stroke));
+            // points closer than a pixel make long spikes where the line turns sharply
+            let mut points: Vec<Pos2> = Vec::with_capacity(ring.len());
+            for q in ring.iter().map(|q| place(*q)) {
+                if points.last().is_none_or(|last| last.distance(q) >= 1.5) {
+                    points.push(q);
+                }
+            }
+            if points.len() > 2 {
+                painter.add(Shape::closed_line(points, stroke));
+            }
         }
     }
     let from = home.and_then(|h| world().iter().find(|c| c.code == h)).map(|c| place(c.at));
@@ -98,21 +107,6 @@ pub(super) fn details(ui: &mut Ui, row: &Value, all: u64, selected: &mut Option<
             ui.label(raw(word(d, "key"), 13.0, p.ink));
             ui.label(raw(size(d["bytes"].as_u64().unwrap_or(0)), 12.5, p.ink2));
         });
-    }
-}
-
-/// What kinds of apps the counted names belong to.
-pub(super) fn apps(ui: &mut Ui, apps: &[Value]) {
-    let p = pal(ui);
-    let all: u64 = apps.iter().filter_map(|a| a["bytes"].as_u64()).sum();
-    if all == 0 {
-        return;
-    }
-    ui.add_space(8.0);
-    ui.label(rt("App categories", 13.0, p.ink2));
-    for a in apps {
-        let n = a["bytes"].as_u64().unwrap_or(0);
-        super::share_row(ui, &tr(word(a, "key")), n as f32 / all as f32, p.blue, &size(n));
     }
 }
 
