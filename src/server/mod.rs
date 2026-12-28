@@ -26,6 +26,7 @@ mod history;
 mod host;
 mod http;
 mod metrics;
+pub(crate) mod safety;
 mod status;
 mod traffic_api;
 mod web;
@@ -119,6 +120,13 @@ fn handle(stream: TcpStream, from: IpAddr, sh: Arc<Shared>) {
             }
             let body: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
             let s = |k: &str| body.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+            // changes nothing on the router, and its answer is not just "ok"
+            if p == "/api/confirm" {
+                return match sh.api.tokens.issue(&s("op"), &s("target"), from, Instant::now()) {
+                    Ok(v) => respond(&stream, 200, "application/json", v.to_string().as_bytes(), ""),
+                    Err(e) => refuse(&stream, 400, &e, ""),
+                };
+            }
             let result = match p {
                 "/api/pause" => sh.host.set_paused(&s("mac"), body.get("pause").and_then(|v| v.as_bool()).unwrap_or(true)),
                 "/api/docker" => sh.host.docker(&s("name"), &s("action")).map(|()| None),
@@ -127,11 +135,15 @@ fn handle(stream: TcpStream, from: IpAddr, sh: Arc<Shared>) {
                 "/api/traffic" => sh.traffic_action(&body).map(|()| None),
                 p => api::post(&sh, p, &body).unwrap_or_else(|| Err("unknown request".into())).map(|()| None),
             };
-            let (code, out) = match result {
+            let (code, mut out) = match result {
                 Ok(None) => (200, json!({"ok": true})),
                 Ok(Some(note)) => (200, json!({"ok": true, "note": note})),
                 Err(e) => (400, json!({"ok": false, "error": e})),
             };
+            // a change that waits to be kept is told with the answer of the request that made it
+            if let Some(pending) = safety::status(&sh.host).filter(|_| code == 200) {
+                out["pending"] = pending.json();
+            }
             // also after a failure: part of it may have been done
             sh.api.changed();
             // Capture changes nothing on the router, so no costly re-read for it. A pause that
@@ -189,6 +201,19 @@ pub fn start(host: Host, password: String, listen: &str) -> Result<(SocketAddr, 
     })?;
     // apart from the sampler, so that a slow command leaves no hole in the speed chart
     let slow = sh.clone();
+    let recovering = sh.clone();
+    // apart from the others: a reload takes long. A second line behind the guard.
+    background(move || {
+        safety::resume(&recovering.host);
+        loop {
+            std::thread::sleep(Duration::from_secs(5));
+            if let Err(e) = safety::recover(&recovering.host) {
+                if !matches!(e, safety::Error::Busy | safety::Error::Manual | safety::Error::Drift) {
+                    host::log_line(&format!("network recovery: {e}"));
+                }
+            }
+        }
+    })?;
     background(move || loop {
         std::thread::sleep(Duration::from_secs(5));
         slow.refresh(true);
