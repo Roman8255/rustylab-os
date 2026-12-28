@@ -5,15 +5,34 @@
 //! * router agent: `rustylab-os --serve` serves the same data as a web page from the
 //!   router itself. Build it without the window code for small routers:
 //!   `cargo build --release --no-default-features`.
+//!
+//! The window app is also built for the browser (`wasm32`, see `webapp`): the agent hands it out.
+// the browser build leaves out what only a computer or a router can do
+#![cfg_attr(target_arch = "wasm32", allow(dead_code))]
+
+/// Code with threads, sockets, files or programs: not in the browser build.
+macro_rules! native {
+    ($($item:item)*) => { $(#[cfg(not(target_arch = "wasm32"))] $item)* };
+}
+
+mod clock;
 mod connect;
-mod http;
 mod openwrt;
-mod server;
 mod speedtest;
 mod traffic;
+// also in tests, where it is checked against the agent
+#[cfg(any(test, target_arch = "wasm32"))]
+mod webapp;
+native! {
+    mod http;
+    mod server;
+}
 
 #[cfg(feature = "gui")]
 include!("gui_main.rs");
+
+#[cfg(all(target_arch = "wasm32", not(feature = "gui")))]
+compile_error!("the browser build is the window app: it needs the feature `gui`");
 
 #[cfg(not(feature = "gui"))]
 fn main() {

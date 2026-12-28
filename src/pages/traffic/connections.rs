@@ -1,6 +1,6 @@
 //! The "Connections" tab: which device talks to which host.
 use super::stats::export_connections;
-use super::{body, cell, device_of, empty_flows, fmt_opt, label_cell, origin, txt, up_down, Source};
+use super::{body, cell, device_of, empty_flows, fmt_opt, label_cell, origin, txt, up_down};
 use crate::i18n::{tr, trf};
 use crate::icons;
 use crate::sim::Sim;
@@ -19,12 +19,12 @@ pub(super) fn connections(ui: &mut Ui, sim: &Sim, st: &mut State) {
     body(ui, |ui| {
         ui.label(rt("Who talks to whom", 18.0, p.ink).strong());
         origin(ui, st.traffic.source, kernel);
-        if st.traffic.source != Source::File && sim.real.as_ref().is_some_and(|r| r.snap.conntrack.is_none()) {
+        if st.traffic.table_unread(sim, st.web) {
             muted(ui, "The router's connection table could not be read.");
         }
         ui.add_space(10.0);
         if st.traffic.flow_cache.as_ref().is_some_and(|c| !c.devices.is_empty()) {
-            export_connections(ui, &mut st.traffic);
+            export_connections(ui, &mut st.traffic, st.web);
             ui.add_space(10.0);
         }
         let t = &mut st.traffic;

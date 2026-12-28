@@ -1,5 +1,6 @@
 //! The state of the machine and the speed test: `/api/status`.
 
+use super::api;
 use super::host::*;
 use super::Shared;
 use crate::openwrt::{self, ContainerInfo, Lease};
@@ -50,6 +51,11 @@ pub struct Speed {
     /// Set while a test runs: the part and its speed right now.
     pub(super) running: Option<(speedtest::Part, Option<f32>)>,
     pub(super) last: Option<Result<speedtest::Report, String>>,
+}
+
+fn containers_json(all: Option<&[ContainerInfo]>) -> Option<Vec<Value>> {
+    let one = |c: &ContainerInfo| json!({"name": c.name, "image": c.image, "running": c.running, "port": c.port, "status": c.status});
+    Some(all?.iter().map(one).collect())
 }
 
 impl Shared {
@@ -167,6 +173,36 @@ impl Shared {
         self.store().set_home_prefixes(&lan6);
     }
 
+    /// What the window app needs in a browser (`openwrt::Snapshot`). The byte counters are read
+    /// now: the sampler's are up to a second old, and speeds made from two clocks would jump
+    /// between nothing and double.
+    ///
+    /// `table`: with the connection table, which is large; `?conntrack=0` leaves it out, as the
+    /// window app asks for it only now and then.
+    pub(super) fn snapshot_json(self: &Arc<Self>, table: bool) -> Value {
+        // before the counters, so that waiting for the lock does not make them old
+        let mut v = {
+            let s = self.status.lock().unwrap();
+            json!({
+                "hostname": s.hostname, "model": s.model, "release": s.release, "uptime_s": s.uptime_s, "load1": s.load1,
+                "mem_total": s.mem_total, "mem_free": s.mem_free, "temp_c": s.temp_c, "wan_ip": s.wan_ip, "wan_dev": self.host.wan,
+                "leases": s.leases.as_ref().map(|all| all.iter().map(|l| json!({"hostname": l.hostname, "ip": l.ip, "mac": l.mac})).collect::<Vec<_>>()),
+                "paused": s.paused, "offload": s.offload, "lan6": s.lan6.iter().map(Ipv6Addr::to_string).collect::<Vec<_>>(),
+                "containers": containers_json(s.containers.as_deref()),
+            })
+        };
+        v["hw"] = api::hardware(self);
+        if table {
+            v["conntrack"] = json!(api::conntrack(self));
+        }
+        // our clock at this very moment: the answers arrive at uneven distances
+        v["taken_ms"] = json!(self.began.elapsed().as_millis() as u64);
+        let (rx, tx) = self.host.counters().unzip();
+        v["rx_bytes"] = json!(rx);
+        v["tx_bytes"] = json!(tx);
+        v
+    }
+
     pub fn status_json(&self) -> Value {
         let s = self.status.lock().unwrap();
         let (up, down) = s.hist.back().copied().flatten().unzip();
@@ -180,8 +216,7 @@ impl Shared {
             "rate": {"up": up, "down": down}, "history": hist,
             "leases": s.leases.as_ref().map(|all| all.iter().map(|l| json!({"hostname": l.hostname, "ip": l.ip, "mac": l.mac,
                 "paused": paused(&l.mac)})).collect::<Vec<_>>()),
-            "containers": s.containers.as_ref().map(|c| c.iter().map(|c| json!({"name": c.name, "image": c.image,
-                "running": c.running, "port": c.port, "status": c.status})).collect::<Vec<_>>()),
+            "containers": containers_json(s.containers.as_deref()),
         })
     }
 }

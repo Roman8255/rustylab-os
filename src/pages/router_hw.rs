@@ -46,7 +46,8 @@ pub fn show(ui: &mut Ui, sim: &Sim, st: &State, tab: usize) {
         }
         ui.add_space(10.0);
         let Some((real, hw)) = sim.real.as_ref().and_then(|r| Some((r, r.snap.hw.as_ref()?))) else {
-            muted(ui, "Waiting for the first reading…");
+            let lost = sim.real.as_ref().is_some_and(|r| r.had_hw);
+            muted(ui, if lost { "Ports and Wi-Fi are not being reported right now." } else { "Waiting for the first reading…" });
             return;
         };
         if tab == 0 {

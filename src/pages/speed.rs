@@ -16,6 +16,12 @@ fn num(v: Option<f32>) -> String {
     }
 }
 
+/// Why the test failed, translated: some texts are keys of the app, others finished sentences
+/// with values in them.
+fn why(e: &str) -> String {
+    Some(tr(e)).filter(|t| t != e).unwrap_or_else(|| super::messages::error(e))
+}
+
 /// End of the dial: the first round number that holds the value.
 fn dial_top(v: f32) -> f32 {
     [10.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1000.0, 2500.0, 5000.0, 10_000.0].into_iter().find(|t| v <= *t).unwrap_or(v)
@@ -64,8 +70,11 @@ pub fn show(ui: &mut Ui, sim: &mut Sim, st: &mut State) {
     super::body(ui, |ui| {
         ui.vertical_centered(|ui| {
             let running = matches!(st.speed, SpeedPhase::Running { .. });
-            ui.add_enabled_ui(!running, |ui| seg(ui, &mut st.speed_where, &SPEED_WHERE, false));
-            ui.add_space(8.0);
+            // a browser cannot measure by itself, so there is nothing to choose
+            if !st.web {
+                ui.add_enabled_ui(!running, |ui| seg(ui, &mut st.speed_where, &SPEED_WHERE, false));
+                ui.add_space(8.0);
+            }
             let other = !st.sample && matches!(st.rt, Some((Some(_), _)));
             muted(ui, match (st.speed_where, sim.real.is_some()) {
                 (0, _) if other => "The connected router cannot run the test, so this computer does.",
@@ -138,7 +147,7 @@ pub fn show(ui: &mut Ui, sim: &mut Sim, st: &mut State) {
                 ui.label(rt(match place { Some(n) => trf("Measured on the router {}", &[n]), None => tr("Measured from this computer") }, 13.0, p.ink2));
                 if let Some(e) = &report.problem { ui.label(rt(trf("Not everything could be measured: {}", &[e]), 12.5, p.ink3)); }
             }
-            if let SpeedPhase::Failed(e) = &st.speed { ui.label(rt(e, 13.0, p.bad)); }
+            if let SpeedPhase::Failed(e) = &st.speed { ui.label(raw(why(e), 13.0, p.bad)); }
             if let Some(e) = &st.speed_note { ui.label(rt(trf("The router could not run the test: {}", &[&tr(e)]), 12.5, p.ink3)); }
             ui.add_space(12.0);
             muted(ui, "Contacts speed.cloudflare.com and uses the full line for about 15 seconds.");
@@ -154,6 +163,15 @@ mod tests {
     fn missing_values_and_the_dial() {
         assert_eq!((num(None), num(Some(3.24)), num(Some(431.6))), ("–".into(), "3.2".into(), "432".into()));
         assert_eq!((dial_top(9.0), dial_top(300.0), dial_top(20_000.0)), (10.0, 500.0, 20_000.0));
+    }
+
+    #[test]
+    fn a_failure_is_translated_both_ways() {
+        crate::i18n::set(1);
+        for e in ["the router does not allow it yet, see scripts/allow-speed-test.sh", "the agent answered HTTP 500"] {
+            assert_ne!(why(e), e);
+        }
+        assert_eq!(why("something new"), "something new");
     }
 
     #[test]

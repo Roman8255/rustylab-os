@@ -2,14 +2,20 @@
 //! (`uhttpd-mod-ubus` + `rpcd`, plain HTTP on the LAN): reads status and sends commands.
 //! Also contains a tiny stand-in router (`--mock-openwrt <port>`) so everything can be
 //! tested in Docker without hardware.
-use crate::speedtest::{self, Part};
-use serde_json::{json, Value};
+use crate::clock::Instant;
+use crate::speedtest;
+use serde_json::Value;
 use std::collections::VecDeque;
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{Ipv6Addr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::net::Ipv6Addr;
+native! {
+    use crate::speedtest::Part;
+    use serde_json::json;
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{mpsc, Arc, Mutex};
+    use std::time::Duration;
+}
 
 pub const NULL_SESSION: &str = "00000000000000000000000000000000";
 const PAUSE_PREFIX: &str = "rustylab_pause_";
@@ -128,6 +134,8 @@ pub struct Hardware {
 
 #[derive(Clone, Debug, Default)]
 pub struct Snapshot {
+    /// When the counters were read, in milliseconds of the router's own clock. Only the agent says it.
+    pub taken_ms: Option<u64>,
     pub hostname: String,
     pub model: String,
     pub release: String,
@@ -189,12 +197,19 @@ pub struct Real {
     pub hist: VecDeque<Rate>,
     last: Option<(Option<u64>, Option<u64>, Instant)>,
     pub last_push: f64,
+    /// The router told these before. Its pages then stay open and say that it does not now.
+    pub had_containers: bool,
+    pub had_hw: bool,
 }
 
 impl Real {
     pub fn new(snap: Snapshot) -> Self {
-        let mut r = Real { snap: Snapshot::default(), rate: (None, None), hist: VecDeque::new(), last: None, last_push: 0.0 };
-        r.update(snap, Instant::now());
+        Self::read_at(snap, Instant::now())
+    }
+
+    pub fn read_at(snap: Snapshot, at: Instant) -> Self {
+        let mut r = Real { snap: Snapshot::default(), rate: (None, None), hist: VecDeque::new(), last: None, last_push: 0.0, had_containers: false, had_hw: false };
+        r.update(snap, at);
         r
     }
 
@@ -205,13 +220,17 @@ impl Real {
                 self.rate = (mbps(tx, snap.tx_bytes, dt), mbps(rx, snap.rx_bytes, dt));
             }
         }
+        // The agent answers in full every time: what is missing there is no longer known.
+        let whole = snap.taken_ms.is_some();
         // keep the last container list when this poll did not ask for one
-        if snap.containers.is_none() {
+        if snap.containers.is_none() && !whole {
             snap.containers = self.snap.containers.take();
         }
         match (&mut snap.hw, self.snap.hw.take()) {
+            // the agent repeats a reading until there is a new one: it keeps its speeds
+            (Some(now), Some(before)) if now.at == before.at => *now = before,
             (Some(now), Some(before)) => port_speeds(&before, now),
-            (none @ None, before) => *none = before,
+            (none @ None, before) if !whole => *none = before,
             _ => {}
         }
         // asked for on the same polls, so the last table stands in between
@@ -220,6 +239,8 @@ impl Real {
             snap.conntrack = self.snap.conntrack.take();
         }
         self.last = Some((snap.rx_bytes, snap.tx_bytes, at));
+        self.had_containers |= snap.containers.is_some();
+        self.had_hw |= snap.hw.is_some();
         self.snap = snap;
     }
 
@@ -248,11 +269,15 @@ impl Real {
     }
 }
 
+/// Seconds between two readings beyond which no speed is made from them.
+const LONGEST_GAP: f32 = 20.0;
+
 /// Speed between two readings of one counter. Unknown when a reading is missing or the counter
 /// went down (it wrapped or started again).
 fn mbps(before: Option<u64>, now: Option<u64>, seconds: f32) -> Option<f32> {
     let bytes = now?.checked_sub(before?)?;
-    (seconds > 0.2).then(|| bytes as f32 * 8.0 / seconds / 1.0e6)
+    // after a long silence (a tab that was hidden) an average would pass for the speed now
+    (seconds > 0.2 && seconds <= LONGEST_GAP).then(|| bytes as f32 * 8.0 / seconds / 1.0e6)
 }
 
 fn port_speeds(before: &Hardware, now: &mut Hardware) {
@@ -390,9 +415,12 @@ pub fn parse_radios(v: &Value) -> Vec<Radio> {
         .collect()
 }
 
-/// Signal and noise in dBm; the router says 0 when it does not know.
-fn dbm(v: &Value) -> Option<i32> {
-    v.as_i64().filter(|n| (-200..0).contains(n)).map(|n| n as i32)
+/// Signal and noise in dBm; the router says 0 when it does not know. Some versions print the
+/// negative number as an unsigned one.
+pub fn dbm(v: &Value) -> Option<i32> {
+    let n = v.as_i64()?;
+    let n = if n > i32::MAX as i64 { n - (1 << 32) } else { n };
+    (-200..0).contains(&n).then_some(n as i32)
 }
 
 /// ubus `iwinfo assoclist`.
@@ -493,6 +521,7 @@ pub fn paused_from_sections(v: &Value) -> Vec<String> {
         .collect()
 }
 
+native! {
 pub struct Client {
     base: String,
     sid: String,
@@ -592,7 +621,7 @@ impl Client {
         let conntrack = if with_docker { self.exec("/bin/cat", &["/proc/net/nf_conntrack"]).ok() } else { None };
         // last, so that the slow questions above do not come between the counters and their time
         let (rx_bytes, tx_bytes) = self.wan_counters(&wan);
-        Ok(Snapshot { hostname, model, release, uptime_s, load1, mem_total, mem_free, leases, rx_bytes, tx_bytes, wan_ip, hw: None, temp_c, paused, containers, conntrack, conntrack_asked: with_docker, lan6, offload })
+        Ok(Snapshot { taken_ms: None, hostname, model, release, uptime_s, load1, mem_total, mem_free, leases, rx_bytes, tx_bytes, wan_ip, hw: None, temp_c, paused, containers, conntrack, conntrack_asked: with_docker, lan6, offload })
     }
 
     /// (received, sent) bytes of the WAN device. When the device changes, for example after a
@@ -607,36 +636,8 @@ impl Client {
         }
     }
 
-    /// Ports and Wi-Fi. Several questions, so ask rarely. Clients and signal come from the
-    /// package `rpcd-mod-iwinfo`, which not every router has.
     pub fn hardware(&self) -> Hardware {
-        let wan = self.call("network.interface.wan", "status", json!({})).unwrap_or(Value::Null);
-        let wan_port = wan["device"].as_str().and_then(|d| d.split('.').next()).map(String::from);
-        let ports = self.call("network.device", "status", json!({})).map(|v| parse_ports(&v, wan_port.as_deref())).map_err(Missing::from_error);
-        let at = Instant::now();
-        let mut radios = self.call("network.wireless", "status", json!({})).map(|v| parse_radios(&v)).map_err(Missing::from_error);
-        // asking again for the next network would give the same answer
-        let mut refused = None;
-        for radio in radios.iter_mut().flatten() {
-            for net in radio.networks.iter_mut().filter(|n| !n.device.is_empty()) {
-                if let Some(why) = refused {
-                    net.stations = Err(why);
-                    continue;
-                }
-                let ask = |method: &str| self.call("iwinfo", method, json!({"device": net.device})).map_err(Missing::from_error);
-                net.stations = ask("assoclist").and_then(|v| parse_stations(&v).ok_or(Missing::Failed));
-                match net.stations {
-                    Err(why @ (Missing::NotInstalled | Missing::Denied)) => refused = Some(why),
-                    _ => if let Ok(info) = ask("info") {
-                        net.noise = dbm(&info["noise"]);
-                        if let Some(channel) = info["channel"].as_u64().filter(|c| *c > 0) {
-                            radio.channel = Some(channel.to_string());
-                        }
-                    },
-                }
-            }
-        }
-        Hardware { ports, radios, wan_port, at }
+        read_hardware(|object, method, args| self.call(object, method, args).map_err(Missing::from_error))
     }
 
     fn reload_firewall(&self) -> Result<(), String> {
@@ -747,6 +748,41 @@ impl Client {
     }
 }
 
+/// Ports and Wi-Fi. Several questions, so ask rarely. `ask` is one ubus call: the window app
+/// makes it over the network, the agent on the router itself. Clients and signal come from the
+/// package `rpcd-mod-iwinfo`, which not every router has.
+pub fn read_hardware(ask: impl Fn(&str, &str, Value) -> Result<Value, Missing>) -> Hardware {
+    let wan = ask("network.interface.wan", "status", json!({})).unwrap_or(Value::Null);
+    let wan_port = wan["device"].as_str().and_then(|d| d.split('.').next()).map(String::from);
+    let ports = ask("network.device", "status", json!({})).map(|v| parse_ports(&v, wan_port.as_deref()));
+    let at = Instant::now();
+    let mut radios = ask("network.wireless", "status", json!({})).map(|v| parse_radios(&v));
+    // asking again for the next network would give the same answer
+    let mut refused = None;
+    for radio in radios.iter_mut().flatten() {
+        for net in radio.networks.iter_mut().filter(|n| !n.device.is_empty()) {
+            if let Some(why) = refused {
+                net.stations = Err(why);
+                continue;
+            }
+            let iwinfo = |method: &str| ask("iwinfo", method, json!({"device": net.device}));
+            net.stations = iwinfo("assoclist").and_then(|v| parse_stations(&v).ok_or(Missing::Failed));
+            match net.stations {
+                Err(why @ (Missing::NotInstalled | Missing::Denied)) => refused = Some(why),
+                _ => if let Ok(info) = iwinfo("info") {
+                    net.noise = dbm(&info["noise"]);
+                    if let Some(channel) = info["channel"].as_u64().filter(|c| *c > 0) {
+                        radio.channel = Some(channel.to_string());
+                    }
+                },
+            }
+        }
+    }
+    Hardware { ports, radios, wan_port, at }
+}
+
+} // native
+
 pub fn cmd_label(cmd: &Cmd) -> String {
     match cmd {
         Cmd::Reboot => "Restart gateway".into(),
@@ -758,8 +794,13 @@ pub fn cmd_label(cmd: &Cmd) -> String {
     }
 }
 
+/// In a browser the same thing asks the agent.
+#[cfg(target_arch = "wasm32")]
+pub use crate::webapp::worker::Worker;
+
+native! {
 /// How often ports and Wi-Fi are asked about.
-const HARDWARE_EVERY: Duration = Duration::from_secs(10);
+pub const HARDWARE_EVERY: Duration = Duration::from_secs(10);
 
 /// Background poller. Dropping the handle (or calling `stop`) ends the thread.
 pub struct Worker {
@@ -1144,6 +1185,8 @@ pub fn serve_mock(bind: &str) -> std::io::Result<std::net::SocketAddr> {
     serve_mock_state(bind).map(|(a, _)| a)
 }
 
+} // native
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1372,6 +1415,22 @@ mod tests {
     fn reads_the_ping_summary() {
         assert_eq!(parse_ping("64 bytes from 192.0.2.1\nround-trip min/avg/max = 16.426/17.036/17.466 ms\n"), Some(17.036));
         assert_eq!(parse_ping("5 packets transmitted, 0 packets received, 100% packet loss\n"), None);
+    }
+
+    /// An answer of the agent is whole: what it no longer knows must not stay on screen.
+    #[test]
+    fn nothing_the_agent_stopped_telling_is_kept() {
+        let hw = Hardware { ports: Ok(Vec::new()), radios: Ok(Vec::new()), wan_port: None, at: Instant::now() };
+        for taken_ms in [None, Some(1)] {
+            let full = Snapshot { containers: Some(Vec::new()), hw: Some(hw.clone()), ..counted(Some(1)) };
+            let mut r = Real::new(full);
+            r.update(Snapshot { taken_ms, ..counted(Some(2)) }, Instant::now());
+            assert_eq!((r.snap.containers.is_some(), r.snap.hw.is_some()), (taken_ms.is_none(), taken_ms.is_none()));
+            assert!(r.had_containers && r.had_hw, "so the open page stays");
+        }
+        let (start, mut r) = (Instant::now(), Real::new(counted(Some(0))));
+        r.update(counted(Some(1_000_000)), start + Duration::from_secs(60));
+        assert_eq!(r.rate, (None, None), "a minute's average is not the speed now");
     }
 
     fn counted(rx: Option<u64>) -> Snapshot {

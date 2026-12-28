@@ -6,7 +6,8 @@ const JS: &str = "text/javascript; charset=utf-8";
 /// Content type and text of a page file.
 pub(super) fn asset(path: &str) -> Option<(&'static str, &'static str)> {
     Some(match path {
-        "/" => (HTML, include_str!("../web/index.html")),
+        // `/` is the console when it is installed (`console.rs`), this one is always there
+        "/" | "/light" => (HTML, include_str!("../web/index.html")),
         "/app.css" => ("text/css; charset=utf-8", include_str!("../web/app.css")),
         "/core.js" => (JS, include_str!("../web/core.js")),
         "/overview.js" => (JS, include_str!("../web/overview.js")),

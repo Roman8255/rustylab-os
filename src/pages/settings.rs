@@ -175,18 +175,23 @@ pub fn show(ui: &mut Ui, _sim: &mut Sim, st: &mut State) {
             });
             ui.add_space(4.0);
             ui.checkbox(&mut st.live, crate::i18n::tr("Live refresh"));
-            ui.checkbox(&mut st.sample, crate::i18n::tr("Show sample data"));
-            muted(ui, "A made-up home for looking around. When off, only your router's data is shown.");
-        });
-        ui.add_space(12.0);
-        focus(ui, st, 2);
-        focus(ui, st, 6);
-        card(ui, |ui| {
-            if st.sample {
-                muted(ui, "Sample data is on, so your router is not used. Switch it off to see real data.");
+            if !st.web {
+                ui.checkbox(&mut st.sample, crate::i18n::tr("Show sample data"));
+                muted(ui, "A made-up home for looking around. When off, only your router's data is shown.");
             }
-            ui.add_enabled_ui(!st.sample, |ui| router_card(ui, st));
         });
+        // a browser belongs to the router it came from: there is nothing to connect
+        if !st.web {
+            ui.add_space(12.0);
+            focus(ui, st, 2);
+            focus(ui, st, 6);
+            card(ui, |ui| {
+                if st.sample {
+                    muted(ui, "Sample data is on, so your router is not used. Switch it off to see real data.");
+                }
+                ui.add_enabled_ui(!st.sample, |ui| router_card(ui, st));
+            });
+        }
         ui.add_space(12.0);
         focus(ui, st, 3);
         card(ui, |ui| {
@@ -233,6 +238,10 @@ pub fn show(ui: &mut Ui, _sim: &mut Sim, st: &mut State) {
             kv(ui, "Version", val(ui, env!("CARGO_PKG_VERSION")));
             let data = if st.sample { "Sample network (simulated)" } else if st.rt.is_some() { "Your router" } else { "No router connected" };
             kv(ui, "Data", val(ui, data));
+            // the plain page works without this drawn console, also with a screen reader
+            if st.web && link(ui, "Open the light page").clicked() {
+                ui.ctx().open_url(egui::OpenUrl::same_tab("/light"));
+            }
         });
     });
     st.settings_focus = None; // also when that card is not on the page
