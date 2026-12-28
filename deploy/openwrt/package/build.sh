@@ -1,5 +1,7 @@
 #!/bin/sh
-# Builds the OpenWrt packages of the router agent without the OpenWrt SDK. Runs as root inside
+# Builds the OpenWrt packages of the router agent without the OpenWrt SDK. When WEB_DIR has the files
+# of the browser console (scripts/build-web.sh) they become a second package, rustylab-web, for every
+# architecture: small routers keep the agent alone. Runs as root inside
 # docker/package.Dockerfile (needs GNU tar and apk-tools 3); start it with scripts/package-openwrt.sh.
 #   build.sh <static program> <version> <output folder> <OpenWrt architecture>...
 # Both formats are laid out like the official packages: an .ipk is a gzip tar of debian-binary,
@@ -16,6 +18,9 @@ NAME=rustylab-agent
 SUMMARY="RustyLab OS router agent: web console for this router"
 URL=https://github.com/Roman8255/rustylab-os
 CONFFILE=/etc/config/rustylab
+WEB=rustylab-web
+WEB_SUMMARY="RustyLab OS browser console: the desktop console, served by rustylab-agent"
+WEB_DIR="${WEB_DIR:-}"
 SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-0}"
 export SOURCE_DATE_EPOCH
 
@@ -74,7 +79,7 @@ EOF
   echo "$CONFFILE" > "$dir/control/conffiles"
   { wrapper; echo 'default_postinst $0 $@'; } > "$dir/control/postinst"
   { wrapper; echo 'default_prerm $0 $@'; } > "$dir/control/prerm"
-  for s in preinst postinst-pkg prerm-pkg; do cp "$HERE/package/$s" "$dir/control/$s"; done
+  cp "$WORK/preinst" "$HERE/package/postinst-pkg" "$HERE/package/prerm-pkg" "$dir/control/"
   chmod 755 "$dir/control"/p*
   echo 2.0 > "$dir/out/debian-binary"
   pack "$ROOT" "$dir/out/data.tar.gz"
@@ -88,7 +93,7 @@ apk_scripts() {
   mkdir -p "$s"
   names='export root="${IPKG_INSTROOT}"
 export pkgname="'"$NAME"'"'
-  cp "$HERE/package/preinst" "$s/pre-install"
+  cp "$WORK/preinst" "$s/pre-install"
   { wrapper; echo "$names"; echo default_postinst; cat "$HERE/package/postinst-pkg"; } > "$s/post-install"
   { echo '#!/bin/sh'; echo 'export PKG_UPGRADE=1'; sed 1d "$s/post-install"; } > "$s/post-upgrade"
   { wrapper; echo "$names"; cat "$HERE/package/prerm-pkg"; echo default_prerm; } > "$s/pre-deinstall"
@@ -111,8 +116,48 @@ apk_file() {
     --script "post-upgrade:$s/post-upgrade" --script "pre-deinstall:$s/pre-deinstall"
 }
 
+# ---- the browser console: only files, and only for the agent of the same version ----
+web_packages() {
+  web="$WORK/web"
+  for f in index.html boot.js app.js.gz app.wasm.gz; do
+    install -D -m 644 "$WEB_DIR/$f" "$web/usr/share/rustylab/web/$f"
+  done
+  # read by the agent's preinst, not served
+  echo "$VERSION" > "$web/usr/share/rustylab/web/version"
+  chmod 644 "$web/usr/share/rustylab/web/version"
+
+  dir="$WORK/ipk-web"
+  mkdir -p "$dir/control" "$dir/out"
+  cat > "$dir/control/control" <<EOF
+Package: $WEB
+Version: $VERSION
+Depends: $NAME (= $VERSION)
+Architecture: all
+Maintainer: RustyLab OS <$URL>
+License: MIT
+Section: admin
+URL: $URL
+Installed-Size: $(find "$web" -type f -exec cat {} + | wc -c | tr -d ' ')
+Description:  $WEB_SUMMARY
+EOF
+  echo 2.0 > "$dir/out/debian-binary"
+  pack "$web" "$dir/out/data.tar.gz"
+  pack "$dir/control" "$dir/out/control.tar.gz"
+  pack "$dir/out" "$OUT/${WEB}_${VERSION}_all.ipk" ./debian-binary ./data.tar.gz ./control.tar.gz
+
+  mkdir -p "$web/lib/apk/packages"
+  (cd "$web" && find usr -type f | sed 's|^|/|' | sort) > "$web/lib/apk/packages/$WEB.list"
+  find "$web" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
+  apk mkpkg --files "$web" --output "$OUT/${WEB}_${VERSION}_noarch.apk" \
+    --info "name:$WEB" --info "version:$VERSION" --info arch:noarch --info "description:$WEB_SUMMARY" \
+    --info license:MIT --info "url:$URL" --info "maintainer:RustyLab OS <$URL>" --info "origin:$NAME" \
+    --info "depends:$NAME=$VERSION"
+}
+
+sed "s/@VERSION@/$VERSION/" "$HERE/package/preinst" > "$WORK/preinst"
 apk_scripts
 for a in "$@"; do
   ipk "$a"
   apk_file "$a"
 done
+[ -z "$WEB_DIR" ] || [ ! -f "$WEB_DIR/index.html" ] || web_packages

@@ -1,7 +1,8 @@
 # syntax=docker/dockerfile:1
 # Targets:  program -> the static router agent, for any processor from any computer (scripts/package-router.sh)
 #           out     -> OpenWrt packages (.ipk and .apk) of it, without the OpenWrt SDK
-#                      (scripts/package-openwrt.sh, which passes the folder of the program as "bin")
+#                      (scripts/package-openwrt.sh, which passes the folder of the program as "bin" and that of
+#                      the browser console, empty for none, as "web")
 FROM rust:1-alpine AS compile
 ARG TARGET=x86_64-unknown-linux-musl
 RUN apk add --no-cache musl-dev && rustup target add ${TARGET}
@@ -24,7 +25,8 @@ RUN apk add --no-cache tar
 ARG ARCHS VERSION SOURCE_DATE_EPOCH=0
 COPY deploy/openwrt /openwrt
 COPY --from=bin rustylab-os /bin-in/rustylab-os
-RUN sh /openwrt/package/build.sh /bin-in/rustylab-os "$VERSION" /out $ARCHS
+COPY --from=web / /web-in/
+RUN WEB_DIR=/web-in sh /openwrt/package/build.sh /bin-in/rustylab-os "$VERSION" /out $ARCHS
 
 FROM scratch AS out
 COPY --from=build /out/ /

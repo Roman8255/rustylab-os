@@ -20,7 +20,7 @@ help:
 	@echo "make openwrt-up       OpenWrt in Docker + window app connected to it"
 	@echo "make bundle-macos    macOS app -> dist/ (SIGN_IDENTITY keeps the Keychain quiet)"
 	@echo "make package-router  static agent for a router -> dist/rustylab-os (Docker)"
-	@echo "make package-openwrt  OpenWrt packages (.ipk, .apk) for all routers -> dist/ (Docker)"
+	@echo "make package-openwrt  OpenWrt packages (agent and browser console) for all routers -> dist/ (Docker)"
 	@echo "make test-package    install, use and remove them on real OpenWrt systems (Docker)"
 	@echo "make allow-speed-test HOST=root@192.168.1.1   let the speed test run on a router"
 	@echo "make virus-scan      antivirus check of the source (ClamAV)"
