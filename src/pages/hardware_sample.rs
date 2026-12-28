@@ -34,6 +34,7 @@ impl Sample {
                 json!({
                     "name": format!("eth{i}"), "wan": i == 0, "carrier": linked, "speed_mbps": linked.then_some(if i == 3 { 1000 } else { 2500 }), "duplex": "full",
                     "rx_mbps": linked.then_some(if i == 0 { down } else { up * 0.2 }), "tx_mbps": linked.then_some(if i == 0 { up } else { down * 0.3 }),
+                    "rx_bytes": linked.then_some(91_000_000_000u64 / (i as u64 + 1)), "tx_bytes": linked.then_some(17_000_000_000u64 / (i as u64 + 1)),
                     "rx_errors": 0, "tx_errors": 0, "rx_crc_errors": if i == 3 { 2 } else { 0 },
                 })
             })

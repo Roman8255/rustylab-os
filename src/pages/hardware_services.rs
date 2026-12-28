@@ -54,9 +54,14 @@ pub(super) fn card(ui: &mut Ui, view: &mut View, services: Option<&Value>, act: 
     crate::widgets::card(ui, |ui| {
         ui.horizontal(|ui| {
             title(ui, "Host services");
-            if button(ui, "Add service", false).clicked() {
-                view.services.open = Some(Form::default());
+            if let Some(n) = services.filter(|v| v["available"] == true).map(|v| list(v, "services").len()) {
+                ui.label(raw(n.to_string(), 12.0, p.ink3));
             }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if button(ui, "Add service", false).clicked() {
+                    view.services.open = Some(Form::default());
+                }
+            });
         });
         match services {
             None => muted(ui, "Loading…"),

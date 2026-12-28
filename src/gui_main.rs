@@ -1052,6 +1052,7 @@ fn window_size(given: Option<String>) -> [f32; 2] {
     size.unwrap_or([1280.0, 820.0])
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--probe") {
@@ -1260,6 +1261,11 @@ mod tests {
 
     /// Every text on the screen for one page.
     fn texts(sim: &mut Sim, st: &mut State) -> String {
+        texts_at(sim, st, 800.0)
+    }
+
+    /// The same in a window of this height: what is below its edge is not painted.
+    fn texts_at(sim: &mut Sim, st: &mut State, height: f32) -> String {
         fn walk(shape: &egui::Shape, out: &mut String) {
             match shape {
                 egui::Shape::Text(t) => { out.push_str(t.galley.text()); out.push('\n'); }
@@ -1269,7 +1275,7 @@ mod tests {
         }
         let ctx = egui::Context::default();
         theme::apply(&ctx, false);
-        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))), ..Default::default() };
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, height))), ..Default::default() };
         let mut out = String::new();
         // the second frame has the final layout
         for _ in 0..2 {
@@ -1345,7 +1351,7 @@ mod tests {
             st.go(Module::Hardware, tab);
             pages::router::leave_empty_page(&sim, &mut st);
             assert_eq!(st.module, Module::Hardware);
-            texts(&mut sim, &mut st)
+            texts_at(&mut sim, &mut st, 2400.0)
         };
         let (ports, radios) = (show(0), show(1));
         for want in ["ETH0 (WAN)", "ETH4", "Nothing connected", "2.5 Gbps", "100 Mbps, half duplex", "Mock x86 Gateway"] {
@@ -1374,7 +1380,7 @@ mod tests {
         let mut st = router(None, None);
         sim.real = Some(openwrt::Real::new(openwrt::Snapshot { hw: Some(hw), ..Default::default() }));
         st.go(Module::Hardware, 1);
-        let shown = texts(&mut sim, &mut st);
+        let shown = texts_at(&mut sim, &mut st, 2400.0);
         assert!(shown.contains("client of that network") && !shown.contains("1 clients") && !order(&shown), "{shown}");
     }
 
