@@ -221,8 +221,16 @@ fn send(target: Target, generation: u64, path: String, body: Option<Value>, conf
 #[cfg(not(target_arch = "wasm32"))]
 fn ask(target: &Target, path: &str, body: Option<Value>) -> Result<Value, String> {
     use crate::http;
+    // a sleeping disk takes long to answer
+    let time = if body.is_some() {
+        60
+    } else if path.starts_with("/api/files/") || path.starts_with("/api/disks") {
+        30
+    } else {
+        10
+    };
     // a redirect could carry the password elsewhere
-    let agent = http::AgentBuilder::new().timeout_connect(Duration::from_secs(3)).timeout(Duration::from_secs(if body.is_some() { 60 } else { 10 })).redirects(0).build();
+    let agent = http::AgentBuilder::new().timeout_connect(Duration::from_secs(3)).timeout(Duration::from_secs(time)).redirects(0).build();
     let url = format!("{}{path}", target.url);
     let mut request = if body.is_some() { agent.post(&url) } else { agent.get(&url) };
     if !target.password.is_empty() {

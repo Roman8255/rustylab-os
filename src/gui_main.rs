@@ -52,7 +52,7 @@ impl Module {
             Module::Policy => &["Zone matrix", "Policy table", "Device limits"],
             Module::Speed => &["Instant test"],
             Module::Docker => &["Containers"],
-            Module::Drive => &["Shared storage"],
+            Module::Drive => &["Overview & space", "File manager", "Sleep & wake", "SMART health", "Network shares"],
             Module::Console => &["Console"],
             Module::Settings => &["Gateway settings"],
         }
@@ -113,7 +113,7 @@ pub struct State {
     pub route_mac: Option<String>,
     pub proxy_chart: usize,
     pub docker: pages::docker::View,
-    pub dr_path: Vec<&'static str>,
+    pub drive: pages::drive::View,
     pub speed: SpeedPhase,
     pub speed_where: usize,
     pub speed_start: bool,
@@ -175,7 +175,7 @@ impl Default for State {
         State {
             module: Module::Overview, tab: [0; 13], dark: false, theme_pref: 1, live: true,
             search_open: false, search: String::new(), search_sel: 0, settings_focus: None, lang: 0, ov_wan: 0, ov_band: 0, cl_filter: 0, cl_query: String::new(),
-            cl_sel: None, route_client: None, route_mac: None, agent: Default::default(), safety: Default::default(), agent_url: String::new(), agent_pass: String::new(), proxy_chart: 0, docker: Default::default(), dr_path: vec![], speed: SpeedPhase::Idle, speed_where: 0,
+            cl_sel: None, route_client: None, route_mac: None, agent: Default::default(), safety: Default::default(), agent_url: String::new(), agent_pass: String::new(), proxy_chart: 0, docker: Default::default(), drive: Default::default(), speed: SpeedPhase::Idle, speed_where: 0,
             speed_start: false, speed_trace: Default::default(), remember: true, reconnect: false, keychain: false, speed_note: None, toast: None, confirm: None, tl_pos: 1.0,
             zone: [[true, true, true, true], [false, true, true, true], [false, false, true, true], [false, false, false, true]],
             notify: [true, true, false], gw_name: String::new(), hostname: String::new(),
@@ -1097,8 +1097,8 @@ mod tests {
         assert_eq!((st.cl_sel, st.route_client.as_deref()), (Some(2), None));
         assert_eq!(route::build(&st.route(&devices)), format!("/clients?client={mac}"));
         // and a tab that is not drawn yet shows the first one
-        st.open(&route::parse("/drive", "tab=samba").unwrap());
-        assert_eq!(st.tab[Module::Drive.idx()], 0);
+        st.open(&route::parse("/speed", "mode=lan").unwrap());
+        assert_eq!(st.tab[Module::Speed.idx()], 0);
     }
 
     /// Draws every page once without a window to make sure none of them panics.
