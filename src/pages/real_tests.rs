@@ -193,7 +193,7 @@ fn everything_fits_the_smallest_window() {
 #[test]
 fn real_pages_are_translated() {
     let data = |t: &str| {
-        let known = ["host.example", "radio", "02-laptop", "nginx", "Console", "a-very-long", "Example", "192.168.", "02:00", "203.0.", "Settings", "a-long-con", "Up 3 hours", "Exited", "gw-1", "tablet-of", "LAN2", "Wi-Fi SSID1", "V5R0", "dBm", "°C"];
+        let known = ["host.example", "radio0", "Console", "a-very-long", "Example", "192.168.", "02:00", "203.0.", "Settings", "a-long-con", "Up 3 hours", "Exited", "gw-1", "tablet-of", "LAN2", "Wi-Fi SSID1", "V5R0", "dBm", "°C"];
         known.iter().any(|k| t.contains(k)) || !t.chars().any(char::is_alphabetic)
     };
     let units = |t: &str| t.split(|c: char| !c.is_alphabetic()).all(|w| ["", "GB", "MB", "Mbps", "Kbps", "Gbps", "M", "h", "min", "ms", "GHz", "MHz", "CH", "dBm"].contains(&w));
@@ -323,6 +323,8 @@ fn search_opens_real_devices_and_containers() {
     for (query, page, shown, hidden) in [("living-room", Module::Clients, "a-very-long", "192.168.100.10"), ("02:00:00:00:00:0c", Module::Clients, "192.168.100.12", "a-very-long"), ("backups", Module::Docker, "a-long-container", "Up 3 hours")] {
         st.search_open = true;
         st.search = query.into();
+        // a band chosen earlier must not hide what was searched for
+        st.cl_filter = 1;
         screen.key(&mut sim, &mut st, Key::Enter);
         screen.settle(&mut sim, &mut st);
         assert_eq!((st.module, st.search_open, st.cl_sel), (page, false, None), "{query}");
@@ -594,7 +596,30 @@ fn topology_labels_stay_in_their_boxes() {
     for lang in 0..i18n::LANGS.len() {
         i18n::set(lang);
         let (mut sim, mut st) = measured();
+        let real = sim.real.as_mut().unwrap();
+        for s in real.snap.hw.iter_mut().flat_map(|h| h.radios.iter_mut().flatten()).flat_map(|r| &mut r.networks).flat_map(|n| n.stations.iter_mut().flatten()) {
+            (s.rx_mbps, s.tx_mbps) = (Some(888.0), Some(999.0));
+        }
+        for l in real.snap.leases.iter_mut().flatten() {
+            l.ip = "192.168.188.188".into();
+        }
+        let mut status = router::from_openwrt(&real.snap);
+        let mut live = Live::default();
+        let start = Instant::now();
+        live.update(Ok(status.clone()), start);
+        status.wan_rx_bytes = status.wan_rx_bytes.map(|b| b + 111_000_000);
+        status.wan_tx_bytes = status.wan_tx_bytes.map(|b| b + 99_000_000);
+        live.update(Ok(status), start + std::time::Duration::from_secs(1));
+        st.rt = Some((None, live));
         let screen = page(&mut sim, &mut st, Module::Topology, 0);
+        assert!(screen.shown().contains("792 Mbps  /  888 Mbps"), "{}", screen.shown());
+        let all_texts = screen.texts();
+        for (i, a) in all_texts.iter().enumerate() {
+            for b in &all_texts[i + 1..] {
+                let common = a.rect.intersect(b.rect);
+                assert!(common.width() < 2.0 || common.height() < 4.0, "{}: '{}' lies over '{}'", i18n::LANGS[lang].code, a.text, b.text);
+            }
+        }
         let mut all = Vec::new();
         screen.shapes.iter().for_each(|c| boxes(&c.shape, &mut all));
         let texts = screen.texts();
@@ -605,5 +630,25 @@ fn topology_labels_stay_in_their_boxes() {
                 assert!(b.contains_rect(t.rect), "{}: '{}' leaves its box, {:?} in {b:?}", i18n::LANGS[lang].code, t.text, t.rect);
             }
         }
+    }
+}
+
+/// Some drivers count neither bytes nor anything to make a speed of, and tell no signal.
+#[test]
+fn columns_nobody_can_fill_are_left_out() {
+    let (mut sim, mut st) = measured();
+    let real = sim.real.as_mut().unwrap();
+    for s in real.snap.hw.iter_mut().flat_map(|h| h.radios.iter_mut().flatten()).flat_map(|r| &mut r.networks).flat_map(|n| n.stations.iter_mut().flatten()) {
+        (s.rx_bytes, s.tx_bytes, s.rx_mbps, s.tx_mbps) = (None, None, None, None);
+    }
+    st.rt = state(None, vec![Ok(router::from_openwrt(&real.snap))]).rt;
+    for (m, tab) in [(Module::Clients, 0), (Module::Hardware, 1), (Module::Overview, 0)] {
+        let shown = page(&mut sim, &mut st, m, tab).shown();
+        for absent in ["Download now", "since joining", "Since it joined", "Speed and traffic are known", "Top live traffic"] {
+            assert!(!shown.contains(absent), "{m:?} {absent}: {shown}");
+        }
+        // the overview has a "Live rate" of the internet line
+        assert!(m == Module::Overview || !shown.contains("Live rate"), "{m:?}: {shown}");
+        assert!(shown.contains("Signal") || m == Module::Overview, "{m:?}: {shown}");
     }
 }

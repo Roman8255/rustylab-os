@@ -18,6 +18,11 @@ pub(super) fn station<'a>(snap: Option<&'a Snapshot>, mac: &str) -> Option<(&'a 
     stations(snap).find(|(_, s)| s.mac.eq_ignore_ascii_case(mac))
 }
 
+/// Whether any of the devices has a speed, and whether any has a byte count.
+pub(super) fn counted<'a>(all: impl Iterator<Item = &'a Station>) -> (bool, bool) {
+    all.fold((false, false), |(rates, bytes), s| (rates || s.rx_mbps.or(s.tx_mbps).is_some(), bytes || s.rx_bytes.or(s.tx_bytes).is_some()))
+}
+
 pub(super) fn rate(v: Option<f32>) -> String {
     v.map(fmt_rate).unwrap_or_else(|| "—".into())
 }

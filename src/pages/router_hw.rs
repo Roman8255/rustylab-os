@@ -180,19 +180,22 @@ fn network(ui: &mut Ui, real: &Real, r: &Radio, n: &WifiNetwork, i: usize, fresh
         Err(m) => return why(ui, *m, "Connected devices and their signal need the package rpcd-mod-iwinfo on the router."),
     };
     ui.add_space(4.0);
-    Grid::new(("router-wifi", &r.name, i)).num_columns(5).min_col_width(70.0).spacing([20.0, 8.0]).show(ui, |ui| {
-        for h in ["Name", "Signal", "Link rate", "Live rate", "Since it joined"] {
-            th(ui, h);
+    let has = super::router_devices::counted(list.iter());
+    Grid::new(("router-wifi", &r.name, i)).min_col_width(70.0).spacing([20.0, 8.0]).show(ui, |ui| {
+        for (h, shown) in [("Name", true), ("Signal", true), ("Link rate", true), ("Live rate", has.0), ("Since it joined", has.1)] {
+            if shown {
+                th(ui, h);
+            }
         }
         ui.end_row();
         for s in list {
-            station(ui, real, s, n.mode == "sta", fresh);
+            station(ui, real, s, n.mode == "sta", fresh, has);
             ui.end_row();
         }
     });
 }
 
-fn station(ui: &mut Ui, real: &Real, s: &Station, uplink: bool, fresh: bool) {
+fn station(ui: &mut Ui, real: &Real, s: &Station, uplink: bool, fresh: bool, has: (bool, bool)) {
     let p = pal(ui);
     let lease = real.snap.leases.iter().flatten().find(|l| l.mac.eq_ignore_ascii_case(&s.mac));
     ui.vertical(|ui| {
@@ -215,8 +218,12 @@ fn station(ui: &mut Ui, real: &Real, s: &Station, uplink: bool, fresh: bool) {
     both(ui, rate(up), rate(down));
     // as above, the other way round for an uplink
     let turn = |(a, b)| if uplink { (b, a) } else { (a, b) };
-    let (up, down) = turn(now(s, fresh));
-    both(ui, super::router_devices::rate(up), super::router_devices::rate(down));
-    let (up, down) = if uplink { (s.tx_bytes, s.rx_bytes) } else { (s.rx_bytes, s.tx_bytes) };
-    both(ui, size(up), size(down));
+    if has.0 {
+        let (up, down) = turn(now(s, fresh));
+        both(ui, super::router_devices::rate(up), super::router_devices::rate(down));
+    }
+    if has.1 {
+        let (up, down) = if uplink { (s.tx_bytes, s.rx_bytes) } else { (s.rx_bytes, s.tx_bytes) };
+        both(ui, size(up), size(down));
+    }
 }
