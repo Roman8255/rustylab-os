@@ -24,7 +24,8 @@ pub(super) fn chassis(ui: &mut Ui, t: f64, lit: &[bool]) {
     }
     let n = lit.len();
     for (i, on) in lit.iter().enumerate() {
-        let x = body.left() + 38.0 + (6 - n.min(6)) as f32 * 15.0 + i as f32 * 30.0;
+        // centred as a group, closer together when there are many
+        let x = body.center().x + (i as f32 - (n as f32 - 1.0) / 2.0) * (210.0 / n.max(1) as f32).min(30.0);
         let slot = Rect::from_center_size(pos2(x, body.bottom() - 22.0), vec2(22.0, 15.0));
         pt.rect_filled(slot, 2.0, Color32::from_rgb(0xc9, 0xcd, 0xd6));
         pt.rect_filled(slot.shrink(3.0), 1.0, Color32::from_rgb(0x2c, 0x2f, 0x36));
