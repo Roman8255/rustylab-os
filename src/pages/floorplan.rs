@@ -382,7 +382,6 @@ fn ap_name(id: &str) -> String {
 }
 
 fn plan(ui: &mut Ui, st: &mut State, layout: &Layout, data: &Data) {
-    let p = pal(ui);
     let sample = st.sample;
     let v = &mut st.floorplan;
     // a position moved here stays until the router says the same
@@ -458,14 +457,33 @@ fn plan(ui: &mut Ui, st: &mut State, layout: &Layout, data: &Data) {
     note(ui, v);
     ui.add_space(8.0);
 
+    let band = v.band;
+    if ui.available_width() > 960.0 {
+        ui.columns(2, |c| {
+            stage(&mut c[0], v, sample, layout, data, &aps, &pins, &five, &two);
+            cards(&mut c[1], band, layout, data, &five, &two);
+        });
+    } else {
+        stage(ui, v, sample, layout, data, &aps, &pins, &five, &two);
+        cards(ui, band, layout, data, &five, &two);
+    }
+}
+
+fn dbm(s: Option<rf::Sample>) -> String {
+    s.map_or("—".to_string(), |s| format!("{:.0} dBm", s.rssi))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn stage(ui: &mut Ui, v: &mut View, sample: bool, layout: &Layout, data: &Data, aps: &[(String, Point)], pins: &BTreeMap<String, Point>, five: &Field, two: &Field) {
+    let p = pal(ui);
     // the plan, as large as the page allows
     let scale = (ui.available_width().min(720.0) / layout.width).min(640.0 / layout.height);
     let (area, resp) = ui.allocate_exact_size(vec2(layout.width * scale, layout.height * scale), Sense::click_and_drag());
     let to = |q: Point| pos2(area.left() + q.0 * scale, area.top() + q.1 * scale);
     let back = |q: egui::Pos2| (((q.x - area.left()) / scale).clamp(0.0, layout.width), ((q.y - area.top()) / scale).clamp(0.0, layout.height));
-    let field = match v.band { 0 => Some(&five), 1 => Some(&two), _ => None };
+    let field = match v.band { 0 => Some(five), 1 => Some(two), _ => None };
     let width = if v.dragging.is_some() { 80 } else { 220 };
-    let now = key(&data.layout_text, &aps, &data.surveys, &data.presence, v.band, p.surface, width);
+    let now = key(&data.layout_text, aps, &data.surveys, &data.presence, v.band, p.surface, width);
     if v.texture.as_ref().is_none_or(|t| t.0 != now) {
         let image = picture(layout, field, &data.presence, p.surface, width);
         v.texture = Some((now, ui.ctx().load_texture("floorplan", image, egui::TextureOptions::LINEAR)));
@@ -499,7 +517,7 @@ fn plan(ui: &mut Ui, st: &mut State, layout: &Layout, data: &Data) {
     if let Some(g) = layout.gateway {
         mark(to(g), &tr("Gateway"), crate::icons::Kind::Nas);
     }
-    for (id, at) in &aps {
+    for (id, at) in aps {
         mark(to(*at), &ap_name(id), crate::icons::Kind::Ap);
     }
     let five_now = v.band != 1;
@@ -541,7 +559,7 @@ fn plan(ui: &mut Ui, st: &mut State, layout: &Layout, data: &Data) {
                 }
             } else if inside(here, &layout.outline) {
                 if let Some(h) = v.sample.as_mut() {
-                    let field = if five_now { &five } else { &two };
+                    let field = if five_now { five } else { two };
                     let n = h.surveys.len();
                     if let Some(s) = field.at(here) {
                         h.surveys.push(Survey {
@@ -557,7 +575,6 @@ fn plan(ui: &mut Ui, st: &mut State, layout: &Layout, data: &Data) {
             }
         }
     }
-    let dbm = |s: Option<rf::Sample>| s.map_or("—".to_string(), |s| format!("{:.0} dBm", s.rssi));
     if let Some(q) = resp.hover_pos() {
         let here = back(q);
         ui.label(rt(format!("5G {}  /  2.4G {}", dbm(five.at(here)), dbm(two.at(here))), 12.0, p.ink2));
@@ -565,16 +582,19 @@ fn plan(ui: &mut Ui, st: &mut State, layout: &Layout, data: &Data) {
         ui.label(rt(format!("{}: ≥-65 · -72 · <-72 dBm", tr("Signal")), 12.0, p.ink3));
     }
     importer(ui, v, sample);
+}
 
+fn cards(ui: &mut Ui, band: usize, layout: &Layout, data: &Data, five: &Field, two: &Field) {
+    let p = pal(ui);
     ui.add_space(12.0);
     card(ui, |ui| {
-        let shown = if v.band == 1 { &two } else { &five };
+        let shown = if band == 1 { two } else { five };
         ui.horizontal(|ui| {
             title(ui, "Room signal");
             let badge_text = if shown.used > 0 { trf("Calibrated with {} points", &[&shown.used.to_string()]) } else { tr("Model estimate") };
             muted(ui, &badge_text);
         });
-        egui::Grid::new("floorplan rooms").num_columns(4).spacing(vec2(24.0, 6.0)).show(ui, |ui| {
+        egui::Grid::new("floorplan rooms").num_columns(4).spacing(vec2(16.0, 6.0)).show(ui, |ui| {
             for head in ["Room", "Access point / walls", "5 GHz", "2.4 GHz"] {
                 th(ui, head);
             }
