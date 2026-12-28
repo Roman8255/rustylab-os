@@ -12,22 +12,18 @@
 //! A value that cannot be read is `null`. A fan set by hand goes back to automatic when the
 //! machine gets hot or no temperature can be read.
 
+use super::port_history::{valid_port, History, MAX_PORTS, STEP_S};
 use super::safety::confirmed;
-use super::{lock, network, ubus, Answer, Cache};
+use super::{journal, lock, network, ubus, Answer, Cache};
 use crate::server::host::valid_mac;
 use crate::server::http::{parse_query, Reply};
 use crate::server::{Host, Shared};
 use serde_json::{json, Map, Value};
-use std::collections::{HashMap, VecDeque};
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-const STEP: Duration = Duration::from_secs(30);
-/// Six hours of samples.
-const KEPT: usize = 720;
-const MAX_PORTS: usize = 32;
 /// From this temperature on the fan is not left to a fixed setting.
 const HOT_C: f64 = 75.0;
 /// A fan set by hand never turns slower than this.
@@ -37,15 +33,6 @@ const FAN_FILE: &str = "tmp/rustylab-fan";
 const SERVICES_FILE: &str = "etc/rustylab-services.json";
 const PROTOCOLS: [&str; 6] = ["http", "https", "tcp", "udp", "ssh", "smb"];
 const MAX_SERVICES: usize = 256;
-
-type Sample = Option<(Option<f32>, Option<f32>)>;
-
-#[derive(Default)]
-struct History {
-    at: Option<Instant>,
-    counted: HashMap<String, (Option<u64>, Option<u64>)>,
-    ports: HashMap<String, VecDeque<Sample>>,
-}
 
 #[derive(Default)]
 pub(super) struct State {
@@ -70,10 +57,6 @@ fn entries(h: &Host, dir: &str) -> Vec<String> {
     let mut all: Vec<String> = std::fs::read_dir(h.root.join(dir)).into_iter().flatten().filter_map(|e| e.ok()?.file_name().into_string().ok()).collect();
     all.sort();
     all
-}
-
-fn valid_port(s: &str) -> bool {
-    !s.is_empty() && s.len() <= 15 && !s.starts_with('.') && s.chars().all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c))
 }
 
 // ---- sensors, fan, CPU
@@ -223,22 +206,18 @@ fn status(sh: &Shared) -> Value {
     })
 }
 
-/// One sample of every port's counters; a gap where they cannot be read.
-fn sample(sh: &Shared, names: &[String], now: Instant) {
+/// One sample of every port's counters, kept as `port_history` says.
+fn sample(sh: &Shared, names: &[String]) {
+    let now = sh.uptime();
     let mut history = lock(&sh.api.hardware.history);
-    let secs = history.at.map(|at| now.duration_since(at).as_secs_f64()).filter(|s| (1.0..120.0).contains(s));
-    history.at = Some(now);
-    for name in names {
-        let count = |k: &str| number(&sh.host, &format!("sys/class/net/{name}/statistics/{k}"));
-        let read = (count("rx_bytes"), count("tx_bytes"));
-        let old = history.counted.insert(name.clone(), read);
-        let speed = |new: Option<u64>, old: Option<u64>| Some((new?.checked_sub(old?)? as f64 * 8.0 / 1e6 / secs?) as f32);
-        let point = old.and_then(|o| secs.map(|_| (speed(read.0, o.0), speed(read.1, o.1))));
-        let line = history.ports.entry(name.clone()).or_default();
-        line.push_back(point);
-        if line.len() > KEPT {
-            line.pop_front();
-        }
+    history.sample(&sh.host, names, now);
+    history.save(&sh.host, now, journal::now(), sh.booted.0.map(|_| sh.booted.1.as_str()));
+}
+
+/// What was kept before this start of the agent. Called before anything is sampled.
+pub(in crate::server) fn load(sh: &Shared) {
+    if sh.booted.0.is_some() {
+        lock(&sh.api.hardware.history).load(&sh.host, sh.uptime(), &sh.booted.1);
     }
 }
 
@@ -251,16 +230,14 @@ pub(in crate::server) fn watch(sh: &Shared) {
             let ports = network::physical_ports(sh);
             names = ports.as_array().into_iter().flatten().filter_map(|p| p["name"].as_str().filter(|n| valid_port(n)).map(String::from)).take(MAX_PORTS).collect();
         }
-        sample(sh, &names, Instant::now());
+        sample(sh, &names);
         guard(&sh.host);
-        std::thread::sleep(STEP);
+        std::thread::sleep(Duration::from_secs(STEP_S));
     }
 }
 
 fn history(sh: &Shared, port: &str) -> Value {
-    let history = lock(&sh.api.hardware.history);
-    let samples: Vec<Value> = history.ports.get(port).into_iter().flatten().map(|s| s.map_or(Value::Null, |(rx, tx)| json!([rx, tx]))).collect();
-    json!({"port": port, "step_s": STEP.as_secs(), "samples": samples})
+    lock(&sh.api.hardware.history).json(sh.uptime(), journal::now(), port)
 }
 
 // ---- Wi-Fi scan. The wireless status holds passwords: only named fields are read.
@@ -504,15 +481,6 @@ mod tests {
         assert_eq!(number(&sh.host, &format!("{dir}/pwm1_enable")), Some(2));
         assert!(set_fan(&sh.host, "manual", Some(50)).is_err());
 
-        let names = vec!["lan1".to_string()];
-        put(&sh, "sys/class/net/lan1/statistics/rx_bytes", "0\n");
-        let start = Instant::now();
-        sample(&sh, &names, start);
-        put(&sh, "sys/class/net/lan1/statistics/rx_bytes", "3750000\n");
-        sample(&sh, &names, start + STEP);
-        let h = get_json(addr, "/api/hardware/history?port=lan1");
-        // the agent may have taken its own first sample before
-        assert_eq!(h["samples"].as_array().unwrap().last(), Some(&json!([1.0, null])));
     }
 
     #[test]
