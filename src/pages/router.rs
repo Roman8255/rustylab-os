@@ -6,13 +6,13 @@ use crate::i18n::trf;
 use crate::icons;
 use crate::connect::worker::Live;
 use crate::connect::{Client, Kind, Status};
-use crate::openwrt::{Cmd, Hardware, Snapshot};
+use crate::openwrt::{Cmd, Radio, Snapshot, Station};
 use crate::sim::Sim;
 use crate::theme::pal;
 use crate::widgets::*;
 use crate::{Module, State};
 use super::router_chart::chart;
-use egui::{pos2, vec2, Rect, Sense, Ui};
+use egui::{pos2, vec2, Sense, Ui};
 
 fn speed(v: Option<f32>) -> String {
     v.map(|v| format!("{v:.1} Mbps")).unwrap_or_else(|| "—".into())
@@ -415,16 +415,31 @@ fn containers(ui: &mut Ui, snap: Option<&Snapshot>, lost: bool, query: &str, cmd
 pub(super) fn glyph_of(name: &str) -> icons::Kind {
     let name = name.to_lowercase();
     let has = |words: &[&str]| words.iter().any(|w| name.contains(w));
-    if has(&["phone", "android", "galaxy", "pixel", "redmi"]) {
-        icons::Kind::Phone
-    } else if has(&["ipad", "tablet"]) {
-        icons::Kind::Tablet
-    } else if has(&["tv", "chromecast"]) {
-        icons::Kind::Tv
-    } else if has(&["desktop", "imac", "-pc"]) {
-        icons::Kind::Desktop
+    // whole words, so that "nas" is not found inside a name
+    let word = |words: &[&str]| name.split(|c: char| !c.is_alphanumeric()).any(|w| words.contains(&w));
+    use icons::Kind::*;
+    if has(&["ipad", "tablet"]) {
+        Tablet
+    } else if has(&["iphone", "phone", "android", "galaxy", "pixel", "redmi"]) {
+        Phone
+    } else if has(&["playstation", "xbox", "nintendo", "steamdeck"]) || word(&["ps4", "ps5"]) {
+        Console
+    } else if word(&["tv"]) || has(&["appletv", "bravia", "chromecast", "roku"]) {
+        Tv
+    } else if has(&["synology", "qnap", "truenas"]) || word(&["nas"]) {
+        Nas
+    } else if has(&["camera", "doorbell"]) || word(&["cam"]) {
+        Camera
+    } else if has(&["homepod", "speaker", "sonos"]) {
+        Speaker
+    } else if has(&["watch"]) {
+        Watch
+    } else if has(&["washer", "vacuum", "fridge", "dishwasher"]) {
+        Appliance
+    } else if has(&["desktop", "imac", "-pc", "macmini", "mac-mini", "mac mini", "mac studio", "mac-studio"]) {
+        Desktop
     } else {
-        icons::Kind::Laptop
+        Laptop
     }
 }
 
@@ -435,6 +450,8 @@ fn dashboard(ui: &mut Ui, sim: &Sim, st: &mut State) {
     let t = ui.ctx().input(|i| i.time);
     let more = super::overview_cards::read(sim, st);
     let more = &more;
+    let agent = st.agent.is_on();
+    let history = available(sim, st, Module::Timeline);
     let Some((kind, live)) = &st.rt else { return };
     let (kind, web) = (*kind, st.web);
     let snap = if kind.is_none() { sim.real.as_ref().map(|r| &r.snap) } else { None };
@@ -449,6 +466,7 @@ fn dashboard(ui: &mut Ui, sim: &Sim, st: &mut State) {
     let mut speed_test = false;
     let (wan_tab, band) = (&mut st.ov_wan, &mut st.ov_band);
     let (mut proxy_page, mut all_clients) = (false, false);
+    let (mut drive_page, mut log_page) = (false, false);
     let mut left = |ui: &mut Ui, settings: &mut bool, speed_test: &mut bool, proxy_page: &mut bool| {
         ui.add_space(14.0);
         // without any word on how devices are connected, the ports are unknown: draw none
@@ -469,6 +487,11 @@ fn dashboard(ui: &mut Ui, sim: &Sim, st: &mut State) {
             let mut stats = Vec::new();
             if let Some(all) = sockets {
                 stats.push((format!("{}/{}", ports.iter().filter(|on| **on).count(), all.len()), "ports"));
+            }
+            let radios = snap.and_then(|s| s.hw.as_ref()).and_then(|h| h.radios.as_ref().ok());
+            let points = radios.map_or(0, |all| all.iter().flat_map(|r| &r.networks).filter(|n| n.mode == "ap").count());
+            if points > 0 {
+                stats.push((points.to_string(), "AP"));
             }
             stats.push((list.len().to_string(), "clients"));
             if list.iter().any(|c| !c.link.is_empty()) {
@@ -560,13 +583,44 @@ fn dashboard(ui: &mut Ui, sim: &Sim, st: &mut State) {
         if !super::overview_cards::probes(ui, more) {
             super::router_stats::latency(ui, snap.filter(|_| live.error.is_none()));
         }
-        if let Some(all) = snap.and_then(|s| s.containers.as_ref()) {
+        use super::overview_cards as cards;
+        let divide = |ui: &mut Ui| {
             ui.add_space(8.0);
             hline(ui);
             ui.add_space(12.0);
+        };
+        if more.asked {
+            divide(ui);
+            let (mode, lanes) = cards::lanes(more);
+            *proxy_page |= super::overview_view::autopilot(ui, mode, &lanes);
+            if lanes.is_empty() {
+                ui.label(raw("—", 12.0, p.ink3));
+            }
+        }
+        let containers = snap.and_then(|s| s.containers.as_ref());
+        if containers.is_some() || more.asked {
+            divide(ui);
             title(ui, "Services & storage");
-            let running = all.iter().filter(|c| c.running).count().to_string();
-            kv(ui, "Containers", val(ui, trf("{} / {} running", &[&running, &all.len().to_string()])));
+            if more.asked {
+                let ts = cards::tailscale(more).map(|t| crate::i18n::tr(if t["online"] == true { "Online" } else { "Offline" }));
+                kv(ui, "Tailscale", raw_val(ui, ts.unwrap_or_else(|| "—".into())));
+            }
+            let running = containers.map(|all| trf("{} / {} running", &[&all.iter().filter(|c| c.running).count().to_string(), &all.len().to_string()]));
+            kv(ui, "Containers", raw_val(ui, running.unwrap_or_else(|| "—".into())));
+            if more.asked {
+                ui.horizontal(|ui| {
+                    ui.label(rt("Local storage", 13.0, p.ink2));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let disks = cards::disks(more).unwrap_or_else(|| "—".into());
+                        let disks = fit(ui, &disks, 13.0, ui.available_width());
+                        drive_page |= ui.add(egui::Label::new(raw(disks, 13.0, p.ink)).sense(Sense::click())).clicked();
+                    });
+                });
+            }
+        }
+        if more.asked {
+            divide(ui);
+            log_page |= super::overview_view::activity(ui, cards::alerts(more).as_deref(), history);
         }
         let rest: Vec<_> = s.extra.iter().filter(|(l, _)| !["Processor", "Memory used", "Optics temperature"].contains(l)).collect();
         if !rest.is_empty() {
@@ -581,7 +635,8 @@ fn dashboard(ui: &mut Ui, sim: &Sim, st: &mut State) {
         ui.add_space(16.0);
     };
 
-    let st_link = &mut false;
+    let mut goto_page = None;
+    let goto = &mut goto_page;
     let mut right = |ui: &mut Ui, cmds: &mut Vec<Cmd>, settings: &mut bool| {
         ui.add_space(18.0);
         if live.status.is_none() {
@@ -599,7 +654,7 @@ fn dashboard(ui: &mut Ui, sim: &Sim, st: &mut State) {
         if s.wan_rx_bytes.is_none() && s.wan_tx_bytes.is_none() {
             muted(ui, "This router does not report traffic counters.");
         } else {
-            chart(ui, live, 190.0);
+            chart(ui, live, 230.0);
             ui.horizontal(|ui| {
                 if live.hist.len() < 2 {
                     muted(ui, "Measuring the speed…");
@@ -608,33 +663,30 @@ fn dashboard(ui: &mut Ui, sim: &Sim, st: &mut State) {
             });
         }
         ui.add_space(14.0);
-        if let Some(hw) = snap.and_then(|s| s.hw.as_ref()) {
-            wireless(ui, hw, list, band, st_link);
-        }
         if s.clients.is_none() {
+            wireless_area(ui, more, snap, list, band, agent, kind.is_none(), goto);
             muted(ui, "This router does not report its clients.");
         } else {
-            ui.horizontal(|ui| {
-                ui.label(rt("Connected devices", 12.5, p.ink2));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    all_clients |= ui.add(egui::Label::new(raw(trf("All {} clients", &[&list.len().to_string()]), 12.5, p.blue)).sense(Sense::click())).clicked();
-                });
-            });
+            ui.label(rt("Connected devices", 11.5, p.ink3));
             ui.add_space(6.0);
-            let n = ((ui.available_width() / 118.0) as usize).clamp(3, 7);
-            let cw = ui.available_width() / n as f32;
-            let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 92.0), Sense::hover());
-            let short = |ui: &Ui, c: &Client| fit(ui, if c.name.is_empty() { &c.ip } else { &c.name }, 12.5, cw - 8.0);
-            for (k, c) in list.iter().take(n).enumerate() {
-                let cx = row.left() + cw * (k as f32 + 0.5);
-                icons::device_glyph(ui.painter(), Rect::from_center_size(pos2(cx, row.top() + 22.0), vec2(46.0, 46.0)), glyph_of(&c.name), ui.visuals().dark_mode);
-                ui.painter().text(pos2(cx, row.top() + 58.0), egui::Align2::CENTER_CENTER, short(ui, c), egui::FontId::proportional(12.5), p.ink);
-                ui.painter().text(pos2(cx, row.top() + 76.0), egui::Align2::CENTER_CENTER, fit(ui, &c.link, 12.0, cw - 8.0), egui::FontId::proportional(12.0), p.ink3);
-            }
+            let busy = busiest(snap, list, live.error.is_none());
+            let tiles: Vec<_> = busy.iter().take(8).map(|b| super::overview_view::Tile {
+                name: b.name(),
+                kind: glyph_of(&b.client.name),
+                under: match b.now {
+                    (None, None) => "—".into(),
+                    (u, d) => crate::sim::fmt_rate(u.unwrap_or(0.0) + d.unwrap_or(0.0)),
+                },
+            }).collect();
+            all_clients |= super::overview_view::tiles(ui, &tiles).is_some();
             ui.add_space(8.0);
             hline(ui);
             ui.add_space(14.0);
-            super::router_devices::traffic(ui, snap, list, live.error.is_none());
+            wireless_area(ui, more, snap, list, band, agent, kind.is_none(), goto);
+            all_clients |= top_traffic(ui, snap, &busy);
+            ui.add_space(8.0);
+            hline(ui);
+            ui.add_space(14.0);
             title(ui, "Devices");
             ui.add_space(8.0);
             client_table(ui, &list.iter().collect::<Vec<_>>(), snap.and_then(|s| s.paused.as_deref()), false, (snap, false), cmds);
@@ -647,7 +699,7 @@ fn dashboard(ui: &mut Ui, sim: &Sim, st: &mut State) {
     };
 
     // the drawn router needs 250 points, the device list gets what is left
-    let left_width = (ui.available_width() * 0.36).clamp(300.0, 380.0);
+    let left_width = (ui.available_width() * 0.27).clamp(300.0, 340.0);
     egui::Panel::left("rt_left").exact_size(left_width).resizable(false).frame(egui::Frame::new().fill(p.canvas)).show(ui, |ui| {
         let r = ui.max_rect();
         ui.painter().line_segment([pos2(r.right(), r.top()), pos2(r.right(), r.bottom())], egui::Stroke::new(1.0_f32, p.hairline));
@@ -666,14 +718,17 @@ fn dashboard(ui: &mut Ui, sim: &Sim, st: &mut State) {
             });
         });
     });
-    let radios = *st_link;
     st.cmds.append(&mut cmds);
     if settings {
         st.go(Module::Settings, 0);
     } else if speed_test {
         st.go(Module::Speed, 0);
-    } else if radios {
-        st.go(Module::Hardware, 1);
+    } else if let Some((module, tab)) = goto_page {
+        st.go(module, tab);
+    } else if drive_page {
+        st.go(Module::Drive, 0);
+    } else if log_page {
+        st.go(Module::Timeline, 0);
     } else if proxy_page {
         st.go(Module::Proxy, 0);
     } else if all_clients {
@@ -681,73 +736,139 @@ fn dashboard(ui: &mut Ui, sim: &Sim, st: &mut State) {
     }
 }
 
-/// Access points and the signal of the devices on them, as `iwinfo` tells it.
-fn wireless(ui: &mut Ui, hw: &Hardware, clients: &[Client], band: &mut usize, view_radios: &mut bool) {
-    let p = pal(ui);
-    let Ok(radios) = &hw.radios else { return };
-    let access: Vec<_> = radios.iter().flat_map(|r| r.networks.iter().filter(|n| n.mode != "sta").map(move |n| (r, n))).collect();
-    if access.is_empty() {
+/// A device of the connected router with what is known about its traffic.
+struct Busy<'a> {
+    client: &'a Client,
+    on: Option<(&'a Radio, &'a Station)>,
+    /// (upload, download) now.
+    now: (Option<f32>, Option<f32>),
+}
+
+impl Busy<'_> {
+    fn name(&self) -> String {
+        let c = self.client;
+        [&c.name, &c.ip, &c.mac].into_iter().find(|t| !t.is_empty()).cloned().unwrap_or_default()
+    }
+}
+
+/// The busiest first; an unknown speed goes after a measured zero, then the bytes decide.
+fn busiest<'a>(snap: Option<&'a Snapshot>, list: &'a [Client], fresh: bool) -> Vec<Busy<'a>> {
+    let mut all: Vec<Busy> = list.iter().map(|client| {
+        let on = super::router_devices::station(snap, &client.mac);
+        let now = on.map_or((None, None), |(_, s)| super::router_devices::now(s, fresh));
+        Busy { client, on, now }
+    }).collect();
+    let speed = |b: &Busy| b.now.0.or(b.now.1).map_or(-1.0, |_| b.now.0.unwrap_or(0.0) + b.now.1.unwrap_or(0.0));
+    let bytes = |b: &Busy| b.on.map_or(0, |(_, s)| s.rx_bytes.unwrap_or(0).saturating_add(s.tx_bytes.unwrap_or(0)));
+    all.sort_by(|a, b| speed(b).total_cmp(&speed(a)).then(bytes(b).cmp(&bytes(a))));
+    all
+}
+
+/// True: open the list of all devices.
+fn top_traffic(ui: &mut Ui, snap: Option<&Snapshot>, busy: &[Busy]) -> bool {
+    use super::overview_view::{Row, Volume};
+    // the access points count bytes since a device joined; nobody counts a day per device
+    let counted = super::router_devices::counted(super::router_devices::stations(snap).map(|(_, s)| s)).1;
+    let rows: Vec<Row> = busy.iter().take(8).map(|b| Row {
+        name: b.name(),
+        kind: glyph_of(&b.client.name),
+        ip: if b.client.ip.is_empty() { "—".into() } else { b.client.ip.clone() },
+        access: match b.on {
+            Some((r, _)) => r.band.map_or_else(|| "Wi-Fi".into(), str::to_string),
+            None if b.client.link.is_empty() => "—".into(),
+            None => b.client.link.clone(),
+        },
+        dbm: b.on.and_then(|(_, s)| s.signal),
+        up: b.now.0,
+        down: b.now.1,
+        volume: match b.on {
+            Some((_, s)) if counted => Volume::Both(size(s.rx_bytes), size(s.tx_bytes)),
+            _ => Volume::One("—".into()),
+        },
+    }).collect();
+    let (row, all) = super::overview_view::traffic(ui, &rows, busy.len(), if counted { "Since it joined" } else { "24h traffic" });
+    row.is_some() || all
+}
+
+/// Zones, access points and signals, as far as the router and its agent tell them.
+#[allow(clippy::too_many_arguments)]
+fn wireless_area(ui: &mut Ui, more: &super::overview_cards::Extra, snap: Option<&Snapshot>, clients: &[Client], band: &mut usize, agent: bool, openwrt: bool, goto: &mut Option<(Module, usize)>) {
+    use super::overview_view as view;
+    if !openwrt {
         return;
     }
-    ui.horizontal(|ui| {
-        title(ui, "Wireless experience");
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| *view_radios |= link(ui, "View radios").clicked());
-    });
-    ui.add_space(8.0);
-    for (r, n) in &access {
-        ui.horizontal(|ui| {
-            let (tile, _) = ui.allocate_exact_size(vec2(38.0, 38.0), Sense::hover());
-            icons::device_glyph(ui.painter(), tile, icons::Kind::Ap, ui.visuals().dark_mode);
-            ui.vertical(|ui| {
-                ui.label(raw(if n.ssid.is_empty() { n.device.as_str() } else { n.ssid.as_str() }, 13.5, p.ink).strong());
-                let channel = r.channel.as_ref().filter(|c| *c != "auto").map(|c| format!("CH {c}"));
-                let width = r.width_mhz.map(|w| format!("{w} MHz"));
-                muted(ui, &[r.band.map(String::from), channel, width].into_iter().flatten().collect::<Vec<_>>().join(" / "));
-            });
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| match &n.stations {
-                Ok(all) => { ui.label(rt(trf("{} clients", &[&all.len().to_string()]), 12.5, p.ink2)); }
-                Err(_) => { ui.label(rt("—", 12.5, p.ink3)); }
-            });
-        });
-        ui.add_space(6.0);
-    }
-    // the signals of one band, when there is more than one to choose from
-    let mut bands: Vec<&str> = access.iter().filter_map(|(r, _)| r.band).collect();
-    bands.sort_unstable();
-    bands.dedup();
-    if bands.len() > 1 {
-        let labels: Vec<&str> = std::iter::once("All").chain(bands.iter().copied()).collect();
-        *band = (*band).min(labels.len() - 1);
-        seg(ui, band, &labels, false);
+    let count = |n: Option<usize>| n.map_or_else(|| "—".to_string(), |n| n.to_string());
+    let (zone_count, rules) = super::overview_cards::zone_counts(more);
+    let conntrack = snap.and_then(|s| s.metrics.connections).map(|c| c.0 as usize);
+    let stack = more.proxy.as_ref().and_then(|v| v["tun_stack"].as_str()).filter(|s| !s.is_empty());
+    let zones = view::Zones {
+        metrics: vec![("Firewall zones", count(zone_count), false), ("Zone rules", count(rules), true), ("Conntrack", count(conntrack), false)],
+        line: stack.map_or_else(|| "DNS: —".to_string(), |s| trf("Transparent proxy: {}", &[s])),
+    };
+    let radios = snap.and_then(|s| s.hw.as_ref()).and_then(|h| h.radios.as_ref().ok());
+    let all = || radios.into_iter().flatten().flat_map(|r| r.networks.iter().map(move |n| (r, n)));
+    let access: Vec<_> = all().filter(|(_, n)| n.mode == "ap").collect();
+    let mut policy = false;
+    if access.is_empty() {
+        policy = view::zones(ui, &zones, agent);
     } else {
-        *band = 0;
-    }
-    let chosen = band.checked_sub(1).and_then(|i| bands.get(i).copied());
-    let stations = || access.iter().filter(|(r, _)| chosen.is_none() || r.band == chosen).filter_map(|(_, n)| n.stations.as_ref().ok()).flatten();
-    let weak: Vec<(String, i32)> = stations()
-        .filter_map(|s| {
+        let mut bands: Vec<&str> = access.iter().filter_map(|(r, _)| r.band).collect();
+        bands.sort_unstable();
+        bands.dedup();
+        let labels: Vec<&str> = if bands.len() > 1 { std::iter::once("All").chain(bands.iter().copied()).collect() } else { bands.clone() };
+        *band = (*band).min(labels.len().saturating_sub(1));
+        let chosen = if bands.len() > 1 { band.checked_sub(1).and_then(|i| bands.get(i).copied()) } else { None };
+        let stations = |of: Option<&str>| access.iter().filter(|(r, _)| of.is_none() || r.band == of).filter_map(|(_, n)| n.stations.as_ref().ok()).flatten().collect::<Vec<_>>();
+        let on_band = stations(chosen);
+        let signals: Vec<(String, i32)> = on_band.iter().filter_map(|s| {
             let known = clients.iter().find(|c| c.mac.eq_ignore_ascii_case(&s.mac) && !c.name.is_empty());
             Some((known.map_or_else(|| s.mac.clone(), |c| c.name.clone()), s.signal?))
-        })
-        .collect();
-    let signals: Vec<i32> = stations().filter_map(|s| s.signal).collect();
-    // some drivers tell no signal at all; then there is no scale, rather than an empty one
-    if signals.is_empty() && stations().next().is_some() {
-        muted(ui, "This router's Wi-Fi does not report signal strength.");
-    }
-    if !signals.is_empty() {
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            let count = |from: i32, to: i32| signals.iter().filter(|d| (from..to).contains(d)).count().to_string();
-            for (label, n, color) in [("Good {}", count(-65, 100), p.ok), ("Fair {}", count(-75, -65), p.warn), ("Poor {}", count(-200, -75), p.bad)] {
-                ui.label(rt(trf(label, &[&n]), 12.5, color));
-                ui.add_space(16.0);
+        }).collect();
+        let shown_band = chosen.or_else(|| (bands.len() == 1).then(|| bands[0])).unwrap_or("Wi-Fi");
+        let wifi = view::Wifi { on_band: on_band.len(), wireless: stations(None).len(), signals, band: shown_band.to_string() };
+        let mut open_radios = false;
+        view::halves(ui, |ui| {
+            open_radios = view::experience(ui, &wifi, band, &labels);
+            super::overview_cards::weak_clients(ui, wifi.signals.clone());
+        }, |ui| policy = view::zones(ui, &zones, agent));
+        ui.add_space(12.0);
+        let mut points: Vec<view::Ap> = access.iter().map(|(r, n)| {
+            let channel = r.channel.as_ref().filter(|c| *c != "auto").map(|c| format!("CH {c}"));
+            let width = r.width_mhz.map(|w| format!("{w} MHz"));
+            view::Ap {
+                name: if n.ssid.is_empty() { n.device.clone() } else { n.ssid.clone() },
+                under: [r.band.map(String::from), channel, width].into_iter().flatten().collect::<Vec<_>>().join(" / "),
+                state: r.up.map(|up| (crate::i18n::tr(if up { "Online" } else { "Offline" }), up)),
+                count: n.stations.as_ref().map_or_else(|_| "—".to_string(), |s| trf("{} clients", &[&s.len().to_string()])),
+                mesh: false,
             }
-        });
-        let dots: Vec<(f32, f32)> = signals.iter().enumerate().map(|(i, d)| (*d as f32, (i % 3) as f32 * 3.0 - 3.0)).collect();
-        super::overview::signal_scale(ui, &dots);
+        }).collect();
+        let own = points.len();
+        // a radio that joins another router is the way to it
+        for (_, n) in all().filter(|(_, n)| n.mode == "sta" || n.mode == "mesh") {
+            let rate = n.stations.as_ref().ok().and_then(|s| s.first()).and_then(|s| s.tx_link);
+            points.push(view::Ap {
+                name: crate::i18n::tr("Mesh backhaul"),
+                under: n.ssid.clone(),
+                state: rate.map(|r| (format!("{r:.0} Mbps"), true)),
+                count: crate::i18n::tr("View topology"),
+                mesh: true,
+            });
+        }
+        match view::aps(ui, &points) {
+            Some(i) if i >= own => *goto = Some((Module::Topology, 0)),
+            Some(_) => open_radios = true,
+            None => {}
+        }
+        ui.add_space(8.0);
+        view::coverage(ui, &wifi, false);
+        if open_radios {
+            *goto = Some((Module::Hardware, 1));
+        }
     }
-    super::overview_cards::weak_clients(ui, weak);
+    if policy {
+        *goto = Some((Module::Policy, 0));
+    }
     ui.add_space(8.0);
     hline(ui);
     ui.add_space(14.0);
