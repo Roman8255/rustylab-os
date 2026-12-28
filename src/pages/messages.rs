@@ -93,6 +93,12 @@ const TEMPLATES: &[&str] = &[
     "the file cannot be read",
     "the file cannot be saved",
     "the agent refused the file",
+    // server/api/speed.rs, pages/speed_lan.rs
+    "There is no speed test group in the proxy settings.",
+    "The proxy core has no HTTP port for the test.",
+    "The proxy rules do not send the test through the speed test group.",
+    "nothing was measured",
+    "a speed test is already running",
     // openwrt.rs
     "cannot reach router: {}",
     "router refused: {}",

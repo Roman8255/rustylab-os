@@ -68,7 +68,7 @@ pub fn show(ui: &mut egui::Ui, sim: &mut Sim, st: &mut State) {
         Module::Timeline => timeline::show(ui, sim, st),
         Module::Proxy => proxy::show(ui, sim, st, tab),
         Module::Policy => policy::show(ui, sim, st, tab),
-        Module::Speed => speed::show(ui, sim, st),
+        Module::Speed => speed::show(ui, sim, st, tab),
         Module::Docker => docker::show(ui, sim, st),
         Module::Drive => drive::show(ui, st),
         Module::Console => console::show(ui, sim, st),

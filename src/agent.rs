@@ -107,6 +107,12 @@ impl Agent {
         }
     }
 
+    /// Address and password, for requests that are not JSON (the LAN speed test). An empty
+    /// address means the agent the page came from.
+    pub fn target(&self) -> Option<(String, String)> {
+        self.target.as_ref().map(|t| (t.url.clone(), t.password.clone()))
+    }
+
     pub fn is_on(&self) -> bool {
         self.target.is_some()
     }

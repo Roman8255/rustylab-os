@@ -24,6 +24,7 @@ mod drive_tests;
 mod network;
 mod overview;
 mod safety;
+pub(super) mod speed;
 mod system;
 #[cfg(test)]
 mod testing;
@@ -50,6 +51,7 @@ pub(super) struct State {
     network: network::State,
     overview: overview::State,
     proxy: proxy::State,
+    speed: speed::State,
     system: system::State,
     #[cfg(unix)]
     drive: drive::State,
@@ -106,7 +108,7 @@ pub(super) fn get(sh: &Arc<Shared>, path: &str, query: &str) -> Option<Answer> {
         return Some(a);
     }
     network::get(sh, path).or_else(|| system::get(sh, path, query)).or_else(|| safety::get(sh, path)).or_else(|| docker::get(sh, path, query)).or_else(|| proxy::get(sh, path, query)).or_else(|| autopilot::get(sh, path))
-        .or_else(|| clients::get(sh, path)).or_else(|| control::get(sh, path)).or_else(|| zones::get(sh, path)).or_else(|| overview::get(sh, path))
+        .or_else(|| clients::get(sh, path)).or_else(|| control::get(sh, path)).or_else(|| zones::get(sh, path)).or_else(|| overview::get(sh, path)).or_else(|| speed::get(sh, path, query))
 }
 
 /// `from`: who asks, for `server::safety::Tokens::consume`.
@@ -116,7 +118,7 @@ pub(super) fn post(sh: &Arc<Shared>, path: &str, body: &Value, from: std::net::I
         return Some(a);
     }
     system::post(sh, path, body).or_else(|| safety::post(sh, path, body)).or_else(|| docker::post(sh, path, body, from)).or_else(|| proxy::post(sh, path, body, from)).or_else(|| autopilot::post(sh, path, body, from))
-        .or_else(|| clients::post(sh, path, body, from)).or_else(|| control::post(sh, path, body, from)).or_else(|| zones::post(sh, path, body, from))
+        .or_else(|| clients::post(sh, path, body, from)).or_else(|| control::post(sh, path, body, from)).or_else(|| zones::post(sh, path, body, from)).or_else(|| speed::post(sh, path, body))
 }
 
 #[cfg(unix)]

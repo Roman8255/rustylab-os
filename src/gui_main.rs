@@ -50,7 +50,7 @@ impl Module {
             Module::Timeline => &["Time machine"],
             Module::Proxy => &["Global flow", "Routing policy", "Live connections"],
             Module::Policy => &["Zone matrix", "Policy table", "Device limits"],
-            Module::Speed => &["Instant test"],
+            Module::Speed => &["Internet", "LAN", "Proxy"],
             Module::Docker => &["Containers"],
             Module::Drive => &["Overview & space", "File manager", "Sleep & wake", "SMART health", "Network shares"],
             Module::Console => &["Console"],
@@ -121,6 +121,8 @@ pub struct State {
     pub speed: SpeedPhase,
     pub speed_where: usize,
     pub speed_start: bool,
+    /// LAN and proxy test, history and the picture of a result.
+    pub speed_page: pages::speed::View,
     /// Keep the router's password in the system's safe, and connect with it at the start.
     pub remember: bool,
     /// The router was connected and the user did not disconnect.
@@ -180,7 +182,7 @@ impl Default for State {
             module: Module::Overview, tab: [0; 13], dark: false, theme_pref: 1, live: true,
             search_open: false, search: String::new(), search_sel: 0, settings_focus: None, lang: 0, ov_wan: 0, ov_band: 0, cl_filter: 0, cl_query: String::new(),
             cl_sel: None, route_client: None, route_mac: None, agent: Default::default(), safety: Default::default(), control: Default::default(), agent_url: String::new(), agent_pass: String::new(), proxy_chart: 0, docker: Default::default(), proxy: Default::default(), drive: Default::default(), topology: Default::default(), speed: SpeedPhase::Idle, speed_where: 0,
-            speed_start: false, speed_trace: Default::default(), remember: true, reconnect: false, keychain: false, speed_note: None, toast: None, confirm: None, tl_pos: 1.0,
+            speed_start: false, speed_page: Default::default(), speed_trace: Default::default(), remember: true, reconnect: false, keychain: false, speed_note: None, toast: None, confirm: None, tl_pos: 1.0,
             zone: [[true, true, true, true], [false, true, true, true], [false, false, true, true], [false, false, false, true]],
             notify: [true, true, false], gw_name: String::new(), hostname: String::new(),
             tokens: vec![("Dashboard widget".into(), "read-only · 30 days".into()), ("Automation script".into(), "read + control · 7 days".into())],
@@ -295,7 +297,10 @@ impl State {
                 if let Some(v) = live { self.trace_speed(part, v); }
                 self.speed = SpeedPhase::Running { router, part, live };
             }
-            speedtest::Event::Done(Ok(report)) => self.speed = SpeedPhase::Done { place: router.then(|| self.title().into()), report },
+            speedtest::Event::Done(Ok(report)) => {
+                pages::speed::record(self, router, &report);
+                self.speed = SpeedPhase::Done { place: router.then(|| self.title().into()), report };
+            }
             speedtest::Event::Done(Err(e)) if router && self.speed_where == 0 => {
                 self.speed_note = Some(e);
                 return true;
@@ -1124,9 +1129,9 @@ mod tests {
         st.find_route_client(&devices);
         assert_eq!((st.cl_sel, st.route_client.as_deref()), (Some(2), None));
         assert_eq!(route::build(&st.route(&devices)), format!("/clients?client={mac}"));
-        // and a tab that is not drawn yet shows the first one
+        // and an address can name a tab
         st.open(&route::parse("/speed", "mode=lan").unwrap());
-        assert_eq!(st.tab[Module::Speed.idx()], 0);
+        assert_eq!(st.tab[Module::Speed.idx()], 1);
     }
 
     /// Draws every page once without a window to make sure none of them panics.
