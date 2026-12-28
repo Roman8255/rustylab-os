@@ -165,6 +165,8 @@ fn the_lan_test_needs_the_password_and_takes_large_uploads() {
         raw(addr, &(head + &"x".repeat(if length > 1 << 20 { 0 } else { length })))
     };
     assert!(upload(&format!("Authorization: {}\r\n", auth("pw")), 1 << 20).starts_with("HTTP/1.1 200"));
+    // a short one is read with the head and must not be waited for again
+    assert!(upload(&format!("Authorization: {}\r\n", auth("pw")), 100).starts_with("HTTP/1.1 200"));
     assert!(upload("", 100_000).starts_with("HTTP/1.1 401"));
     // the password comes first, then the size
     let over = crate::server::http::LAN_UP_MAX as usize + 1;
