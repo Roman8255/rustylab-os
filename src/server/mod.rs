@@ -89,7 +89,7 @@ fn handle(stream: TcpStream, from: IpAddr, sh: Arc<Shared>) {
     let (path, query) = req.path.split_once('?').unwrap_or((&req.path, ""));
     match (req.method.as_str(), path) {
         ("GET", p) if console::file(&sh.host, p).is_some_and(|f| f.send(&stream, query)) => {}
-        ("GET", "/api/snapshot") => respond(&stream, 200, "application/json", sh.snapshot_json().to_string().as_bytes(), ""),
+        ("GET", "/api/snapshot") => respond(&stream, 200, "application/json", sh.snapshot_json(query != "conntrack=0").to_string().as_bytes(), ""),
         ("GET", "/api/status") => respond(&stream, 200, "application/json", sh.status_json().to_string().as_bytes(), ""),
         ("GET", p) if p.starts_with("/api/traffic/") => match sh.traffic_get(p, query) {
             Ok(r) => respond(&stream, 200, r.ctype, &r.body, &r.extra),

@@ -1,10 +1,58 @@
 //! The agent's requests and answers. Nothing here needs a browser.
-use crate::openwrt::{Cmd, ContainerInfo, Lease, Snapshot};
+use crate::clock::Instant;
+use crate::openwrt::{Cmd, ContainerInfo, Hardware, Lease, Missing, Port, Radio, Snapshot, Station, WifiNetwork};
 use serde_json::{json, Value};
+use std::sync::OnceLock;
+use std::time::Duration;
+
+fn text(v: &Value) -> String {
+    v.as_str().unwrap_or_default().to_string()
+}
+
+/// A list, or why the router could not give it.
+fn part<T>(v: &Value, one: impl Fn(&Value) -> T) -> Result<Vec<T>, Missing> {
+    match v.as_array() {
+        Some(all) => Ok(all.iter().map(one).collect()),
+        None => Err(match v["missing"].as_str() {
+            Some("not_installed") => Missing::NotInstalled,
+            Some("denied") => Missing::Denied,
+            _ => Missing::Failed,
+        }),
+    }
+}
+
+/// Ports and Wi-Fi; `None` while the agent has no reading.
+fn hardware(v: &Value) -> Option<Hardware> {
+    // The agent repeats a reading until it has a new one. Its time on our clock must be the same
+    // each time, and only distances between two readings count, so any fixed start will do.
+    static START: OnceLock<Instant> = OnceLock::new();
+    let start = *START.get_or_init(Instant::now);
+    let at = start.checked_add(Duration::from_millis(v["taken_ms"].as_u64()?))?;
+    let int = |v: &Value| v.as_i64().and_then(|n| i32::try_from(n).ok());
+    let mbps = |v: &Value| v.as_f64().map(|n| n as f32);
+    let port = |p: &Value| Port {
+        name: text(&p["name"]),
+        link: p["link"].as_bool(),
+        speed: p["speed_mbps"].as_u64().and_then(|n| u32::try_from(n).ok()).zip(p["full_duplex"].as_bool()),
+        rx_bytes: p["rx_bytes"].as_u64(),
+        tx_bytes: p["tx_bytes"].as_u64(),
+        ..Default::default()
+    };
+    let station = |s: &Value| Station { mac: text(&s["mac"]), signal: int(&s["signal"]), rx_link: mbps(&s["rx_link"]), tx_link: mbps(&s["tx_link"]) };
+    let network = |n: &Value| WifiNetwork { device: text(&n["device"]), ssid: text(&n["ssid"]), mode: text(&n["mode"]), noise: int(&n["noise"]), stations: part(&n["stations"], station) };
+    let radio = |r: &Value| Radio {
+        name: text(&r["name"]),
+        up: r["up"].as_bool(),
+        band: ["2.4 GHz", "5 GHz", "6 GHz", "60 GHz"].into_iter().find(|b| r["band"] == *b),
+        channel: r["channel"].as_str().map(String::from),
+        width_mhz: r["width_mhz"].as_u64().and_then(|n| u32::try_from(n).ok()),
+        networks: r["networks"].as_array().into_iter().flatten().map(network).collect(),
+    };
+    Some(Hardware { ports: part(&v["ports"], port), radios: part(&v["radios"], radio), wan_port: v["wan_port"].as_str().map(String::from), at })
+}
 
 /// `/api/snapshot`. `None`: this is not an answer of the agent.
 pub fn snapshot(v: &Value) -> Option<Snapshot> {
-    let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
     let hostname = v["hostname"].as_str()?.to_string();
     // Load and memory are shown together. A snapshot says "not known" with a memory of zero, so
     // one missing number leaves out all three instead of becoming a zero on the screen.
@@ -31,10 +79,10 @@ pub fn snapshot(v: &Value) -> Option<Snapshot> {
         }),
         lan6: list("lan6").into_iter().flatten().filter_map(|a| a.as_str()?.parse().ok()).collect(),
         offload: v["offload"].as_bool(),
-        // ports, Wi-Fi and connections are not asked for yet
-        hw: None,
-        conntrack: None,
-        conntrack_asked: false,
+        hw: hardware(&v["hw"]),
+        conntrack: v["conntrack"].as_str().map(String::from),
+        // left out when it was not asked for; there but empty when it could not be read
+        conntrack_asked: v.get("conntrack").is_some(),
     })
 }
 
@@ -110,6 +158,25 @@ mod tests {
         assert!(s.leases.is_none() && s.paused.is_none() && s.containers.is_none() && s.wan_ip.is_none());
         #[cfg(feature = "gui")]
         assert_eq!(crate::pages::router::from_openwrt(&s), crate::connect::Status::default());
+    }
+
+    /// Ports keep their speeds while the agent repeats a reading.
+    #[test]
+    fn a_repeated_reading_of_the_ports_keeps_their_speeds() {
+        let reading = |taken_ms: u64, rx: u64| {
+            let hw = json!({"taken_ms": taken_ms, "ports": [{"name": "lan1", "rx_bytes": rx, "tx_bytes": 0}], "radios": {"missing": "denied"}});
+            snapshot(&json!({"hostname": "", "hw": hw})).unwrap()
+        };
+        let mut real = crate::openwrt::Real::new(reading(1000, 0));
+        for (taken_ms, rx) in [(11_000, 10_000_000), (11_000, 10_000_000)] {
+            real.update(reading(taken_ms, rx), Instant::now());
+            let hw = real.snap.hw.as_ref().unwrap();
+            assert_eq!(hw.ports.as_ref().unwrap()[0].rx_mbps, Some(8.0));
+            assert_eq!(hw.radios, Err(Missing::Denied));
+        }
+        // no reading this time
+        real.update(snapshot(&json!({"hostname": "", "hw": null})).unwrap(), Instant::now());
+        assert!(real.snap.hw.is_some());
     }
 
     #[test]
