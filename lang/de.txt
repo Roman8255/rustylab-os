@@ -726,3 +726,4 @@ the address of the device is not known. => die Adresse des Geräts ist unbekannt
 they could not be ended ({}). The program conntrack is needed for that. => sie konnten nicht beendet werden ({}). Dafür wird das Programm conntrack benötigt.
 {}: no answer came back, it may have been carried out => {}: keine Antwort, der Befehl wurde vielleicht ausgeführt
 Containers are not being reported right now. => Container werden gerade nicht gemeldet.
+Ports and Wi-Fi are not being reported right now. => Ports und WLAN werden gerade nicht gemeldet.
