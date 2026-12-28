@@ -29,6 +29,9 @@
 //! [`Tokens`] are the one-time confirmation tokens (`POST /api/confirm`) for dangerous operations.
 //! A route that wants one calls `sh.api.tokens.consume(token, op, target, from)`.
 
+// no route changes settings through this yet; the feature slices will
+#![cfg_attr(not(test), allow(dead_code))]
+
 use super::host::{config_lock, log_line, parse_uptime, Host};
 use serde_json::{json, Value};
 use std::fs::{File, OpenOptions};
@@ -643,7 +646,6 @@ impl Tokens {
     }
 
     /// Uses the token up, also when it does not fit.
-    #[allow(dead_code)] // for the routes of dangerous operations
     pub fn consume(&self, token: &str, op: &str, target: &str, client: IpAddr, now: Instant) -> bool {
         let mut list = self.list();
         let Some(i) = list.iter().position(|t| t.token == token) else { return false };
