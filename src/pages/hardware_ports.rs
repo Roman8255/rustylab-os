@@ -326,7 +326,9 @@ fn compute(ui: &mut Ui, sim: &Sim, st: &State, status: Option<&Value>) {
         if let Some(cores) = status.and_then(|s| s["cpu"]["cores"].as_u64()) {
             kv(ui, "Processor cores", raw_val(ui, cores.to_string()));
         }
-        if let Some(t) = real.and_then(|r| r.snap.temp_c) {
+        // the agent's sensors are listed below, with their names
+        let listed = status.is_some_and(|s| !list(s, "temperatures").is_empty());
+        if let Some(t) = real.and_then(|r| r.snap.temp_c).filter(|_| !listed) {
             kv(ui, "Temperature", raw_val(ui, format!("{t:.0}°C")));
         }
         let Some(status) = status else { return };
