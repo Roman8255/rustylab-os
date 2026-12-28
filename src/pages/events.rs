@@ -5,7 +5,7 @@ use super::settings_net::look::{entry, line, pad, panel};
 use crate::i18n::{tr, trf};
 use crate::theme::{fs, pal};
 use crate::widgets::*;
-use crate::widgets_controls::{empty_state, select};
+use crate::widgets_controls::empty_state;
 use crate::State;
 use egui::Ui;
 use serde_json::{json, Value};
