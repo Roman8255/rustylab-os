@@ -329,9 +329,12 @@ pub(super) fn traffic(ui: &mut Ui, rows: &[Row], all: usize, last: &str) -> (Opt
     text(ui, pos2(r.right() - 8.0, r.center().y), Align2::RIGHT_CENTER, tr(last), 11.0, p.ink3);
     let mut chosen = None;
     for (i, row) in rows.iter().enumerate() {
-        ui.spacing_mut().item_spacing.y = 0.0;
-        hline(ui);
-        let (r, resp) = ui.allocate_exact_size(vec2(w, 36.0), Sense::click());
+        // the rows touch; what comes after the table keeps the usual spacing
+        let (r, resp) = ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            hline(ui);
+            ui.allocate_exact_size(vec2(w, 36.0), Sense::click())
+        }).inner;
         if resp.hovered() {
             ui.painter().rect_filled(r, 4.0, p.subtle.gamma_multiply(0.5));
         }

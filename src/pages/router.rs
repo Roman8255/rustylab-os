@@ -670,12 +670,15 @@ fn dashboard(ui: &mut Ui, sim: &Sim, st: &mut State) {
             ui.label(rt("Connected devices", 11.5, p.ink3));
             ui.add_space(6.0);
             let busy = busiest(snap, list, live.error.is_none());
+            let days = super::overview_cards::day_bytes(more);
             let tiles: Vec<_> = busy.iter().take(8).map(|b| super::overview_view::Tile {
                 name: b.name(),
                 kind: glyph_of(&b.client.name),
-                under: match b.now {
-                    (None, None) => "—".into(),
-                    (u, d) => crate::sim::fmt_rate(u.unwrap_or(0.0) + d.unwrap_or(0.0)),
+                // the day's volume when the proxy core saw the device, else the speed now
+                under: match (days.get(b.client.ip.as_str()), b.now) {
+                    (Some(bytes), _) => size(Some(*bytes)),
+                    (None, (None, None)) => "—".into(),
+                    (None, (u, d)) => crate::sim::fmt_rate(u.unwrap_or(0.0) + d.unwrap_or(0.0)),
                 },
             }).collect();
             all_clients |= super::overview_view::tiles(ui, &tiles).is_some();
@@ -683,7 +686,7 @@ fn dashboard(ui: &mut Ui, sim: &Sim, st: &mut State) {
             hline(ui);
             ui.add_space(14.0);
             wireless_area(ui, more, snap, list, band, agent, kind.is_none(), goto);
-            all_clients |= top_traffic(ui, snap, &busy);
+            all_clients |= top_traffic(ui, snap, &busy, &days);
             ui.add_space(8.0);
             hline(ui);
             ui.add_space(14.0);
@@ -765,9 +768,11 @@ fn busiest<'a>(snap: Option<&'a Snapshot>, list: &'a [Client], fresh: bool) -> V
 }
 
 /// True: open the list of all devices.
-fn top_traffic(ui: &mut Ui, snap: Option<&Snapshot>, busy: &[Busy]) -> bool {
+fn top_traffic(ui: &mut Ui, snap: Option<&Snapshot>, busy: &[Busy], days: &std::collections::HashMap<&str, u64>) -> bool {
     use super::overview_view::{Row, Volume};
-    // the access points count bytes since a device joined; nobody counts a day per device
+    // a day per device is only known for what the proxy core carried; else the access points
+    // count the bytes since a device joined
+    let by_day = busy.iter().any(|b| days.contains_key(b.client.ip.as_str()));
     let counted = super::router_devices::counted(super::router_devices::stations(snap).map(|(_, s)| s)).1;
     let rows: Vec<Row> = busy.iter().take(8).map(|b| Row {
         name: b.name(),
@@ -782,11 +787,12 @@ fn top_traffic(ui: &mut Ui, snap: Option<&Snapshot>, busy: &[Busy]) -> bool {
         up: b.now.0,
         down: b.now.1,
         volume: match b.on {
+            _ if by_day => Volume::One(days.get(b.client.ip.as_str()).map_or_else(|| "—".into(), |n| size(Some(*n)))),
             Some((_, s)) if counted => Volume::Both(size(s.rx_bytes), size(s.tx_bytes)),
             _ => Volume::One("—".into()),
         },
     }).collect();
-    let (row, all) = super::overview_view::traffic(ui, &rows, busy.len(), if counted { "Since it joined" } else { "24h traffic" });
+    let (row, all) = super::overview_view::traffic(ui, &rows, busy.len(), if by_day { "24h via proxy core" } else if counted { "Since it joined" } else { "24h traffic" });
     row.is_some() || all
 }
 

@@ -1222,3 +1222,4 @@ Recent activity & alerts => Posledné udalosti a upozornenia
 All logs => Všetky záznamy
 No open alerts => Žiadne otvorené upozornenia
 asleep => spí
+24h via proxy core => 24 h cez proxy jadro
