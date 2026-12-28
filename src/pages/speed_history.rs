@@ -163,8 +163,14 @@ fn table(ui: &mut Ui, rows: &[&Value], open: &mut Option<Value>) -> Option<Value
         let speed = |k: &str| value(v, k).map_or("–".to_string(), |n| format!("{} Mbps", num(Some(n))));
         let row = table_row(ui, (n, at), &widths, |ui, i| match columns[i].0 {
             0 => { ui.label(raw(short(at), 12.0, p.ink2)).on_hover_text(stamp(at)); }
-            1 => badge(ui, mode_name(v["mode"].as_str().unwrap_or("")), p.ink2, p.subtle),
-            2 => { ui.label(raw(target(v), 12.5, p.ink)); }
+            // `badge` would grow to the height of the cell
+            1 => {
+                let name = tr(mode_name(v["mode"].as_str().unwrap_or("")));
+                let (r, _) = ui.allocate_exact_size(vec2(text_width(ui, &name, 11.0) + 12.0, 19.0), Sense::hover());
+                ui.painter().rect_filled(r, 4.0, p.subtle);
+                ui.painter().text(r.center(), Align2::CENTER_CENTER, name, FontId::proportional(11.0), p.ink2);
+            }
+            2 => { ui.label(raw(Some(target(v)).filter(|t| !t.is_empty()).unwrap_or_else(|| "–".into()), 12.5, p.ink)); }
             3 => { rl(ui, format!("↑ {}", speed("up")), 12.0, p.up); }
             4 => { rl(ui, format!("↓ {}", speed("down")), 12.0, p.down); }
             5 => {
@@ -229,7 +235,7 @@ pub fn show(ui: &mut Ui, st: &mut State, tab: usize) {
         ui.horizontal(|ui| {
             seg(ui, &mut view.filter, &FILTERS.map(|f| f.0), false);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.label(raw(trf("{} results", &[&rows.len().to_string()]), 12.0, p.ink3));
+                ui.label(raw(trf("Results: {}", &[&rows.len().to_string()]), 12.0, p.ink3));
             });
         });
         ui.add_space(8.0);

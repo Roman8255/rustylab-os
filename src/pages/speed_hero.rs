@@ -150,7 +150,7 @@ fn gauge(ui: &mut Ui, stops: &[f32; 9], part: Part, value: Option<f32>) {
     let (tail, tip) = (point(a, 8.0), point(a, 58.0));
     painter.add(Shape::convex_polygon(vec![tail + side * 5.0, tip + side * 2.4, tip - side * 2.4, tail - side * 5.0], p.ink.gamma_multiply(0.45), Stroke::NONE));
     painter.text(pos2(c.x, r.top() + 196.0), Align2::CENTER_CENTER, num(value), FontId::proportional(31.0), p.ink);
-    let unit = painter.text(pos2(c.x, r.top() + 218.0), Align2::CENTER_CENTER, "Mbps", FontId::proportional(12.0), p.ink3);
+    let unit = painter.text(pos2(c.x, r.top() + 221.0), Align2::CENTER_CENTER, "Mbps", FontId::proportional(12.0), p.ink3);
     if part != Part::Latency {
         arrow(&painter, pos2(unit.left() - 8.0, unit.center().y), part == Part::Upload, color);
     }

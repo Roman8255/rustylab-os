@@ -95,7 +95,9 @@ pub fn lan(ui: &mut Ui, sim: &Sim, st: &mut State) {
     let model = sim.real.as_ref().map(|r| r.snap.model.clone()).filter(|m| !m.is_empty()).unwrap_or_else(|| "LAN".into());
     let target = st.agent.target();
     let r = result.unwrap_or_default();
-    let shown = Shown { stops: &hero::LAN_STOPS, run, down: r.down, up: r.up, latency: r.latency, jitter: r.jitter, trace: &lan.trace, error, missing, ready: target.is_some(), stoppable: true, target: &name };
+    // the download is over once the upload runs: its last figure is the result
+    let down = r.down.or_else(|| lan.trace[0].last().filter(|_| matches!(run, Run::Running(Part::Upload, _))).map(|s| s.0));
+    let shown = Shown { stops: &hero::LAN_STOPS, run, down, up: r.up, latency: r.latency, jitter: r.jitter, trace: &lan.trace, error, missing, ready: target.is_some(), stoppable: true, target: &name };
     match hero::show(ui, &shown) {
         Some(Press::Stop) => {
             st.speed_page.lan.stop.store(true, Ordering::Relaxed);
@@ -192,7 +194,7 @@ pub fn proxy(ui: &mut Ui, sim: &Sim, st: &mut State) {
         view.trace = Default::default();
         st.agent.post("/api/proxy-speedtest", json!({"node": view.node}));
     }
-    let count = trf("{} nodes available", &[&nodes.len().to_string()]);
+    let count = trf("Nodes available: {}", &[&nodes.len().to_string()]);
     let chosen = if view.node.is_empty() { tr("No node available") } else { view.node.clone() };
     let resp = hero::route(ui, (Icon::Globe, &tr("Proxy"), &count), (Icon::Disk, &chosen, &tr("Target node")), !nodes.is_empty());
     if let Some(resp) = resp {
