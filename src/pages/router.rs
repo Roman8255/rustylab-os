@@ -88,8 +88,9 @@ pub fn centre_title(st: &State) -> String {
 /// Tabs of a page that have something to show: Bluetooth devices exist only in the sample home.
 pub fn tabs(st: &State, m: Module) -> &'static [&'static str] {
     let all = m.tabs();
-    // the floor plan needs rooms, which no router knows
-    if m == Module::Settings || matches!(m, Module::Clients | Module::Topology) && !st.sample { &all[..1] } else { all }
+    // without a router the floor plan needs rooms, which no router knows; the agent keeps a plan
+    let plan = m == Module::Topology && st.agent.is_on();
+    if m == Module::Settings || matches!(m, Module::Clients | Module::Topology) && !st.sample && !plan { &all[..1] } else { all }
 }
 
 /// An OpenWrt reading in the same shape as the other routers'. An answer that has to be there
@@ -131,7 +132,7 @@ pub fn available(sim: &Sim, st: &State, m: Module) -> bool {
     if st.sample || matches!(m, Module::Overview | Module::Traffic | Module::Speed | Module::Settings) {
         return true;
     }
-    if matches!(m, Module::Docker | Module::Proxy | Module::Clients | Module::Policy | Module::Drive) && st.agent.is_on() {
+    if matches!(m, Module::Docker | Module::Proxy | Module::Clients | Module::Policy | Module::Drive | Module::Topology) && st.agent.is_on() {
         return true;
     }
     let Some((kind, live)) = &st.rt else { return false };

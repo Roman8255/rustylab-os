@@ -18,6 +18,7 @@ pub(super) mod events;
 mod gateway;
 pub(super) mod hardware;
 mod autopilot_warm;
+mod floorplan;
 pub(super) mod proxy;
 mod proxy_traffic;
 #[cfg(unix)]
@@ -60,6 +61,7 @@ pub(super) struct State {
     control: control::State,
     docker: docker::State,
     hardware: hardware::State,
+    floorplan: floorplan::State,
     network: network::State,
     overview: overview::State,
     proxy: proxy::State,
@@ -84,6 +86,7 @@ impl State {
     pub(super) fn changed(&self) {
         self.docker.changed();
         self.proxy.changed();
+        self.floorplan.changed();
         self.network.firewall.clear();
         self.network.wireless.clear();
         self.system.services.clear();
@@ -123,7 +126,7 @@ pub(super) fn get(sh: &Arc<Shared>, path: &str, query: &str) -> Option<Answer> {
         return Some(a);
     }
     network::get(sh, path).or_else(|| hardware::get(sh, path, query)).or_else(|| system::get(sh, path, query)).or_else(|| safety::get(sh, path)).or_else(|| docker::get(sh, path, query)).or_else(|| proxy::get(sh, path, query)).or_else(|| autopilot::get(sh, path))
-        .or_else(|| clients::get(sh, path)).or_else(|| control::get(sh, path)).or_else(|| zones::get(sh, path)).or_else(|| overview::get(sh, path)).or_else(|| speed::get(sh, path, query)).or_else(|| ops::get(sh, path, query)).or_else(|| journal::get(sh, path, query)).or_else(|| ai::get(sh, path)).or_else(|| nikki::get(sh, path))
+        .or_else(|| clients::get(sh, path)).or_else(|| control::get(sh, path)).or_else(|| zones::get(sh, path)).or_else(|| overview::get(sh, path)).or_else(|| speed::get(sh, path, query)).or_else(|| ops::get(sh, path, query)).or_else(|| journal::get(sh, path, query)).or_else(|| ai::get(sh, path)).or_else(|| nikki::get(sh, path)).or_else(|| floorplan::get(sh, path))
 }
 
 /// `from`: who asks, for `server::safety::Tokens::consume`.
@@ -136,7 +139,7 @@ pub(super) fn post(sh: &Arc<Shared>, path: &str, body: &Value, from: std::net::I
         return Some(a);
     }
     system::post(sh, path, body).or_else(|| hardware::post(sh, path, body, from)).or_else(|| safety::post(sh, path, body)).or_else(|| docker::post(sh, path, body, from)).or_else(|| proxy::post(sh, path, body, from)).or_else(|| autopilot::post(sh, path, body, from))
-        .or_else(|| clients::post(sh, path, body, from)).or_else(|| control::post(sh, path, body, from)).or_else(|| zones::post(sh, path, body, from)).or_else(|| speed::post(sh, path, body)).or_else(|| ops::post(sh, path, body, from)).or_else(|| nikki::post(sh, path, body, from))
+        .or_else(|| clients::post(sh, path, body, from)).or_else(|| control::post(sh, path, body, from)).or_else(|| zones::post(sh, path, body, from)).or_else(|| speed::post(sh, path, body)).or_else(|| ops::post(sh, path, body, from)).or_else(|| nikki::post(sh, path, body, from)).or_else(|| floorplan::post(sh, path, body, from))
 }
 
 #[cfg(unix)]
