@@ -196,7 +196,7 @@ fn real_pages_are_translated() {
         let known = ["host.example", "radio0", "Console", "a-very-long", "Example", "192.168.", "02:00", "203.0.", "Settings", "a-long-con", "Up 3 hours", "Exited", "gw-1", "tablet-of", "LAN2", "Wi-Fi SSID1", "Upload —  /  Download —", "V5R0", "dBm", "°C"];
         known.iter().any(|k| t.contains(k)) || !t.chars().any(char::is_alphabetic)
     };
-    let units = |t: &str| t.split(|c: char| !c.is_alphabetic()).all(|w| ["", "GB", "MB", "Mbps", "Kbps", "Gbps", "M", "h", "min", "ms", "GHz", "MHz", "CH", "dBm"].contains(&w));
+    let units = |t: &str| t.split(|c: char| !c.is_alphabetic()).all(|w| ["", "GB", "MB", "Mbps", "Kbps", "Gbps", "K", "M", "h", "min", "ms", "GHz", "MHz", "CH", "dBm"].contains(&w));
     let cases: [fn() -> (Sim, State); 6] = [
         measured,
         openwrt,
@@ -569,7 +569,7 @@ fn measurements_are_shown_where_they_are_known() {
     assert_shows(&overview, &["7%", "1234 / 65536", "75% / 4.0 GB", "Latency", "9.5 ms", "no answer", "one.host.example"]);
     // 69 steps up with 60 MB each, in six hours
     assert_shows(&overview, &["Total over 6 h", "4.1 GB over 6 h", "Line health over 6 h", "95.83%", "Link drops: 1"]);
-    assert_shows(&overview, &["Top live traffic", "Since it joined", "This router's Wi-Fi does not report signal strength."]);
+    assert_shows(&overview, &["Top live traffic", "Since it joined", "This router's Wi-Fi does not report signal strength.", "Firewall zones", "1234"]);
     assert!(!overview.shown().contains("Good "), "{}", overview.shown());
     assert_shows(&page(&mut sim, &mut st, Module::Hardware, 0), &["1234 / 65536", "75% / 4.0 GB"]);
     let timeline = page(&mut sim, &mut st, Module::Timeline, 0);
@@ -579,7 +579,7 @@ fn measurements_are_shown_where_they_are_known() {
     // nothing measured: no rows, no zeros, and no way into the time machine
     let (mut sim, mut st) = openwrt();
     let shown = page(&mut sim, &mut st, Module::Overview, 0).shown();
-    for absent in ["CPU", "Connections", "Storage", "Latency", "24-hour", "Line health", "line health", "Link drops", "Top live traffic"] {
+    for absent in ["CPU", "Connections", "Storage", "Latency", "24-hour", "Line health", "line health", "Link drops", "Since it joined"] {
         assert!(!shown.contains(absent), "{absent}: {shown}");
     }
     assert!(!router::available(&sim, &st, Module::Timeline));
@@ -594,9 +594,10 @@ fn what_the_access_point_receives_is_the_upload() {
     let client = &router::from_openwrt(&sim.real.as_ref().unwrap().snap).clients.unwrap()[0];
     assert_eq!((client.tx_bytes, client.rx_bytes), (Some(7_000_000), Some(3_000_000_000)));
     let text = page(&mut sim, &mut st, Module::Overview, 0).texts();
-    // the arrows are painted: the upload is the line above the download
+    // the arrows are painted: the upload stands left of the download
+    let left = |t: &str| text.iter().filter(|x| x.text.trim() == t).map(|x| x.rect.left()).fold(f32::MAX, f32::min);
     let top = |t: &str| text.iter().filter(|x| x.text.trim() == t).map(|x| x.rect.top()).fold(f32::MAX, f32::min);
-    assert!(top("2.5 Mbps") < top("31.0 Mbps"));
+    assert!(left("2.5 Mbps") < left("31.0 Mbps"));
     assert!(top("7.0 MB") < top("3.0 GB"));
     let clients = page(&mut sim, &mut st, Module::Clients, 0);
     assert_shows(&clients, &["Download now", "Upload now", "31.0 Mbps", "2.5 Mbps", "5 GHz", "Wired or unknown"]);
@@ -699,7 +700,7 @@ fn columns_nobody_can_fill_are_left_out() {
     st.rt = state(None, vec![Ok(router::from_openwrt(&real.snap))]).rt;
     for (m, tab) in [(Module::Clients, 0), (Module::Hardware, 1), (Module::Overview, 0)] {
         let shown = page(&mut sim, &mut st, m, tab).shown();
-        for absent in ["Download now", "since joining", "Since it joined", "Speed and traffic are known", "Top live traffic"] {
+        for absent in ["Download now", "since joining", "Since it joined", "Speed and traffic are known"] {
             assert!(!shown.contains(absent), "{m:?} {absent}: {shown}");
         }
         // the overview has a "Live rate" of the internet line
@@ -739,7 +740,9 @@ fn the_overview_cards_need_somebody_to_ask() {
 
     let (mut sim, mut st) = (Sim::new(), State { sample: true, ..State::default() });
     let sample = page(&mut sim, &mut st, Module::Overview, 0);
-    assert_shows(&sample, &["Proxy share (24 h)", "40.0%", "dns.example.net"]);
+    assert_shows(&sample, &["Proxy share (24 h)", "40.0%"]);
+    // five probes share a row, so a long host name is shortened
+    assert!(sample.shown().contains("dns.exa"), "{}", sample.shown());
     st.ov_wan = 1;
     assert_shows(&page(&mut sim, &mut st, Module::Overview, 0), &["Tailnet address", "100.64.12.7", "2 / 1"]);
 }
