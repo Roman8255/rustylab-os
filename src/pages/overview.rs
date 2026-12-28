@@ -322,6 +322,12 @@ fn right(ui: &mut Ui, sim: &mut Sim, st: &mut State) {
 }
 
 fn coverage_bar(ui: &mut Ui, sim: &Sim) {
+    let dots: Vec<(f32, f32)> = sim.devices.iter().filter(|d| d.band == Band::G5).map(|d| (d.dbm as f32, (hash(d.seed) - 0.5) * 6.0)).collect();
+    signal_scale(ui, &dots);
+}
+
+/// Signal strengths on one scale; each dot is (dBm, a small offset up or down).
+pub(super) fn signal_scale(ui: &mut Ui, dots: &[(f32, f32)]) {
     let p = pal(ui);
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::hover());
     let y = r.top() + 8.0;
@@ -330,9 +336,9 @@ fn coverage_bar(ui: &mut Ui, sim: &Sim) {
     seg(-90.0, -75.0, p.bad.gamma_multiply(0.8));
     seg(-75.0, -65.0, p.warn);
     seg(-65.0, -35.0, p.ok);
-    for d in sim.devices.iter().filter(|d| d.band == Band::G5) {
-        let jitter = (hash(d.seed) - 0.5) * 6.0;
-        ui.painter().circle(pos2(x_of(d.dbm as f32), y + jitter * 0.4), 5.0, p.canvas, Stroke::new(1.6, p.ok));
+    for (dbm, jitter) in dots {
+        let color = if *dbm >= -65.0 { p.ok } else if *dbm >= -75.0 { p.warn } else { p.bad };
+        ui.painter().circle(pos2(x_of(*dbm), y + jitter * 0.4), 5.0, p.canvas, Stroke::new(1.6, color));
     }
     for k in 0..12 {
         let dbm = -90.0 + k as f32 * 5.0;

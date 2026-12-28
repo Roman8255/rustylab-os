@@ -727,3 +727,4 @@ they could not be ended ({}). The program conntrack is needed for that. => sie k
 {}: no answer came back, it may have been carried out => {}: keine Antwort, der Befehl wurde vielleicht ausgeführt
 Containers are not being reported right now. => Container werden gerade nicht gemeldet.
 Ports and Wi-Fi are not being reported right now. => Ports und WLAN werden gerade nicht gemeldet.
+Wired or unknown => Kabel oder unbekannt
