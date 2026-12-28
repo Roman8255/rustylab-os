@@ -222,8 +222,9 @@ fn grid(ui: &mut Ui, st: &mut State, z: &Value, names: &[&str]) {
     let p = pal(ui);
     let (gap, first, head, high) = (6.0, 160.0, 34.0, 46.0);
     let n = names.len().max(1) as f32;
-    let column = ((ui.available_width() - first - gap * n) / n).max(116.0);
-    let size = vec2(first + n * (column + gap), head + n * (high + gap));
+    let ring = 3.0;
+    let column = ((ui.available_width() - first - gap * n - ring) / n).max(116.0);
+    let size = vec2(first + n * (column + gap) + ring, head + n * (high + gap) + ring);
     egui::ScrollArea::horizontal().id_salt("matrix").show(ui, |ui| {
         let (all, _) = ui.allocate_exact_size(size, Sense::hover());
         let x = |i: usize| all.left() + first + gap + i as f32 * (column + gap);
