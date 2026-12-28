@@ -746,3 +746,17 @@ fn the_overview_cards_need_somebody_to_ask() {
     st.ov_wan = 1;
     assert_shows(&page(&mut sim, &mut st, Module::Overview, 0), &["Tailnet address", "100.64.12.7", "2 / 1"]);
 }
+
+/// Every entry of the settings' side list stays open over the frames, on a router too.
+#[test]
+fn a_settings_section_stays_open() {
+    let at = Module::Settings.idx();
+    for sample in [true, false] {
+        for (tab, name) in crate::pages::settings_net::SECTIONS {
+            let (sim, mut st) = (Sim::new(), State { sample, ..State::default() });
+            st.go(Module::Settings, tab);
+            router::leave_empty_page(&sim, &mut st);
+            assert_eq!(st.tab[at], tab, "{name}");
+        }
+    }
+}
