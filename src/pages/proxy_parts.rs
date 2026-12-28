@@ -45,6 +45,14 @@ pub(super) fn part(ui: &mut Ui) {
     ui.add_space(10.0);
 }
 
+/// `badge` for a name from outside, which is not translated.
+pub(super) fn tag(ui: &mut Ui, text: &str, color: egui::Color32) {
+    let fill = pal(ui).subtle;
+    egui::Frame::new().fill(fill).corner_radius(egui::CornerRadius::same(theme::r::XS)).inner_margin(egui::Margin::symmetric(6, 2)).show(ui, |ui| {
+        ui.label(raw(text, theme::fs::XS, color).strong());
+    });
+}
+
 /// A column of a table: its name, its share of the width, and whether it holds figures.
 pub(super) type Col = (&'static str, f32, bool);
 

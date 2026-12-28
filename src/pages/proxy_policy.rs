@@ -1,5 +1,5 @@
 
-use super::parts::{center, head, line, part, row, split, Col};
+use super::parts::{center, head, line, part, row, split, table_width, tag, Col};
 use super::{delay_color, list, mode_seg, shown, size, total, trouble, word, Act, Ask, Data};
 use crate::pages::kit;
 use crate::i18n::{tr, trf};
@@ -302,15 +302,24 @@ fn rule_sets(ui: &mut Ui, status: &Value) {
         title(ui, "Rule sets");
         if list(status, "providers").is_empty() {
             muted(ui, "No rule sets");
+            return;
         }
-        egui::Grid::new("rule_sets").num_columns(4).spacing([24.0, 6.0]).show(ui, |ui| {
+        const COLS: [Col; 4] = [("Rule set", 2.4, false), ("Kind", 1.4, false), ("Rules", 1.0, true), ("Updated", 1.6, true)];
+        let wide = table_width(ui, 520.0);
+        egui::ScrollArea::horizontal().show(ui, |ui| {
+            let widths = head(ui, &COLS, wide);
             for r in list(status, "providers") {
-                ui.label(raw(word(r, "name"), 13.0, p.ink));
-                ui.label(raw(word(r, "behavior"), 12.5, p.ink2));
                 let count = r["count"].as_u64().map_or_else(|| "—".into(), |c| c.to_string());
-                ui.label(rt(trf("{} rules", &[&count]), 12.5, p.ink2));
-                ui.label(raw(word(r, "updated").chars().take(16).collect::<String>().replace('T', " "), 12.5, p.ink3));
-                ui.end_row();
+                let updated = word(r, "updated").chars().take(16).collect::<String>().replace('T', " ");
+                row(ui, word(r, "name"), &COLS, &widths, 38.0, |ui, i| {
+                    center(ui, 1);
+                    match i {
+                        0 => line(ui, word(r, "name"), 13.0, p.ink),
+                        1 => line(ui, word(r, "behavior"), 12.0, p.ink2),
+                        2 => line(ui, &count, 12.0, p.ink2),
+                        _ => line(ui, &updated, 12.0, p.ink3),
+                    }
+                });
             }
         });
     });
@@ -358,11 +367,7 @@ fn telemetry(ui: &mut Ui, st: &mut State, group: &str, data: &Data) {
                     ui.set_width(ui.available_width());
                     ui.add(egui::Label::new(rt(label, 11.0, p.ink3)).truncate());
                     ui.label(raw(value, 15.0, p.ink).strong());
-                    if note.is_empty() {
-                        ui.label(raw(" ", 11.0, p.ink3));
-                    } else {
-                        rl(ui, note, 11.0, p.ink3);
-                    }
+                    rl(ui, if note.is_empty() { " ".into() } else { note }, 11.0, p.ink3);
                 });
             }
         });
@@ -371,13 +376,14 @@ fn telemetry(ui: &mut Ui, st: &mut State, group: &str, data: &Data) {
         }
         ui.add_space(6.0);
         const COLS: [Col; 5] = [("Rules of the open connections", 2.6, false), ("Current exit", 1.6, false), ("Upload / download", 1.8, true), ("Connections", 1.0, true), ("Traffic", 1.0, true)];
+        let wide = table_width(ui, 720.0);
         egui::ScrollArea::horizontal().show(ui, |ui| {
-            let widths = head(ui, &COLS, 620.0);
+            let widths = head(ui, &COLS, wide);
             for (rule, exit, up, down, n) in rules.into_iter().take(8) {
                 row(ui, rule, &COLS, &widths, 38.0, |ui, i| {
                     if i == 1 {
                         ui.add_space(9.0);
-                        badge(ui, &shown(exit), p.blue, p.subtle);
+                        tag(ui, &shown(exit), p.blue);
                         return;
                     }
                     center(ui, 1);
