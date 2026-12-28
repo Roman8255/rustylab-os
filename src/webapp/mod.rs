@@ -4,6 +4,8 @@
 //! `api` translates between the agent's JSON and the types of `openwrt` and is tested on the
 //! computer against a real agent; `worker` and `start` run only in a browser.
 //! Plan and state: `docs/WEB-UI.md`.
+#[cfg(target_arch = "wasm32")]
+pub mod address;
 pub mod api;
 #[cfg(target_arch = "wasm32")]
 pub mod files;

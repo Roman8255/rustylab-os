@@ -146,7 +146,9 @@ pub fn available(sim: &Sim, st: &State, m: Module) -> bool {
 
 /// Go back to the overview when the open page has nothing (more) to show.
 pub fn leave_empty_page(sim: &Sim, st: &mut State) {
-    if !available(sim, st, st.module) {
+    // before the first answer nobody knows yet what has data: a page opened by its address stays
+    let waiting = !st.sample && st.rt.as_ref().is_some_and(|(_, live)| live.status.is_none() && live.error.is_none());
+    if !waiting && !available(sim, st, st.module) {
         st.go(Module::Overview, 0);
     }
     if st.tab[st.module.idx()] >= tabs(st, st.module).len() {
