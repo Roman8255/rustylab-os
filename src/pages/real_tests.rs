@@ -726,3 +726,18 @@ fn topology_groups_open_close_and_lead_to_the_device() {
     st.find_route_client(&sim.devices);
     assert!(st.module == Module::Clients && st.cl_sel.is_some_and(|i| sim.devices[i].name == name));
 }
+
+/// Probes, the proxy's share and Tailscale come from the sample home or the agent; without
+/// either, the overview offers none of them.
+#[test]
+fn the_overview_cards_need_somebody_to_ask() {
+    let (mut sim, mut st) = measured();
+    let shown = page(&mut sim, &mut st, Module::Overview, 0).shown();
+    assert!(!shown.contains("Proxy share") && !shown.contains("Tailscale"), "{shown}");
+
+    let (mut sim, mut st) = (Sim::new(), State { sample: true, ..State::default() });
+    let sample = page(&mut sim, &mut st, Module::Overview, 0);
+    assert_shows(&sample, &["Proxy share (24 h)", "40.0%", "dns.example.net"]);
+    st.ov_wan = 1;
+    assert_shows(&page(&mut sim, &mut st, Module::Overview, 0), &["Tailnet address", "100.64.12.7", "2 / 1"]);
+}
