@@ -23,6 +23,10 @@ pub trait Runner: Send + Sync {
     fn run_limited(&self, cmd: &str, args: &[&str], _time: Duration, _max: u64) -> Result<String, String> {
         self.run(cmd, args)
     }
+    /// Starts a program that goes on by itself, also when the agent ends. Recorders just note it.
+    fn detach(&self, cmd: &str, args: &[&str]) -> Result<(), String> {
+        self.run(cmd, args).map(|_| ())
+    }
 }
 
 pub struct SysRunner;
@@ -30,6 +34,18 @@ pub struct SysRunner;
 impl Runner for SysRunner {
     fn run(&self, cmd: &str, args: &[&str]) -> Result<String, String> {
         self.run_limited(cmd, args, RUN_TIME, RUN_BYTES)
+    }
+
+    fn detach(&self, cmd: &str, args: &[&str]) -> Result<(), String> {
+        let mut command = Command::new(cmd);
+        command.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        // a group of its own, so that what stops the agent does not reach it
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
+        let mut child = command.spawn().map_err(|e| format!("{cmd}: {e}"))?;
+        // collected when it ends; without the thread it only stays listed until we end
+        let _ = std::thread::Builder::new().spawn(move || child.wait());
+        Ok(())
     }
 
     fn run_limited(&self, cmd: &str, args: &[&str], time: Duration, max: u64) -> Result<String, String> {
@@ -214,6 +230,8 @@ impl Host {
             return Err("bad MAC address".into());
         }
         let _guard = config_lock();
+        // it commits the firewall, which would spoil a change that waits to be kept
+        super::safety::check_free(self)?;
         let r = &self.runner;
         self.write_pause_rule(mac, pause).inspect_err(|_| {
             let _ = r.run("uci", &["revert", "firewall"]);
