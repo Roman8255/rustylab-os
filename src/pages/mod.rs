@@ -7,6 +7,7 @@ pub mod drive;
 mod drive_sample;
 mod drive_transfer;
 pub mod events;
+pub mod floorplan;
 pub mod hardware;
 pub mod messages;
 pub mod ops;
@@ -39,6 +40,10 @@ pub fn show(ui: &mut egui::Ui, sim: &mut Sim, st: &mut State) {
     if st.module == Module::Settings {
         return settings::show(ui, sim, st);
     }
+    // the floor plan is the same page for the sample home and for a router with the agent
+    if st.module == Module::Topology && tab == 1 {
+        return floorplan::show(ui, sim, st);
+    }
     // real data only, unless the sample home was asked for
     if !st.sample {
         // the agent tells more about containers than the router's own list
@@ -68,7 +73,7 @@ pub fn show(ui: &mut egui::Ui, sim: &mut Sim, st: &mut State) {
     }
     match st.module {
         Module::Overview => overview::show(ui, sim, st),
-        Module::Topology => topology::show(ui, sim, st, tab),
+        Module::Topology => topology::show(ui, sim, st),
         Module::Clients => clients::show(ui, sim, st, tab),
         Module::Traffic => traffic::show(ui, sim, st, tab),
         Module::Hardware => hardware::show(ui, sim, st, tab),
