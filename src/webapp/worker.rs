@@ -1,6 +1,8 @@
 //! `openwrt::Worker` in a browser: asks the agent this page came from.
 use super::api;
+use crate::clock::Instant;
 use crate::openwrt::{cmd_label, Cmd, Msg};
+use crate::pages::messages::{NOTE, NO_REPLY};
 use crate::speedtest::Event;
 use serde_json::Value;
 use std::cell::Cell;
@@ -14,6 +16,11 @@ const EVERY_MS: i32 = 1000;
 /// Longest wait for a reading, and for a command: restarting a service takes a while.
 const READ_MS: u32 = 8_000;
 const COMMAND_MS: u32 = 60_000;
+/// A running speed test is asked about this often. It fills the line, so some questions may get
+/// lost; only this many in a row, or this long a test, is given up.
+const SPEED_EVERY_MS: i32 = 500;
+const SPEED_MISSES: u32 = 20;
+const SPEED_MOST: std::time::Duration = std::time::Duration::from_secs(120);
 
 const UNREACHABLE: &str = "cannot reach the router";
 
@@ -50,18 +57,55 @@ impl Worker {
     }
 
     pub fn send(&self, cmd: Cmd) {
-        let (tx, repaint) = (self.tx.clone(), self.repaint.clone());
+        let (tx, repaint, stop) = (self.tx.clone(), self.repaint.clone(), self.stop.clone());
         spawn_local(async move {
             let done = match api::request(&cmd) {
-                Ok((path, body)) => ask("POST", path, Some(body), COMMAND_MS).await.map(|_| "done".to_string()),
+                Ok((path, body)) => ask("POST", path, Some(body), COMMAND_MS).await,
                 Err(e) => Err(e),
             };
-            let _ = tx.send(match (cmd, done) {
-                (Cmd::SpeedTest, Err(e)) => Msg::Speed(Event::Done(Err(e))),
-                (cmd, done) => Msg::Done(cmd_label(&cmd), done),
-            });
+            if cmd == Cmd::SpeedTest {
+                return follow_speed(done.err(), tx, repaint, stop).await;
+            }
+            let done = match done {
+                // what it did not manage although the rest worked
+                Ok(v) => Ok(v["note"].as_str().map_or("done".into(), |note| format!("{NOTE}{note}"))),
+                // these two can take the connection down before the answer is out
+                Err(e) if e == UNREACHABLE && matches!(cmd, Cmd::Reboot | Cmd::ReconnectWan) => Err(NO_REPLY.into()),
+                Err(e) => Err(e),
+            };
+            let _ = tx.send(Msg::Done(cmd_label(&cmd), done));
             repaint();
         });
+    }
+}
+
+/// Passes on how the router's speed test goes until it is over.
+async fn follow_speed(refused: Option<String>, tx: Sender<Msg>, repaint: Rc<dyn Fn()>, stop: Rc<Cell<bool>>) {
+    let tell = |e| {
+        let _ = tx.send(Msg::Speed(e));
+        repaint();
+    };
+    // one that already runs (started before a reload, or elsewhere) is just as good to watch
+    if let Some(e) = refused.filter(|e| e != "a speed test is already running") {
+        return tell(Event::Done(Err(e)));
+    }
+    let (began, mut misses) = (Instant::now(), 0);
+    while !stop.get() {
+        sleep(SPEED_EVERY_MS).await;
+        match ask("GET", "/api/status", None, READ_MS).await.ok().and_then(|v| api::speed(&v)) {
+            Some(event) => {
+                let over = matches!(event, Event::Done(_));
+                tell(event);
+                if over {
+                    return;
+                }
+                misses = 0;
+            }
+            None => misses += 1,
+        }
+        if misses >= SPEED_MISSES || began.elapsed() > SPEED_MOST {
+            return tell(Event::Done(Err(UNREACHABLE.into())));
+        }
     }
 }
 

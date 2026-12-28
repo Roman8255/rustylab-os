@@ -152,7 +152,7 @@ pub struct State {
     /// Show the made-up sample home. Off: only real data.
     pub sample: bool,
     /// This is the console in a browser, handed out by the router's agent: it belongs to that
-    /// router and has only the pages that work there (see `pages::router::available`).
+    /// router, so there is no connection to set up, no sample home and no test from here.
     pub web: bool,
     pub rail_open: bool,
     pub traffic: pages::traffic::TrafficState,
@@ -328,10 +328,14 @@ impl App {
     /// In a browser: connected to the agent that handed out the page, nothing else to set up.
     #[cfg(target_arch = "wasm32")]
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        let st = State { web: true, lang: webapp::start::language(), theme_pref: 0, rt_kind: 1, ow_connect: Some(true), ..State::default() };
+        // only the router's own test can be run from a browser
+        let mut st = State { web: true, lang: webapp::start::language(), theme_pref: 0, rt_kind: 1, speed_where: 1, ow_connect: Some(true), ..State::default() };
+        // what was chosen here before wins over the browser's language
+        let mut store = settings::Store::load(settings::BROWSER_KEY.into(), &mut st);
+        store.begin(&st);
         theme::apply_choice(&cc.egui_ctx, st.theme_pref);
         i18n::set(st.lang);
-        App::with_state(st)
+        App { store: Some(store), ..App::with_state(st) }
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -497,6 +501,7 @@ impl App {
                     w.send(openwrt::Cmd::SpeedTest);
                     self.st.speed = SpeedPhase::Running { router: true, part: speedtest::Part::Latency, live: None };
                 }
+                (_, 1) if self.st.web => self.st.speed = SpeedPhase::Failed(i18n::tr("cannot reach the router")),
                 (_, 1) if self.has_other() && !self.st.sample => self.st.speed = SpeedPhase::Failed(i18n::tr("The connected router cannot run the test.")),
                 (_, 1) => self.st.speed = SpeedPhase::Failed(i18n::tr("Connect a router in Settings first.")),
                 _ => self.speed_test_here(ctx),
@@ -720,7 +725,7 @@ impl App {
                 if icon_button(ui, if live { Icon::Pause } else { Icon::Play }, !live, if live { "Pause live refresh" } else { "Resume live refresh" }).clicked() {
                     self.st.live = !self.st.live;
                 }
-                if icon_button(ui, Icon::Search, false, &format!("{} ({})", i18n::tr("Search"), search::shortcut_label())).clicked() {
+                if icon_button(ui, Icon::Search, false, &format!("{} ({})", i18n::tr("Search"), search::shortcut_label(ui.ctx().os()))).clicked() {
                     self.st.search_open = true;
                 }
                 ui.add_space(8.0);
@@ -774,19 +779,14 @@ impl App {
             }
             let on = st.module == *m;
             // a page without data is grey and cannot be opened
-            let off = (!pages::router::available(sim, st, *m)).then_some(if st.web { "This page is not in the browser yet." } else if st.rt.is_some() { "Your router does not provide data for this page." } else { "No router connected" });
+            let off = (!pages::router::available(sim, st, *m)).then_some(if st.rt.is_some() { "Your router does not provide data for this page." } else { "No router connected" });
             if row(ui, m.name(), m.icon(), m.name(), on, off, y) {
                 st.module = *m;
             }
             y += 38.0;
         }
         let on = st.module == Module::Settings;
-        if st.web {
-            // it has the pages that are not here yet
-            if row(ui, "light_btn", Icon::Globe, "Light page", false, None, r.bottom() - 54.0) {
-                ui.ctx().open_url(egui::OpenUrl::same_tab("/light"));
-            }
-        } else if row(ui, "settings_btn", Icon::Gear, "Gateway settings", on, None, r.bottom() - 54.0) {
+        if row(ui, "settings_btn", Icon::Gear, "Gateway settings", on, None, r.bottom() - 54.0) {
             st.module = Module::Settings;
         }
     }
@@ -988,33 +988,59 @@ mod tests {
         }
     }
 
-    /// In a browser only the pages that work there can be opened, and nothing leads to the
-    /// settings: the console belongs to the router it came from.
+    /// In a browser the pages of an OpenWrt router open, the made-up ones do not, and nothing is
+    /// offered that needs a computer: another router, sample data or a test from here.
     #[test]
-    fn the_browser_console_has_only_its_own_pages() {
+    fn the_browser_console_has_the_router_pages_and_nothing_made_up() {
         let ctx = egui::Context::default();
         theme::apply(&ctx, false);
         let mut sim = Sim::empty();
-        let snap = openwrt::Snapshot { hostname: "box".into(), leases: Some(vec![openwrt::Lease { hostname: "studio".into(), ip: "192.0.2.4".into(), mac: "02:00:00:00:00:04".into() }]), ..Default::default() };
+        let snap = openwrt::Snapshot {
+            hostname: "box".into(), mem_total: 100, leases: Some(vec![openwrt::Lease { hostname: "studio".into(), ip: "192.0.2.4".into(), mac: "02:00:00:00:00:04".into() }]),
+            paused: Some(Vec::new()), containers: Some(vec![openwrt::ContainerInfo { name: "media".into(), image: "i".into(), running: true, port: String::new(), status: "Up".into() }]),
+            hw: Some(openwrt::Hardware { ports: Ok(Vec::new()), wan_port: None, radios: Ok(Vec::new()), at: Instant::now() }), ..Default::default()
+        };
         let mut answered = connect::worker::Live::default();
         answered.update(Ok(pages::router::from_openwrt(&snap)), Instant::now());
-        let mut failed = connect::worker::Live::default();
-        failed.update(Err("cannot reach the router".into()), Instant::now());
         sim.real = Some(openwrt::Real::new(snap));
-        for live in [Default::default(), failed, answered] {
-            let shown = live.status.is_some();
-            let mut st = State { web: true, rt: Some((None, live)), ..State::default() };
-            for m in Module::ALL {
-                st.go(m, 0);
-                pages::router::leave_empty_page(&sim, &mut st);
-                assert_eq!(st.module, Module::Overview, "{m:?}");
-            }
-            let text = texts(&mut sim, &mut st);
-            assert!(!text.contains("Settings") && text.contains("studio") == shown, "{text}");
-            for item in search::items(&sim, &st) {
-                assert!(matches!(item.action, search::Action::Page(Module::Overview, _) | search::Action::ToggleTheme | search::Action::ToggleLive), "{:?}", item.action);
+        let mut st = State { web: true, rt: Some((None, answered)), ..State::default() };
+        for m in Module::ALL {
+            st.go(m, 0);
+            pages::router::leave_empty_page(&sim, &mut st);
+            let works = matches!(m, Module::Overview | Module::Clients | Module::Docker | Module::Hardware | Module::Console | Module::Speed | Module::Settings | Module::Traffic);
+            assert_eq!(st.module == m, works, "{m:?}");
+            if m != Module::Traffic && works {
+                let text = texts(&mut sim, &mut st);
+                for absent in ["Show sample data", "Router connection", "This computer", "Router password"] {
+                    assert!(!text.contains(absent), "{m:?}: {absent}");
+                }
             }
         }
+        st.go(Module::Clients, 0);
+        assert!(texts(&mut sim, &mut st).contains("Pause internet"));
+        st.go(Module::Settings, 0);
+        let text = texts(&mut sim, &mut st);
+        assert!(text.contains("Language") && text.contains("Open the light page"), "{text}");
+
+        let found = |q: &str| search::results(&sim, &st, q).into_iter().map(|i| (i.title, i.action)).collect::<Vec<_>>();
+        assert!(found("studio").contains(&("studio".into(), search::Action::Find(Module::Clients, "studio".into()))));
+        assert!(found("media").contains(&("media".into(), search::Action::Find(Module::Docker, "media".into()))));
+        assert!(found("language").contains(&("Language".into(), search::Action::Setting(0))));
+        for q in ["password", "sample", "connect to router", "token"] {
+            assert!(!found(q).iter().any(|(_, a)| matches!(a, search::Action::Setting(_))), "{q}");
+        }
+    }
+
+    /// A browser cannot measure by itself: why the router did not is what is said.
+    #[test]
+    fn a_speed_test_in_a_browser_never_runs_from_here() {
+        let ctx = egui::Context::default();
+        let mut app = App::with_state(State { web: true, speed_where: 1, speed_start: true, ..State::default() });
+        app.speed_test(&ctx);
+        assert!(matches!(app.st.speed, SpeedPhase::Failed(_)) && app.speed_rx.is_none());
+        app.st.speed = SpeedPhase::Running { router: true, part: speedtest::Part::Latency, live: None };
+        assert!(!app.st.on_speed(speedtest::Event::Done(Err("the speed test was lost".into()))));
+        assert_eq!(app.st.speed, SpeedPhase::Failed("the speed test was lost".into()));
     }
 
     /// A connected router that reports nothing, and one that reports everything.

@@ -78,7 +78,9 @@ pub fn items(sim: &Sim, st: &State) -> Vec<Item> {
         }
     }
     // the access tokens are only made-up ones
-    for (t, sec, keys, card) in SETTINGS.iter().filter(|s| (st.sample || s.3 != 4) && crate::pages::router::available(sim, st, Module::Settings)) {
+    // in a browser there is no router to connect and no sample home
+    let there = |s: &&(&str, &str, &str, usize)| (st.sample || s.3 != 4) && !(st.web && (s.3 == 2 || s.0 == "Show sample data" || s.0 == "Data source"));
+    for (t, sec, keys, card) in SETTINGS.iter().filter(there) {
         v.push(Item { group: "Settings", title: (*t).into(), sub: (*sec).into(), keys: (*keys).into(), icon: Icon::Gear, action: Action::Setting(*card) });
     }
     v.push(Item { group: "Actions", title: "Switch light / dark theme".into(), sub: String::new(), keys: "toggle appearance".into(), icon: Icon::Theme, action: Action::ToggleTheme });
@@ -103,10 +105,6 @@ pub fn items(sim: &Sim, st: &State) -> Vec<Item> {
 /// What the connected router reported.
 fn real_items(sim: &Sim, st: &State, v: &mut Vec<Item>) {
     let Some((kind, live)) = &st.rt else { return };
-    // these open pages that a browser does not have yet
-    if st.web {
-        return;
-    }
     for c in live.status.iter().flat_map(|s| s.clients.iter().flatten()) {
         let Some(title) = [&c.name, &c.ip, &c.mac].into_iter().find(|t| !t.is_empty()) else { continue };
         // an address without a name can be the start of another one, its MAC cannot
@@ -165,8 +163,9 @@ pub fn results(sim: &Sim, st: &State, query: &str) -> Vec<Item> {
     all.into_iter().map(|(_, _, it)| it).collect()
 }
 
-pub fn shortcut_label() -> &'static str {
-    if cfg!(target_os = "macos") { "Cmd+K" } else { "Ctrl+K" }
+/// `os` is the one the user sits at, which in a browser is not the one we were built for.
+pub fn shortcut_label(os: egui::os::OperatingSystem) -> &'static str {
+    if os.is_mac() { "Cmd+K" } else { "Ctrl+K" }
 }
 
 /// Handles the open shortcut. Call once per frame before drawing.

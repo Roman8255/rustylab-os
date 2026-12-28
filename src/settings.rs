@@ -6,6 +6,7 @@ use crate::clock::Instant;
 use crate::{connect, i18n, State};
 use serde_json::{json, Map, Value};
 use std::ffi::OsString;
+#[cfg(not(target_arch = "wasm32"))]
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -14,8 +15,14 @@ const FILE: &str = "settings.json";
 const VERSION: u64 = 1;
 /// A larger file is not ours.
 const MAX_BYTES: u64 = 1 << 20;
-/// Typing in a field must not write the file with every letter.
-const WAIT: Duration = Duration::from_secs(1);
+/// Typing in a field must not write the file with every letter. A browser gets no word before its
+/// tab is closed, and writing there costs next to nothing, so it saves at once.
+const WAIT: Duration = if cfg!(target_arch = "wasm32") { Duration::ZERO } else { Duration::from_secs(1) };
+/// Where the file's content is kept in a browser.
+#[cfg(target_arch = "wasm32")]
+pub const BROWSER_KEY: &str = "rustylab-settings";
+/// What means something in a browser. Nothing else is saved there or taken from there.
+const IN_A_BROWSER: [&str; 7] = ["theme", "language", "gateway_name", "menu_open", "notify_new_device", "notify_wan", "notify_container"];
 const THEMES: [&str; 3] = ["system", "light", "dark"];
 const NOTIFY: [&str; 3] = ["new_device", "wan", "container"];
 
@@ -71,11 +78,14 @@ fn values(st: &State) -> Map<String, Value> {
     put("remember_password", json!(st.remember));
     put("connect_at_start", json!(st.reconnect));
     for (name, on) in NOTIFY.iter().zip(st.notify) { put(&format!("notify_{name}"), json!(on)); }
+    if st.web { m.retain(|k, _| IN_A_BROWSER.contains(&k.as_str())); }
     m
 }
 
 /// Takes over every value that makes sense; the others keep what they were.
 fn apply(m: &Map<String, Value>, st: &mut State) {
+    let web = st.web;
+    let m: Map<String, Value> = m.iter().filter(|(k, _)| !web || IN_A_BROWSER.contains(&k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect();
     let text = |key: &str| m.get(key).and_then(Value::as_str);
     let choice = |key: &str, pick: &dyn Fn(&str) -> Option<usize>, to: &mut usize| if let Some(i) = text(key).and_then(pick) { *to = i; };
     choice("theme", &|v| THEMES.iter().position(|t| *t == v), &mut st.theme_pref);
@@ -96,6 +106,7 @@ fn apply(m: &Map<String, Value>, st: &mut State) {
 }
 
 /// The file's content; nothing when it is missing or damaged.
+#[cfg(not(target_arch = "wasm32"))]
 fn read(path: &Path) -> Map<String, Value> {
     let mut bytes = Vec::new();
     let ok = std::fs::File::open(path).and_then(|f| f.take(MAX_BYTES).read_to_end(&mut bytes)).is_ok();
@@ -105,7 +116,29 @@ fn read(path: &Path) -> Map<String, Value> {
     }
 }
 
+/// The browser may refuse its storage (private windows, a setting): then nothing is remembered.
+#[cfg(target_arch = "wasm32")]
+fn storage() -> Option<web_sys::Storage> {
+    web_sys::window()?.local_storage().ok()?
+}
+
+#[cfg(target_arch = "wasm32")]
+fn read(key: &Path) -> Map<String, Value> {
+    let text = key.to_str().and_then(|k| storage()?.get_item(k).ok()?);
+    match text.and_then(|t| serde_json::from_str(&t).ok()) {
+        Some(Value::Object(m)) => m,
+        _ => Map::new(),
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn write(key: &Path, m: &Map<String, Value>) -> std::io::Result<()> {
+    let done = key.to_str().zip(storage()).and_then(|(k, s)| s.set_item(k, &Value::Object(m.clone()).to_string()).ok());
+    done.ok_or_else(|| std::io::ErrorKind::PermissionDenied.into())
+}
+
 /// Writes beside the file and renames, so a crash never leaves half a file.
+#[cfg(not(target_arch = "wasm32"))]
 fn write(path: &Path, m: &Map<String, Value>) -> std::io::Result<()> {
     if let Some(dir) = path.parent() { std::fs::create_dir_all(dir)?; }
     let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
@@ -235,6 +268,23 @@ mod tests {
         assert_eq!((back.rt_host.as_str(), back.rt_user.as_str(), back.gw_name.as_str()), ("192.0.2.2", "me", "Home"));
         assert_eq!((back.rail_open, back.sample, back.notify), (true, true, [false, true, true]));
         assert!(back.ow_pass.is_empty() && back.rt_pass.is_empty());
+    }
+
+    #[test]
+    fn a_browser_keeps_only_what_means_something_there() {
+        let dir = Dir::new("browser");
+        dir.put(r#"{"theme": "dark", "sample_data": true, "openwrt_address": "http://192.0.2.1", "connect_at_start": true, "router_kind": "snmp"}"#);
+        let mut st = State { web: true, rt_kind: 1, ..State::default() };
+        let mut store = Store::load(dir.file(), &mut st);
+        store.begin(&st);
+        assert_eq!((st.theme_pref, st.sample, st.reconnect, st.rt_kind, st.ow_url.as_str()), (2, false, false, 1, "http://192.168.1.1"));
+        (st.lang, st.gw_name, st.ow_user, st.ow_pass, st.reconnect) = (1, "Home".into(), "ops".into(), "hidden".into(), true);
+        store.track(&st, Instant::now());
+        store.flush();
+        let m = read(&dir.file());
+        assert_eq!((&m["language"], &m["gateway_name"]), (&json!("sk"), &json!("Home")));
+        assert!(!m.contains_key("openwrt_user") && m["connect_at_start"] == json!(true) && !m.values().any(|v| v == "hidden"), "{m:?}");
+        assert!(values(&st).keys().all(|k| IN_A_BROWSER.contains(&k.as_str())));
     }
 
     #[test]
