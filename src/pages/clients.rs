@@ -362,7 +362,8 @@ fn list(ui: &mut Ui, sim: &mut Sim, st: &mut State, all: &[Value], status: &Valu
                 },
                 Col::Rate => match rates(c) {
                     Some((u, d)) => {
-                        if let Some(n) = device { sparkline(ui, sim, n); }
+                        // the figures come first: a narrow column has no room for both
+                        if let Some(n) = device.filter(|_| ui.available_width() > 160.0) { sparkline(ui, sim, n); }
                         lines(ui, 2, false, |ui| { rl(ui, format!("↑ {}", fmt_rate(u)), 12.0, p.up); rl(ui, format!("↓ {}", fmt_rate(d)), 12.0, p.down); });
                     }
                     None => one_line(ui, "—", 12.5, p.ink3),
