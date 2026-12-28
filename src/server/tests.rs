@@ -748,6 +748,9 @@ fn the_browser_gets_what_the_agent_measures() {
 
     assert_eq!(get_code(addr, "/api/history"), 200);
     let h = crate::webapp::api::history(&get_json(addr, "/api/history")).unwrap();
+    let wan = get_json(addr, "/api/history/wan?secs=600");
+    assert_eq!(wan["step"], 1);
+    assert!(wan["points"].is_array());
     assert_eq!(h.step_s, 300);
     assert!(matches!(crate::http::get(&format!("http://{addr}/api/history")).call().unwrap_err(), crate::http::Error::Status(401, _)));
 }

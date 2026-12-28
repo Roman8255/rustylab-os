@@ -317,6 +317,16 @@ impl Real {
         }
     }
 
+    /// Puts the agent's history, as (seconds ago, speeds), before what was measured here.
+    pub fn backfill(&mut self, past: &[(u64, Rate)]) {
+        let have = self.hist.len() as u64;
+        let oldest = past.iter().map(|p| p.0).filter(|a| (have..1200).contains(a)).max();
+        for age in (have..=oldest.unwrap_or(0)).take_while(|_| oldest.is_some()) {
+            let rate = past.iter().find(|p| p.0 == age).map_or((None, None), |p| p.1);
+            self.hist.push_front(rate);
+        }
+    }
+
     pub fn mem_used_frac(&self) -> f32 {
         if self.snap.mem_total == 0 {
             0.0
