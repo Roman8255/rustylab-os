@@ -36,6 +36,10 @@ pub fn show(ui: &mut egui::Ui, sim: &mut Sim, st: &mut State) {
         if st.module == Module::Docker && st.agent.is_on() {
             return docker::show(ui, sim, st);
         }
+        // the proxy core is only reachable through the agent
+        if st.module == Module::Proxy && st.agent.is_on() {
+            return proxy::show(ui, sim, st, tab);
+        }
         return router::real(ui, sim, st);
     }
     match st.module {
