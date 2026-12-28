@@ -10,6 +10,7 @@ pub mod hardware;
 pub mod messages;
 pub mod overview;
 mod overview_cards;
+mod overview_view;
 pub mod policy;
 pub mod proxy;
 pub mod router;

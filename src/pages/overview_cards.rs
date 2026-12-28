@@ -20,6 +20,10 @@ pub(super) struct Extra {
     pub overview: Option<Value>,
     pub proxy: Option<Value>,
     pub traffic: Option<Value>,
+    pub autopilot: Option<Value>,
+    pub zones: Option<Value>,
+    pub disks: Option<Value>,
+    pub logs: Option<Value>,
 }
 
 fn fetch(st: &mut State, path: &str, every: u64) -> Option<Value> {
@@ -32,7 +36,7 @@ fn fetch(st: &mut State, path: &str, every: u64) -> Option<Value> {
 pub(super) fn read(sim: &Sim, st: &mut State) -> Extra {
     if st.sample {
         let (proxy, traffic) = st.proxy.sample_answers(sim);
-        return Extra { asked: true, overview: Some(sample(sim)), proxy, traffic };
+        return Extra { asked: true, overview: Some(sample(sim)), proxy, traffic, ..Extra::default() };
     }
     if !st.agent.is_on() {
         return Extra::default();
@@ -42,6 +46,10 @@ pub(super) fn read(sim: &Sim, st: &mut State) -> Extra {
         overview: fetch(st, "/api/overview", 15),
         proxy: fetch(st, "/api/proxy/status", 5),
         traffic: fetch(st, "/api/proxy/traffic?window=24h", 30),
+        autopilot: fetch(st, "/api/autopilot", 15),
+        zones: fetch(st, "/api/policy/zones", 60),
+        disks: fetch(st, "/api/disks", 60),
+        logs: fetch(st, "/api/logs?level=err&limit=3", 30),
     }
 }
 
@@ -92,7 +100,7 @@ fn probe_list(extra: &Extra) -> &[Value] {
     extra.overview.as_ref().and_then(|v| v["probes"].as_array()).map_or(&[], Vec::as_slice)
 }
 
-/// One dot per ping host with its state. False: there is none to show.
+/// The ping hosts in one row, each with its time. False: there is none to show.
 pub(super) fn probes(ui: &mut Ui, extra: &Extra) -> bool {
     let p = pal(ui);
     let all = probe_list(extra);
@@ -100,7 +108,6 @@ pub(super) fn probes(ui: &mut Ui, extra: &Extra) -> bool {
         return false;
     }
     ui.add_space(8.0);
-    ui.label(rt("Latency", 13.0, p.ink2));
     for row in all.chunks(3) {
         ui.columns(3, |cols| {
             for (ui, probe) in cols.iter_mut().zip(row) {
@@ -109,17 +116,17 @@ pub(super) fn probes(ui: &mut Ui, extra: &Extra) -> bool {
                     let (state, color) = match probe["state"].as_str() {
                         Some("down") => (Some("no answer"), p.bad),
                         Some("unstable") => (Some("unstable"), p.warn),
-                        _ => (None, if ms.is_some_and(|m| m < 50.0) { p.ok } else { p.warn }),
+                        _ => (None, if ms.is_some_and(|m| m < 250.0) { p.ok } else { p.warn }),
                     };
-                    let (r, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
-                    ui.painter().circle_filled(r.center(), 6.0, color);
-                    ui.painter().circle_filled(r.center(), 2.4, p.canvas);
-                    let text = ms.map_or_else(|| "—".to_string(), |ms| format!("{ms:.1} ms"));
-                    ui.label(raw(text, 12.0, color));
+                    let (r, _) = ui.allocate_exact_size(vec2(15.0, 15.0), Sense::hover());
+                    crate::icons::draw(ui.painter(), crate::icons::Icon::Globe, r, p.ink2);
+                    let text = ms.map_or_else(|| "—".to_string(), |ms| if ms < 10.0 { format!("{ms:.1} ms") } else { format!("{ms:.0} ms") });
+                    ui.label(raw(text, 11.5, color));
+                    // an unnamed time tells nothing
                     let host = probe["host"].as_str().unwrap_or("");
-                    ui.label(raw(fit(ui, host, 11.0, ui.available_width()), 11.0, p.ink3));
+                    ui.label(raw(fit(ui, host, 10.0, ui.available_width()), 10.0, p.ink3)).on_hover_text(host);
                     if let Some(state) = state {
-                        ui.label(rt(state, 11.0, color));
+                        ui.label(rt(state, 10.0, color));
                     }
                 });
             }
@@ -172,9 +179,70 @@ pub(super) fn weak_clients(ui: &mut Ui, mut all: Vec<(String, i32)>) {
     }
 }
 
+/// The lanes of the autopilot as (icon, group, node in use), and the word for its mode.
+pub(super) fn lanes(extra: &Extra) -> (&'static str, Vec<(crate::icons::Icon, String, String)>) {
+    let v = extra.autopilot.as_ref().filter(|v| v["configured"] == true);
+    let mode = match v.and_then(|v| v["mode"].as_str()) {
+        Some("managed") => "Managed",
+        Some("observe") => "Observing",
+        Some("off") => "Off",
+        _ => "—",
+    };
+    let lanes = v.and_then(|v| v["lanes"].as_array()).into_iter().flatten().take(6)
+        .map(|l| (crate::icons::Icon::Globe, l["group"].as_str().unwrap_or("").to_string(), l["now"].as_str().unwrap_or("—").to_string()))
+        .collect();
+    (mode, lanes)
+}
+
+/// Each disk with its size, and whether it sleeps.
+pub(super) fn disks(extra: &Extra) -> Option<String> {
+    let all = extra.disks.as_ref()?["disks"].as_array()?;
+    let one = |d: &Value| {
+        let name = d["name"].as_str().unwrap_or("?");
+        let state = if d["state"] == "standby" { tr("asleep") } else { super::router::size(d["size"].as_u64()) };
+        format!("{name} {state}")
+    };
+    Some(all.iter().take(3).map(one).collect::<Vec<_>>().join("  "))
+}
+
+/// The newest errors of the system log as (text, time of day, worse than an error).
+pub(super) fn alerts(extra: &Extra) -> Option<Vec<(String, String, bool)>> {
+    let all = extra.logs.as_ref()?["lines"].as_array()?;
+    Some(all.iter().rev().take(3).map(|l| {
+        let time = l["time"].as_str().unwrap_or("");
+        let clock = time.split_whitespace().find(|w| w.matches(':').count() == 2).map_or(time, |w| &w[..w.len().min(5)]);
+        (l["text"].as_str().unwrap_or("").to_string(), clock.to_string(), matches!(l["level"].as_str(), Some("emerg" | "alert" | "crit" | "err")))
+    }).collect())
+}
+
+/// How many zones and rules between them the firewall has.
+pub(super) fn zone_counts(extra: &Extra) -> (Option<usize>, Option<usize>) {
+    let n = |k: &str| extra.zones.as_ref().and_then(|v| v[k].as_array()).map(Vec::len);
+    (n("zones"), n("rules"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_the_agent_did_not_say_is_not_told() {
+        let none = Extra::default();
+        assert!(lanes(&none).0 == "—" && lanes(&none).1.is_empty());
+        assert_eq!((disks(&none), alerts(&none), zone_counts(&none)), (None, None, (None, None)));
+        let some = Extra {
+            autopilot: Some(json!({"configured": true, "mode": "managed", "lanes": [{"group": "Main", "now": null}]})),
+            disks: Some(json!({"disks": [{"name": "sda", "size": 500_000_000_000u64, "state": "standby"}]})),
+            logs: Some(json!({"lines": [{"time": "Mon Jan  5 10:11:12 2026", "level": "err", "text": "broke"}]})),
+            zones: Some(json!({"zones": [1, 2], "rules": []})),
+            ..Extra::default()
+        };
+        assert_eq!(lanes(&some).0, "Managed");
+        assert_eq!(lanes(&some).1[0].2, "—");
+        assert_eq!(disks(&some).as_deref(), Some("sda asleep"));
+        assert_eq!(alerts(&some), Some(vec![("broke".to_string(), "10:11".to_string(), true)]));
+        assert_eq!(zone_counts(&some), (Some(2), Some(0)));
+    }
 
     #[test]
     fn the_share_is_only_told_when_something_was_counted() {
