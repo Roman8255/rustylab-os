@@ -123,6 +123,8 @@ pub struct TrafficState {
     scroll_y: f32,
     at_end: bool,
     jump: bool,
+    /// Scroll the list to its beginning: a file has just been opened.
+    to_top: bool,
     /// Scroll the list to the selected packet.
     reveal: bool,
     /// The connection shown as a stream, in place of one of the tabs.
@@ -392,6 +394,7 @@ impl TrafficState {
                 self.note = Some(Note { text, bad: false });
                 // a file is read from its beginning
                 self.jump = false;
+                self.to_top = true;
                 self.scroll_y = 0.0;
                 self.at_end = false;
             }
@@ -464,7 +467,8 @@ impl TrafficState {
         if self.source == Source::File {
             false
         } else if web {
-            matches!(self.link.table, Some(Err(_)))
+            // it is not asked for again once there are packets, so an old failure says nothing
+            self.store.packets().is_empty() && matches!(self.link.table, Some(Err(_)))
         } else {
             sim.real.as_ref().is_some_and(|r| r.snap.conntrack.is_none())
         }
@@ -807,11 +811,25 @@ mod tests {
         Selected::new(&Packet { seq: 7, raw: RawPacket { ts_us: 5, orig_len: 90, data }, d })
     }
 
-    fn draw(ctx: &egui::Context, sim: &mut Sim, st: &mut State, size: egui::Vec2) {
+    /// Draws one frame and returns every text on it, field hints included.
+    fn draw(ctx: &egui::Context, sim: &mut Sim, st: &mut State, size: egui::Vec2) -> String {
+        fn walk(shape: &egui::Shape, out: &mut String) {
+            match shape {
+                egui::Shape::Text(t) => {
+                    out.push_str(t.galley.text());
+                    out.push('\n');
+                }
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+                _ => {}
+            }
+        }
         let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, size)), ..Default::default() };
-        let _ = crate::draw_frame(&ctx, input, |ui| {
+        let full = crate::draw_frame(&ctx, input, |ui| {
             egui::CentralPanel::default().show(ui, |ui| crate::pages::show(ui, sim, st));
         });
+        let mut out = String::new();
+        full.shapes.iter().for_each(|c| walk(&c.shape, &mut out));
+        out
     }
 
     #[test]
@@ -880,7 +898,12 @@ mod tests {
             for tab in 0..3 {
                 st.go(Module::Traffic, tab);
                 st.traffic.push(some_packet().packet.raw);
-                draw(&ctx, &mut sim, &mut st, vec2(920.0, 580.0));
+                let text = draw(&ctx, &mut sim, &mut st, vec2(920.0, 580.0));
+                // a window app would show these, in one source or the other
+                for field in ["Agent address", "Agent password", "Save to file", "Export to file", "Path of a .pcap"] {
+                    assert!(!text.contains(field), "{field}: {text}");
+                }
+                assert!(tab != 0 || text.contains("Save as .pcap"), "{text}");
                 st.traffic.reset();
                 draw(&ctx, &mut sim, &mut st, vec2(920.0, 580.0));
             }
@@ -933,6 +956,25 @@ mod tests {
         assert_eq!(t.flow_cache.as_ref().map(|c| c.devices.len()), Some(1));
         t.push(some_packet().packet.raw);
         assert!(!t.update_flows(&sim), "captured packets carry names");
+        t.link.table = Some(Err("no table".into()));
+        assert!(!t.table_unread(&sim, true), "nobody waits for the table any more");
+    }
+
+    #[test]
+    fn a_file_is_shown_from_its_beginning_also_after_a_list_that_followed_its_end() {
+        let ctx = egui::Context::default();
+        let mut sim = Sim::new();
+        let mut st = State { web: true, ..State::default() };
+        st.go(Module::Traffic, 0);
+        st.traffic.set_source(Source::File);
+        let one = some_packet().packet.raw;
+        for n in [3, 500] {
+            st.traffic.opened("x.pcap".into(), Ok(vec![one.clone(); n]));
+            for _ in 0..4 {
+                draw(&ctx, &mut sim, &mut st, vec2(920.0, 580.0));
+            }
+            assert_eq!(st.traffic.scroll_y, 0.0, "{n} packets");
+        }
     }
 
     #[test]

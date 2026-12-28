@@ -58,14 +58,15 @@ const MAX_JSON: u64 = 64 << 10;
 pub(crate) const TOO_OLD: &str = "the agent is too old for capture presets";
 pub(crate) const BAD_ANSWER: &str = "bad answer from the agent";
 
-/// The body of `POST /api/traffic`. `Table` is not sent this way.
-pub(crate) fn command_body(cmd: RemoteCmd) -> Value {
-    match cmd {
+/// The body of `POST /api/traffic`. `None` for `Table`, which changes nothing on the router.
+pub(crate) fn command_body(cmd: RemoteCmd) -> Option<Value> {
+    Some(match cmd {
         RemoteCmd::Start(Preset::All) => json!({"action": "start"}),
         RemoteCmd::Start(p) => json!({"action": "start", "preset": p.kind(), "value": p.value()}),
         RemoteCmd::Stop => json!({"action": "stop"}),
-        RemoteCmd::Clear | RemoteCmd::Table => json!({"action": "clear"}),
-    }
+        RemoteCmd::Clear => json!({"action": "clear"}),
+        RemoteCmd::Table => return None,
+    })
 }
 
 /// Why the agent did not answer with what was asked.
@@ -243,8 +244,8 @@ impl Link {
     }
 
     fn command(&self, cmd: RemoteCmd) -> Result<(), String> {
+        let Some(body) = command_body(cmd) else { return Ok(()) };
         match cmd {
-            RemoteCmd::Table => return Ok(()),
             // an agent without presets would ignore them and capture everything
             RemoteCmd::Start(p) if p != Preset::All => {
                 if read_json(self.get("/api/traffic/status")?)?["preset"].is_null() {
@@ -256,7 +257,7 @@ impl Link {
         self.agent
             .post(&format!("{}/api/traffic", self.base))
             .set("Authorization", &self.auth)
-            .send_json(command_body(cmd))
+            .send_json(body)
             .map(|_| ())
             .map_err(explain)
     }
