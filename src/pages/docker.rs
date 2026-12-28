@@ -14,7 +14,7 @@ pub fn show(ui: &mut Ui, sim: &mut Sim, st: &mut State) {
         ui.horizontal(|ui| {
             ui.label(rt(crate::i18n::trf("{} / {} running", &[&running.to_string(), &sim.containers.len().to_string()]), 18.0, p.ink).strong());
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.add(egui::TextEdit::singleline(&mut st.docker_filter).hint_text(crate::i18n::tr("Filter containers")).desired_width(220.0));
+                crate::widgets_controls::search_field(ui, &mut st.docker_filter, "Filter containers", 220.0);
             });
         });
         ui.add_space(12.0);

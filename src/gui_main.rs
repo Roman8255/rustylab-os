@@ -8,6 +8,7 @@ mod sim;
 mod theme;
 mod watch;
 mod widgets;
+mod widgets_controls;
 
 use egui::{pos2, vec2, Align2, Color32, FontId, Rect, Sense, Stroke, UiBuilder};
 use icons::Icon;
@@ -745,29 +746,17 @@ impl App {
     fn top_bar(&mut self, ui: &mut egui::Ui) {
         let p = pal(ui);
         let full = ui.max_rect();
-        let h = 56.0;
-        let bar = Rect::from_min_size(full.min, vec2(full.width(), h));
-        ui.painter().line_segment([pos2(bar.left(), bar.bottom()), pos2(bar.right(), bar.bottom())], Stroke::new(1.0, p.hairline));
-        // logo
-        icons::logo(ui.painter(), Rect::from_center_size(pos2(bar.left() + 32.0, bar.center().y), vec2(30.0, 30.0)));
-        // tabs
+        let bar = Rect::from_min_size(full.min, vec2(full.width(), theme::TOP_H));
+        ui.painter().line_segment([pos2(bar.left(), bar.bottom() - 0.5), pos2(bar.right(), bar.bottom() - 0.5)], Stroke::new(1.0, p.hairline));
+        icons::logo(ui.painter(), Rect::from_center_size(pos2(bar.left() + theme::RAIL_W / 2.0, bar.center().y), vec2(23.0, 23.0)));
         let tabs = pages::router::tabs(&self.st, self.st.module);
         let mi = self.st.module.idx();
-        let area = Rect::from_min_size(pos2(bar.left() + 76.0, bar.top() + 8.0), vec2(420.0, 40.0));
-        ui.scope_builder(UiBuilder::new().max_rect(area), |ui| {
-            ui.set_height(40.0);
-            ui.horizontal_centered(|ui| {
-                let mut s = self.st.tab[mi];
-                widgets::tabs(ui, &mut s, tabs);
-                self.st.tab[mi] = s;
-            });
-        });
-        // centre title
-        ui.painter().text(pos2(bar.center().x, bar.center().y), Align2::CENTER_CENTER, pages::router::centre_title(&self.st), FontId::proportional(14.0), if self.st.sample { p.ink3 } else { p.ink2 });
+        let tabs_end = top_tabs(ui, bar, &mut self.st.tab[mi], tabs);
         // right actions
-        let right = Rect::from_min_max(pos2(bar.right() - 330.0, bar.top() + 8.0), pos2(bar.right() - 14.0, bar.bottom() - 8.0));
-        ui.scope_builder(UiBuilder::new().max_rect(right), |ui| {
+        let right = Rect::from_min_max(pos2(tabs_end + 8.0, bar.top()), pos2(bar.right() - 12.0, bar.bottom()));
+        let right_start = ui.scope_builder(UiBuilder::new().max_rect(right), |ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
                 if icon_button(ui, Icon::Theme, false, "Switch light / dark").clicked() {
                     self.st.dark = !self.st.dark;
                     self.st.theme_pref = if self.st.dark { 2 } else { 1 };
@@ -780,34 +769,59 @@ impl App {
                 if icon_button(ui, Icon::Search, false, &format!("{} ({})", i18n::tr("Search"), search::shortcut_label(ui.ctx().os()))).clicked() {
                     self.st.search_open = true;
                 }
-                ui.add_space(8.0);
-                let t = self.sim.time;
-                // sample readings must not sit beside a connected router's data
-                if self.st.sample {
-                    ui.label(rt(format!("{:.0}°C  {:.1}W", self.sim.temp(t), self.sim.power(t)), 13.0, p.ink2));
-                }
-            });
-        });
+                self.readings(ui);
+                ui.min_rect().left()
+            })
+            .inner
+        })
+        .inner;
+        // the name stays in the middle, and gives way to long tabs in a narrow window
+        let p = pal(ui);
+        let galley = ui.painter().layout_no_wrap(pages::router::centre_title(&self.st), FontId::proportional(theme::fs::BASE), p.ink3);
+        let left = bar.center().x - galley.size().x / 2.0;
+        if left > tabs_end + 16.0 && left + galley.size().x < right_start - 16.0 {
+            ui.painter().galley(pos2(left, bar.center().y - galley.size().y / 2.0), galley, p.ink3);
+        }
+    }
+
+    /// Temperature and power, where they are known; a click opens the hardware page.
+    fn readings(&mut self, ui: &mut egui::Ui) {
+        // sample readings must not sit beside a connected router's data
+        let text = if self.st.sample {
+            let t = self.sim.time;
+            format!("{:.0}°C  {:.1}W", self.sim.temp(t), self.sim.power(t))
+        } else {
+            let Some(t) = self.sim.real.as_ref().and_then(|r| r.snap.temp_c) else { return };
+            format!("{t:.0}°C")
+        };
+        ui.add_space(6.0);
+        let p = pal(ui);
+        let can_open = pages::router::available(&self.sim, &self.st, Module::Hardware);
+        let r = ui.add(egui::Label::new(raw(text, theme::fs::SM, p.ink3)).sense(if can_open { Sense::click() } else { Sense::hover() }));
+        if can_open && r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            self.st.module = Module::Hardware;
+        }
     }
 
     fn rail(ui: &mut egui::Ui, sim: &Sim, st: &mut State) {
         let p = pal(ui);
         let r = ui.max_rect();
         let open = st.rail_open;
-        ui.painter().line_segment([pos2(r.right(), r.top()), pos2(r.right(), r.bottom())], Stroke::new(1.0, p.hairline));
+        ui.painter().line_segment([pos2(r.right() - 0.5, r.top()), pos2(r.right() - 0.5, r.bottom())], Stroke::new(1.0, p.hairline));
         let item_w = r.width() - 16.0;
         let wide = r.width() > 120.0;
         let mut y = r.top() + 10.0;
         let row = |ui: &mut egui::Ui, id: &str, icon: Icon, label: &str, on: bool, off: Option<&str>, y: f32| -> bool {
-            let rect = Rect::from_min_size(pos2(r.left() + 8.0, y), vec2(item_w, 38.0));
+            let rect = Rect::from_min_size(pos2(r.left() + 8.0, y), vec2(item_w, 34.0));
             let resp = ui.interact(rect, ui.scope_id().with(id), if off.is_some() { Sense::hover() } else { Sense::click() });
-            if off.is_none() && (on || resp.hovered()) {
-                ui.painter().rect_filled(rect, 11.0, if on { p.selected } else { p.hover });
+            let hovered = off.is_none() && resp.hovered();
+            if off.is_none() && (on || hovered) {
+                ui.painter().rect_filled(rect, f32::from(theme::r::SM), if on { p.selected } else { p.hover });
             }
-            let col = if off.is_some() { p.offline } else if on { p.blue } else { p.ink2 };
-            icons::draw(ui.painter(), icon, Rect::from_center_size(pos2(rect.left() + 21.0, rect.center().y), vec2(20.0, 20.0)), col);
+            let col = if off.is_some() { p.offline.gamma_multiply(0.6) } else if on { p.blue } else if hovered { p.ink } else { p.rail_ink };
+            icons::draw(ui.painter(), icon, Rect::from_center_size(pos2(rect.left() + 17.0, rect.center().y), vec2(18.0, 18.0)), col);
             if wide {
-                ui.painter().with_clip_rect(rect).text(pos2(rect.left() + 46.0, rect.center().y), Align2::LEFT_CENTER, i18n::tr(label), FontId::proportional(13.5), if off.is_some() { p.offline } else if on { p.blue } else { p.ink });
+                ui.painter().with_clip_rect(rect).text(pos2(rect.left() + 40.0, rect.center().y), Align2::LEFT_CENTER, i18n::tr(label), FontId::proportional(theme::fs::BASE), if off.is_some() { p.offline } else if on { p.blue } else { p.ink });
             }
             if let Some(why) = off {
                 let why = i18n::tr(why);
@@ -815,19 +829,18 @@ impl App {
                 return false;
             }
             let resp = if wide { resp } else { resp.on_hover_text(i18n::tr(label)) };
-            focus_ring(ui, rect.shrink(1.0), 11.0, &resp);
+            focus_ring(ui, rect.shrink(1.0), f32::from(theme::r::SM), &resp);
             resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
         };
         if row(ui, "rail_toggle", Icon::Menu, if open { "Collapse menu" } else { "Expand menu" }, false, None, y) {
             st.rail_open = !st.rail_open;
         }
-        y += 46.0;
+        y += 42.0;
         for (i, m) in Module::ALL.iter().enumerate() {
             if *m == Module::Settings { continue; }
             if i == 6 {
-                y += 4.0;
-                ui.painter().line_segment([pos2(r.left() + 16.0, y), pos2(r.right() - 16.0, y)], Stroke::new(1.0, p.hairline));
-                y += 8.0;
+                ui.painter().line_segment([pos2(r.center().x - 10.0, y + 2.0), pos2(r.center().x + 10.0, y + 2.0)], Stroke::new(1.0, p.hairline));
+                y += 9.0;
             }
             let on = st.module == *m;
             // a page without data is grey and cannot be opened
@@ -838,7 +851,7 @@ impl App {
             y += 38.0;
         }
         let on = st.module == Module::Settings;
-        if row(ui, "settings_btn", Icon::Gear, "Gateway settings", on, None, r.bottom() - 54.0) {
+        if row(ui, "settings_btn", Icon::Gear, "Gateway settings", on, None, r.bottom() - 46.0) {
             st.module = Module::Settings;
         }
     }
@@ -858,6 +871,30 @@ impl App {
         }
         pages::console::confirm_dialog(ctx, &mut self.sim, &mut self.st);
     }
+}
+
+/// The page's tabs in the top bar, underlined on its lower edge. Returns where they end.
+fn top_tabs(ui: &mut egui::Ui, bar: Rect, sel: &mut usize, labels: &[&str]) -> f32 {
+    let p = pal(ui);
+    let mut x = bar.left() + theme::RAIL_W + 16.0;
+    for (i, l) in labels.iter().enumerate() {
+        let galley = ui.painter().layout_no_wrap(i18n::tr(l), FontId::proportional(theme::fs::BASE), Color32::PLACEHOLDER);
+        let rect = Rect::from_min_size(pos2(x, bar.top()), vec2(galley.size().x, bar.height()));
+        let resp = ui.interact(rect.expand2(vec2(6.0, 0.0)), ui.scope_id().with(("top-tab", i)), Sense::click());
+        let on = *sel == i;
+        let color = if on { p.blue } else if resp.hovered() { p.ink } else { p.ink2 };
+        ui.painter().galley(pos2(x, rect.center().y - galley.size().y / 2.0), galley, color);
+        if on {
+            ui.painter().rect_filled(Rect::from_min_max(pos2(rect.left(), rect.bottom() - 2.0), rect.right_bottom()), egui::CornerRadius { nw: 2, ne: 2, sw: 0, se: 0 }, p.blue);
+        }
+        focus_ring(ui, rect.shrink2(vec2(-4.0, 8.0)), f32::from(theme::r::XS), &resp);
+        if resp.clicked() {
+            *sel = i;
+        }
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+        x = rect.right() + 20.0;
+    }
+    x - 20.0
 }
 
 fn pal_for_ctx(ctx: &egui::Context) -> &'static theme::Pal {
@@ -888,10 +925,13 @@ impl eframe::App for App {
         if sample {
             std::mem::swap(&mut self.sim, &mut self.sample_sim);
         }
-        let plain = egui::Frame::new().fill(pal_for_ctx(ctx).canvas);
-        egui::Panel::top("top").exact_size(56.0).frame(plain).show(ui, |ui| self.top_bar(ui));
-        let rail_w = ctx.animate_value_with_time(egui::Id::unique("rail_w"), if self.st.rail_open { 232.0 } else { 58.0 }, 0.14);
-        egui::Panel::left("rail").exact_size(rail_w).resizable(false).frame(plain).show(ui, |ui| Self::rail(ui, &self.sim, &mut self.st));
+        let p = pal_for_ctx(ctx);
+        let plain = egui::Frame::new().fill(p.canvas);
+        // the bar and the rail stand a shade above the page in the dark theme
+        let chrome = egui::Frame::new().fill(p.surface);
+        egui::Panel::top("top").exact_size(theme::TOP_H).frame(chrome).show_separator_line(false).show(ui, |ui| self.top_bar(ui));
+        let rail_w = ctx.animate_value_with_time(egui::Id::unique("rail_w"), if self.st.rail_open { theme::RAIL_WIDE } else { theme::RAIL_W }, 0.14);
+        egui::Panel::left("rail").exact_size(rail_w).resizable(false).show_separator_line(false).frame(chrome).show(ui, |ui| Self::rail(ui, &self.sim, &mut self.st));
         #[cfg(not(target_arch = "wasm32"))]
         self.st.agent.connect(&self.st.agent_url, &self.st.agent_pass);
         self.st.find_route_client(&self.sim.devices);
