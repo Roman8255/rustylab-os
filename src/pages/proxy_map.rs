@@ -5,7 +5,7 @@ use super::{list, size, word};
 use crate::i18n::trf;
 use crate::theme::pal;
 use crate::widgets::*;
-use egui::{pos2, vec2, Pos2, Rect, Sense, Shape, Stroke, Ui};
+use egui::{pos2, vec2, Pos2, Rect, Sense, Stroke, Ui};
 use serde_json::Value;
 use std::sync::OnceLock;
 
@@ -55,15 +55,9 @@ pub(super) fn map(ui: &mut Ui, rows: &[Value], selected: &mut Option<String>, ho
             None => Stroke::new(0.6, p.ink3.gamma_multiply(0.5)),
         };
         for ring in &c.rings {
-            // points closer than a pixel make long spikes where the line turns sharply
-            let mut points: Vec<Pos2> = Vec::with_capacity(ring.len());
-            for q in ring.iter().map(|q| place(*q)) {
-                if points.last().is_none_or(|last| last.distance(q) >= 1.5) {
-                    points.push(q);
-                }
-            }
-            if points.len() > 2 {
-                painter.add(Shape::closed_line(points, stroke));
+            // edge by edge: a joined outline grows long spikes where it turns back sharply
+            for (i, q) in ring.iter().enumerate() {
+                painter.line_segment([place(*q), place(ring[(i + 1) % ring.len()])], stroke);
             }
         }
     }
