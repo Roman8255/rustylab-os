@@ -31,7 +31,8 @@ fn home_facts(sim: &Sim) -> Vec<(&'static str, String)> {
 pub(super) fn show(ui: &mut Ui, sim: &Sim, st: &mut State, tab: usize, data: &Data, act: &mut Option<Act>) {
     // Nikki's settings file is there: it is installed and its core does not run or answer
     let nikki = data.nikki.as_ref().map(|v| v["version"].is_string());
-    let title = if nikki == Some(true) { "The proxy core does not answer" } else { "No proxy core on this router" };
+    // without word about Nikki, only what is known is said: nothing answers
+    let title = if nikki == Some(false) { "No proxy core on this router" } else { "The proxy core does not answer" };
     let why = match tab {
         0 => "RustyLab reads the Mihomo core that Nikki runs. Once one answers, this page shows its throughput, the visited regions, rankings and node latency.",
         1 => "Policy groups, rule sets and the autopilot come from the Mihomo core. None answers, so there is nothing to switch.",

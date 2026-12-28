@@ -1,5 +1,5 @@
 
-use super::parts::{center, head, line, row, table_width, Col};
+use super::parts::{center, head, line, row, table_width, tag, Col};
 use super::{list, mode_seg, shown, size, speed, word, Act, Ask};
 use crate::i18n::{tr, trf};
 use crate::icons::Icon;
@@ -94,7 +94,7 @@ pub(super) fn show(ui: &mut Ui, st: &mut State, status: &Value, flows: Option<&V
                     }
                     4 => {
                         ui.add_space(16.0);
-                        badge(ui, &exit, color, p.subtle);
+                        tag(ui, &exit, color);
                     }
                     5 => {
                         center(ui, 2);
