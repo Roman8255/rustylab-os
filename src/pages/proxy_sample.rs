@@ -38,7 +38,7 @@ impl Sample {
             .collect();
         let rate = |proxy: bool, key: &str| conns.iter().filter(|c| (c["proxy"] == true) == proxy).filter_map(|c| c[key].as_u64()).sum::<u64>();
         let days = match window { "7d" => 7, "30d" => 30, "90d" => 90, _ => 1 };
-        let row = |key: &str, gb: f64, proxy: bool| json!({"key": key, "up": (gb * 1e8) as u64 * days, "down": (gb * 9e8) as u64 * days, "proxy": proxy});
+        let row = |key: &str, gb: f64, proxy: bool| json!({"key": key, "up": (gb * 1e8) as u64 * days, "down": (gb * 9e8) as u64 * days, "proxy": proxy, "conns": (gb * 180.0) as u64 * days});
         let status = json!({"available": true, "version": "v1.19.0", "mode": MODES.get(sim.proxy_mode), "tun_stack": "mixed", "memory": 214_000_000u64,
             "groups": groups, "delays": delays, "rules": 3120,
             "providers": [{"name": "advertising", "behavior": "Domain", "count": 1840, "updated": "2026-01-02T06:00:00"}, {"name": "streaming", "behavior": "Classical", "count": 310, "updated": "2026-01-02T06:00:00"}]});
@@ -60,7 +60,9 @@ impl Sample {
             "countries": [land("?", 6.0, false), land("AT", 8.0, true), land("DE", 4.1, true), land("NL", 2.9, true)],
             "past": {"up": 90_000_000u64 * days, "down": 800_000_000u64 * days},
             "apps": [{"key": "Video", "bytes": 9_000_000_000u64 * days}, {"key": "Cloud", "bytes": 6_500_000_000u64 * days}, {"key": "Development", "bytes": 2_200_000_000u64 * days}],
-            "domains": [row("cdn.example-video.net", 9.0, true), row("files.example-cloud.io", 6.5, false), row("git.example-code.org", 2.2, true)],
+            "domains": [row("cdn.example-video.net", 9.0, true), row("files.example-cloud.io", 6.5, false), row("git.example-code.org", 2.2, true),
+                row("video.example-stream.tv", 1.9, true), row("backup.example-storage.com", 1.6, false), row("api.example-chat.app", 1.1, true),
+                row("updates.example-os.org", 0.8, false), row("music.example-audio.fm", 0.6, true), row("www.example-news.net", 0.3, false)],
             "rules": [row("DOMAIN-SUFFIX", 11.0, true), row("GEOIP", 6.5, false)],
             "exits": [row("DIRECT", 24.0, false), row("Vienna 02", 12.0, true), row("Home relay", 1.0, true)],
             "groups": [row("Main", 13.0, true), row("Auto", 12.0, true), row("Streaming", 9.0, true)],
@@ -70,7 +72,7 @@ impl Sample {
             "events": [{"age_s": 5400, "kind": "switch", "group": "Main", "from": "Fast nodes", "to": "Auto", "reason": "the node does not answer", "applied": true}]});
         let nikki = json!({"version": "sample", "synced": true, "rules": ["DOMAIN-SUFFIX,example.org,DIRECT", "DOMAIN,files.example-cloud.io,Main"],
             "names": [{"domain": "nas.home.arpa", "a": "192.0.2.5", "aaaa": ""}]});
-        Data { status: Some(status), flows: Some(flows), traffic: Some(traffic), pilot: Some(pilot), nikki: Some(nikki), problem: None }
+        Data { status: Some(status), flows: Some(flows), traffic: Some(traffic), pilot: Some(pilot), nikki: Some(nikki), ..Data::default() }
     }
 
     pub(super) fn confirmed(&mut self, sim: &mut Sim, ask: &Ask) {
