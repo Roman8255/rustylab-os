@@ -108,8 +108,8 @@ pub(super) fn probes(ui: &mut Ui, extra: &Extra) -> bool {
         return false;
     }
     ui.add_space(8.0);
-    for row in all.chunks(3) {
-        ui.columns(3, |cols| {
+    for row in all.chunks(5) {
+        ui.columns(row.len().max(3), |cols| {
             for (ui, probe) in cols.iter_mut().zip(row) {
                 ui.vertical_centered(|ui| {
                     let ms = probe["ms"].as_f64();
@@ -174,7 +174,7 @@ pub(super) fn weak_clients(ui: &mut Ui, mut all: Vec<(String, i32)>) {
     for (name, dbm) in all.into_iter().take(4) {
         ui.horizontal(|ui| {
             ui.label(raw(fit(ui, &name, 13.0, ui.available_width() - 90.0), 13.0, p.ink));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(raw(format!("{dbm} dBm"), 12.5, if dbm < -75 { p.bad } else { p.warn })));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(raw(format!("{dbm} dBm"), 12.5, super::overview_view::signal_color(ui, dbm))));
         });
     }
 }
@@ -185,13 +185,19 @@ pub(super) fn lanes(extra: &Extra) -> (&'static str, Vec<(crate::icons::Icon, St
     let mode = match v.and_then(|v| v["mode"].as_str()) {
         Some("managed") => "Managed",
         Some("observe") => "Observing",
-        Some("off") => "Off",
+        Some("paused") => "Paused",
         _ => "—",
     };
     let lanes = v.and_then(|v| v["lanes"].as_array()).into_iter().flatten().take(6)
         .map(|l| (crate::icons::Icon::Globe, l["group"].as_str().unwrap_or("").to_string(), l["now"].as_str().unwrap_or("—").to_string()))
         .collect();
     (mode, lanes)
+}
+
+/// Bytes of the last day per device address, as far as the proxy core carried them.
+pub(super) fn day_bytes(extra: &Extra) -> std::collections::HashMap<&str, u64> {
+    let rows = extra.traffic.as_ref().and_then(|v| v["clients"].as_array());
+    rows.into_iter().flatten().filter_map(|r| Some((r["key"].as_str()?, r["up"].as_u64()?.saturating_add(r["down"].as_u64()?)))).collect()
 }
 
 /// Each disk with its size, and whether it sleeps.
@@ -242,6 +248,11 @@ mod tests {
         assert_eq!(disks(&some).as_deref(), Some("sda asleep"));
         assert_eq!(alerts(&some), Some(vec![("broke".to_string(), "10:11".to_string(), true)]));
         assert_eq!(zone_counts(&some), (Some(2), Some(0)));
+        let traffic = Extra { traffic: Some(json!({"clients": [{"key": "192.0.2.10", "up": 1, "down": 2}]})), ..Extra::default() };
+        assert_eq!(day_bytes(&traffic).get("192.0.2.10"), Some(&3));
+        assert!(day_bytes(&none).is_empty());
+        let paused = Extra { autopilot: Some(json!({"configured": true, "mode": "paused", "lanes": []})), ..Extra::default() };
+        assert_eq!(lanes(&paused).0, "Paused");
     }
 
     #[test]

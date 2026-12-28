@@ -738,7 +738,9 @@ fn the_overview_cards_need_somebody_to_ask() {
 
     let (mut sim, mut st) = (Sim::new(), State { sample: true, ..State::default() });
     let sample = page(&mut sim, &mut st, Module::Overview, 0);
-    assert_shows(&sample, &["Proxy share (24 h)", "40.0%", "dns.example.net"]);
+    assert_shows(&sample, &["Proxy share (24 h)", "40.0%"]);
+    // five probes share a row, so a long host name is shortened
+    assert!(sample.shown().contains("dns.exa"), "{}", sample.shown());
     st.ov_wan = 1;
     assert_shows(&page(&mut sim, &mut st, Module::Overview, 0), &["Tailnet address", "100.64.12.7", "2 / 1"]);
 }
