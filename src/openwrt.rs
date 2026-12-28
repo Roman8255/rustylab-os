@@ -404,9 +404,12 @@ pub fn parse_radios(v: &Value) -> Vec<Radio> {
         .collect()
 }
 
-/// Signal and noise in dBm; the router says 0 when it does not know.
-fn dbm(v: &Value) -> Option<i32> {
-    v.as_i64().filter(|n| (-200..0).contains(n)).map(|n| n as i32)
+/// Signal and noise in dBm; the router says 0 when it does not know. Some versions print the
+/// negative number as an unsigned one.
+pub fn dbm(v: &Value) -> Option<i32> {
+    let n = v.as_i64()?;
+    let n = if n > i32::MAX as i64 { n - (1 << 32) } else { n };
+    (-200..0).contains(&n).then_some(n as i32)
 }
 
 /// ubus `iwinfo assoclist`.

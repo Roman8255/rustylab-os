@@ -2,7 +2,7 @@
 //! window app knows them (`openwrt::Hardware`, a part of `/api/snapshot`).
 
 use super::{lock, reason, ubus, unavailable, Answer, Cache};
-use crate::openwrt::{self, Hardware, Missing, Port, Station, WifiNetwork, HARDWARE_EVERY};
+use crate::openwrt::{self, dbm, Hardware, Missing, Port, Station, WifiNetwork, HARDWARE_EVERY};
 use crate::server::host::valid_mac;
 use crate::server::http::Reply;
 use crate::server::{Host, Shared};
@@ -178,13 +178,6 @@ fn link_speed(s: &str) -> (Option<u32>, Option<&'static str>) {
 
 fn valid_ifname(s: &str) -> bool {
     !s.is_empty() && s.len() <= 15 && !s.starts_with(['-', '.']) && s.chars().all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c))
-}
-
-/// Signal in dBm. Some versions print the negative number as an unsigned one.
-fn dbm(v: &Value) -> Option<i64> {
-    let n = v.as_i64()?;
-    let n = if n > i32::MAX as i64 { n - (1 << 32) } else { n };
-    (-200..0).contains(&n).then_some(n)
 }
 
 /// A number, also when it is written as text. `auto` is none.
@@ -581,6 +574,9 @@ mod tests {
         let radios = hw.radios.as_ref().unwrap();
         assert!(radios.iter().any(|r| r.band == Some("2.4 GHz") && r.networks.iter().any(|n| n.noise == Some(-95) && n.stations.as_ref().is_ok_and(|s| !s.is_empty()))));
         assert!(!v.to_string().contains("sample-"), "a password got out");
+        let signals: Vec<_> = radios.iter().flat_map(|r| &r.networks).filter(|n| n.device == "phy0-ap0").flat_map(|n| n.stations.iter().flatten()).map(|s| s.signal).collect();
+        // the second is written as an unsigned number
+        assert_eq!(signals, [Some(-48), Some(-70)]);
 
         // the same reading again, not asked for anew: the same moment for the browser
         let asked = fake.ran("ubus call network.device status");
