@@ -142,9 +142,7 @@ fn router_card(ui: &mut Ui, st: &mut State) {
     });
 }
 
-/// (tab, name) of the sections in the side list.
-const SECTIONS: [(usize, &str); 4] = [(0, "General"), (super::ops::CRON, "Scheduled tasks"), (super::ops::AI, "AI & API"), (super::ops::SYSTEM, "System & firmware")];
-
+/// The one side list of the settings is in `settings_net`; scheduled tasks, AI and the system are `ops`.
 pub fn show(ui: &mut Ui, sim: &mut Sim, st: &mut State) {
     let at = crate::Module::Settings.idx();
     // the search's old entry for the tokens
@@ -154,25 +152,13 @@ pub fn show(ui: &mut Ui, sim: &mut Sim, st: &mut State) {
     } else if st.settings_focus.is_some() {
         st.tab[at] = 0;
     }
-    ui.horizontal_top(|ui| {
-        ui.vertical(|ui| {
-            ui.set_width(180.0);
-            ui.add_space(24.0);
-            for (tab, name) in SECTIONS {
-                ui.horizontal(|ui| {
-                    ui.add_space(16.0);
-                    // a section that is not here yet shows the general one
-                    let on = tab == if SECTIONS.iter().any(|(t, _)| *t == st.tab[at]) { st.tab[at] } else { 0 };
-                    if ui.selectable_label(on, crate::i18n::tr(name)).clicked() {
-                        st.tab[at] = tab;
-                    }
-                });
-            }
-        });
-        ui.vertical(|ui| match st.tab[at] {
-            tab @ (super::ops::CRON | super::ops::AI | super::ops::SYSTEM) => body(ui, |ui| super::ops::show(ui, st, tab)),
+    super::settings_net::frame(ui, st, |ui, st| {
+        let tab = st.tab[at];
+        match tab {
+            super::ops::CRON | super::ops::AI | super::ops::SYSTEM => body(ui, |ui| super::ops::show(ui, st, tab)),
+            _ if super::settings_net::show(ui, st, tab) => {}
             _ => general(ui, sim, st),
-        });
+        }
     });
 }
 
