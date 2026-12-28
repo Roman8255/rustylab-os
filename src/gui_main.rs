@@ -110,7 +110,7 @@ pub struct State {
     /// The device the policy or timeline page is about (`?mac=`).
     pub route_mac: Option<String>,
     pub proxy_chart: usize,
-    pub dk_sel: usize,
+    pub docker: pages::docker::View,
     pub dr_path: Vec<&'static str>,
     pub speed: SpeedPhase,
     pub speed_where: usize,
@@ -173,7 +173,7 @@ impl Default for State {
         State {
             module: Module::Overview, tab: [0; 13], dark: false, theme_pref: 1, live: true,
             search_open: false, search: String::new(), search_sel: 0, settings_focus: None, lang: 0, ov_wan: 0, ov_band: 0, cl_filter: 0, cl_query: String::new(),
-            cl_sel: None, route_client: None, route_mac: None, agent: Default::default(), agent_url: String::new(), agent_pass: String::new(), proxy_chart: 0, dk_sel: 0, dr_path: vec![], speed: SpeedPhase::Idle, speed_where: 0,
+            cl_sel: None, route_client: None, route_mac: None, agent: Default::default(), agent_url: String::new(), agent_pass: String::new(), proxy_chart: 0, docker: Default::default(), dr_path: vec![], speed: SpeedPhase::Idle, speed_where: 0,
             speed_start: false, speed_trace: Default::default(), remember: true, reconnect: false, keychain: false, speed_note: None, toast: None, confirm: None, tl_pos: 1.0,
             zone: [[true, true, true, true], [false, true, true, true], [false, false, true, true], [false, false, false, true]],
             notify: [true, true, false], gw_name: String::new(), hostname: String::new(),
