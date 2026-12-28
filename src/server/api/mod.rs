@@ -9,6 +9,7 @@
 
 pub(super) mod autopilot;
 pub(super) mod docker;
+mod floorplan;
 pub(super) mod proxy;
 mod proxy_traffic;
 mod network;
@@ -33,6 +34,7 @@ const FRESH: Duration = Duration::from_secs(5);
 #[derive(Default)]
 pub(super) struct State {
     docker: docker::State,
+    floorplan: floorplan::State,
     network: network::State,
     proxy: proxy::State,
     system: system::State,
@@ -46,6 +48,7 @@ impl State {
     pub(super) fn changed(&self) {
         self.docker.changed();
         self.proxy.changed();
+        self.floorplan.changed();
         self.network.firewall.clear();
         self.system.services.clear();
     }
@@ -68,12 +71,12 @@ pub(super) fn conntrack(sh: &Shared) -> Option<String> {
 }
 
 pub(super) fn get(sh: &Arc<Shared>, path: &str, query: &str) -> Option<Answer> {
-    network::get(sh, path).or_else(|| system::get(sh, path, query)).or_else(|| safety::get(sh, path)).or_else(|| docker::get(sh, path, query)).or_else(|| proxy::get(sh, path, query)).or_else(|| autopilot::get(sh, path))
+    network::get(sh, path).or_else(|| system::get(sh, path, query)).or_else(|| safety::get(sh, path)).or_else(|| docker::get(sh, path, query)).or_else(|| proxy::get(sh, path, query)).or_else(|| autopilot::get(sh, path)).or_else(|| floorplan::get(sh, path))
 }
 
 /// `from`: who asks, for `server::safety::Tokens::consume`.
 pub(super) fn post(sh: &Arc<Shared>, path: &str, body: &Value, from: std::net::IpAddr) -> Option<Result<(), String>> {
-    system::post(sh, path, body).or_else(|| safety::post(sh, path, body)).or_else(|| docker::post(sh, path, body, from)).or_else(|| proxy::post(sh, path, body, from)).or_else(|| autopilot::post(sh, path, body, from))
+    system::post(sh, path, body).or_else(|| safety::post(sh, path, body)).or_else(|| docker::post(sh, path, body, from)).or_else(|| proxy::post(sh, path, body, from)).or_else(|| autopilot::post(sh, path, body, from)).or_else(|| floorplan::post(sh, path, body, from))
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {

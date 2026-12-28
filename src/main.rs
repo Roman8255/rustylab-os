@@ -20,6 +20,8 @@ macro_rules! native {
 mod agent;
 mod clock;
 mod connect;
+// the pages and the agent read the same file
+mod floorplan;
 mod openwrt;
 mod route;
 mod speedtest;
