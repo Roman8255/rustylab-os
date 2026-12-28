@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use std::time::Duration;
 
 /// Paths a page posts to; their refusals are shown.
-const POSTS: [&str; 9] = ["/api/clients/alias", "/api/clients/static", "/api/clients/wol", "/api/clients/ping", "/api/control/device", "/api/control/policy", "/api/control/trust", "/api/control/clear", "/api/policy/zones"];
+const POSTS: [&str; 10] = ["/api/pause", "/api/clients/alias", "/api/clients/static", "/api/clients/wol", "/api/clients/ping", "/api/control/device", "/api/control/policy", "/api/control/trust", "/api/control/clear", "/api/policy/zones"];
 
 pub struct Question {
     pub title: &'static str,
@@ -137,22 +137,27 @@ pub fn pause_controls(ui: &mut Ui, sim: &mut Sim, st: &mut State, status: &Value
         } else if let Some(s) = lifted {
             ui.label(raw(format!("{} · {}", tr("Temporarily allowed"), left_text(Some(s))), 13.0, p.warn));
         }
-        if paused || lifted.is_some() || device.is_some_and(|d| d["policy"]["enabled"] == true) {
+        if status["armed"] == true && (paused || lifted.is_some()) || device.is_some_and(|d| d["policy"]["enabled"] == true) {
             if button(ui, "Restore", false).clicked() {
                 send(sim, st, "/api/control/device", json!({"mac": mac, "action": "release"}));
             }
         }
-        if !paused {
+        // without the switch on the router, the pause as before: a firewall rule until resumed
+        if status["armed"] != true {
+            if button(ui, if paused { "Resume internet" } else { "Pause internet" }, false).clicked() {
+                send(sim, st, "/api/pause", json!({"mac": mac, "pause": !paused}));
+            }
+        } else if !paused {
             ui.label(rt("Pause internet", 13.0, p.ink2));
             for (label, duration) in [("15 min", "15m"), ("1 hour", "1h"), ("Until restored", "forever")] {
-                if ui.add_enabled_ui(status["armed"] == true, |ui| button(ui, label, false)).inner.clicked() {
+                if button(ui, label, false).clicked() {
                     question(st, "Pause internet", trf("Pause the internet for {}?", &[name]), "Pause", "/api/control/device", json!({"mac": mac, "action": "pause", "duration": duration}), "client.restrict", &mac.to_uppercase());
                 }
             }
         }
     });
     if status["armed"] != true {
-        muted(ui, "Device control is not enabled. Create the file /etc/rustylab/ctl-armed on the router.");
+        muted(ui, "Timed pauses, limits and schedules are not enabled. Create the file /etc/rustylab/ctl-armed on the router.");
     }
     if let Some(e) = status["error"].as_str() {
         ui.label(raw(super::messages::error(e), 13.0, p.bad));

@@ -12,7 +12,7 @@ use crate::server::http::Reply;
 use crate::server::{safety, Shared};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
-use std::net::{Ipv4Addr, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, UdpSocket};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -168,8 +168,19 @@ pub(super) fn lease_commands(mac: &str, ip: &str, name: &str, have: Option<&str>
     Ok(all)
 }
 
-fn set_static(sh: &Shared, body: &Value) -> Result<(), String> {
+/// Is `ip` an address of the network in `ip -4 -o addr show`?
+pub(super) fn in_network(text: &str, ip: Ipv4Addr) -> Option<bool> {
+    let cidr = text.split(" inet ").nth(1)?.split_whitespace().next()?;
+    let (own, bits) = cidr.split_once('/')?;
+    let bits: u32 = bits.parse().ok().filter(|b| (1..=30).contains(b))?;
+    let (own, mask) = (u32::from(own.parse::<Ipv4Addr>().ok()?), !(u32::MAX >> bits));
+    let ip = u32::from(ip);
+    Some(ip & mask == own & mask && ip != own && ip & !mask != 0 && ip & !mask != !mask)
+}
+
+fn set_static(sh: &Shared, body: &Value, from: IpAddr) -> Result<(), String> {
     let mac = mac_of(body)?;
+    super::safety::confirmed(sh, body, "config.apply", &mac, from)?;
     let (ip, name) = (body["ip"].as_str().unwrap_or("").trim(), body["name"].as_str().unwrap_or(""));
     let h = &sh.host;
     let fixed = static_leases(&h.runner.run_limited("uci", &["show", "dhcp"], Duration::from_secs(5), 256 << 10)?);
@@ -177,6 +188,12 @@ fn set_static(sh: &Shared, body: &Value) -> Result<(), String> {
         return Err("this address belongs to another device".into());
     }
     let have = fixed.get(&mac).map(|f| f.0.as_str());
+    if let Ok(ip) = ip.parse::<Ipv4Addr>() {
+        let lan = h.runner.run("ip", &["-4", "-o", "addr", "show", "dev", &h.lan])?;
+        if in_network(&lan, ip) != Some(true) {
+            return Err("the address is not in the home network".into());
+        }
+    }
     let commands = lease_commands(&mac, ip, name, have)?;
     let commands: Vec<(&str, &str)> = commands.iter().map(|(op, a)| (*op, a.as_str())).collect();
     let edit = safety::stage_uci(h, "dhcp", &commands)?;
@@ -259,10 +276,10 @@ fn set_alias(sh: &Shared, body: &Value) -> Result<(), String> {
     store(&sh.host, ALIASES, &Value::Object(all))
 }
 
-pub(super) fn post(sh: &Arc<Shared>, path: &str, body: &Value) -> Option<Result<(), String>> {
+pub(super) fn post(sh: &Arc<Shared>, path: &str, body: &Value, from: IpAddr) -> Option<Result<(), String>> {
     Some(match path {
         "/api/clients/alias" => set_alias(sh, body),
-        "/api/clients/static" => set_static(sh, body),
+        "/api/clients/static" => set_static(sh, body, from),
         "/api/clients/wol" => mac_of(body).and_then(|m| wake(sh, &m)),
         "/api/clients/ping" => mac_of(body).and_then(|m| ping(sh, &m)),
         _ => return None,
@@ -291,7 +308,10 @@ mod tests {
         assert_eq!(all[2]["online"], false);
         assert_eq!(post(addr, "/api/clients/alias", json!({"mac": "nonsense", "name": "x"})).0, 400);
         assert_eq!(post(addr, "/api/clients/ping", json!({"mac": "02:00:00:00:00:77"})).0, 400);
-        assert_eq!(post(addr, "/api/clients/static", json!({"mac": "02:00:00:00:00:01", "ip": "192.0.2.20"})).0, 400, "taken");
+        assert_eq!(post(addr, "/api/clients/static", json!({"mac": "02:00:00:00:00:01", "ip": "192.0.2.21"})).0, 400, "no token");
+        let lan = "3: br-lan    inet 192.0.2.1/24 brd 192.0.2.255";
+        let at = |ip: [u8; 4]| in_network(lan, Ipv4Addr::from(ip));
+        assert_eq!((at([192, 0, 2, 50]), at([198, 51, 100, 5]), at([192, 0, 2, 1]), at([192, 0, 2, 255])), (Some(true), Some(false), Some(false), Some(false)));
     }
 
     #[test]

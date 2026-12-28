@@ -28,8 +28,9 @@ pub(super) enum Cell { Same, Allowed, Limited, Blocked }
 pub(super) fn cell(zones: &Value, src: &str, dest: &str) -> Cell {
     if src == dest { return Cell::Same; }
     let open = items(zones, "forwardings").iter().any(|f| f[0] == src && f[1] == dest);
-    let rules: Vec<&Value> = items(zones, "rules").iter().filter(|r| r["enabled"] == true && r["src"] == src && r["dest"] == dest).collect();
-    let all_ports = |r: &&&Value| text(r, "port").is_empty() && matches!(text(r, "proto"), "" | "all");
+    let rules: Vec<&Value> = items(zones, "rules").iter().filter(|r| r["enabled"] == true && r["src"] == src && r["dest"] == dest && !text(r, "id").starts_with("rustylab_pause_")).collect();
+    // a rule about one device or address says nothing about the whole zone
+    let all_ports = |r: &&&Value| r["narrow"] != true && text(r, "port").is_empty() && matches!(text(r, "proto"), "" | "all");
     let accept = |r: &&Value| text(r, "action") == "ACCEPT";
     if rules.iter().filter(|r| all_ports(r)).any(|r| !accept(r)) { return Cell::Blocked; }
     let exceptions = rules.iter().any(|r| accept(r) != open);
@@ -278,6 +279,8 @@ mod tests {
         assert_eq!(cell(&z, "lan", "wan"), Cell::Allowed);
         assert_eq!(cell(&z, "iot", "lan"), Cell::Limited);
         assert_eq!(cell(&z, "wan", "lan"), Cell::Blocked);
+        let one = json!({"forwardings": [["lan", "wan"]], "rules": [{"id": "rustylab_pause_1", "enabled": true, "src": "lan", "dest": "wan", "action": "REJECT", "narrow": true}]});
+        assert_eq!(cell(&one, "lan", "wan"), Cell::Allowed);
         assert_eq!(describe(&json!({"down": 20, "week": [3, 0, 0, 0, 0, 0, 0]})), "Download 20 Mbps · Offline 2 hours a week");
     }
 }

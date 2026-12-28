@@ -27,12 +27,29 @@ pub fn show(ui: &mut Ui, sim: &mut Sim, st: &mut State, tab: usize) {
             None => muted(ui, "Loading…"),
         });
     };
-    let all: &[Value] = v["clients"].as_array().map(Vec::as_slice).unwrap_or(&[]);
-    // the sample home remembers the place, the agent's devices are named by address
-    let open = st.cl_sel.and_then(|i| sim.devices.get(i)).map(|d| d.mac.to_uppercase()).or_else(|| st.route_client.clone());
+    let mut all: Vec<Value> = v["clients"].as_array().cloned().unwrap_or_default();
+    if !st.sample {
+        counters(sim, st, &mut all);
+    }
+    let all = &all[..];
+    // the sample home remembers the place, the router's devices are named only by address
+    let open = st.cl_sel.filter(|_| st.sample).and_then(|i| sim.devices.get(i)).map(|d| d.mac.to_uppercase()).or_else(|| st.route_client.clone());
     match open.and_then(|m| all.iter().find(|c| c["mac"] == m.as_str())) {
         Some(c) => detail(ui, sim, st, c, &status),
         None => list(ui, sim, st, all, &status),
+    }
+}
+
+/// The speeds and byte counts the router's access points tell (the window app reads them).
+fn counters(sim: &Sim, st: &State, all: &mut [Value]) {
+    let snap = sim.real.as_ref().map(|r| &r.snap);
+    let fresh = st.rt.as_ref().is_some_and(|(_, l)| l.error.is_none());
+    for c in all {
+        let Some((_, s)) = super::router_devices::station(snap, c["mac"].as_str().unwrap_or("")) else { continue };
+        let (up, down) = super::router_devices::now(s, fresh);
+        c["up_mbps"] = up.into();
+        c["down_mbps"] = down.into();
+        c["total_gb"] = s.rx_bytes.zip(s.tx_bytes).map(|(a, b)| a.saturating_add(b) as f64 / 1.0e9).into();
     }
 }
 
@@ -42,7 +59,7 @@ fn text<'a>(c: &'a Value, k: &str) -> &'a str {
 
 fn uplink(c: &Value) -> String {
     let w = &c["wifi"];
-    if w.is_null() { return "—".into(); }
+    if w.is_null() { return c["port"].as_u64().map_or_else(|| "—".into(), |n| trf("Port {}", &[&n.to_string()])); }
     [text(w, "ssid"), text(w, "band")].iter().filter(|s| !s.is_empty()).cloned().collect::<Vec<_>>().join(" · ")
 }
 
@@ -55,16 +72,25 @@ fn restricted(status: &Value, c: &Value) -> bool {
 }
 
 fn open(sim: &Sim, st: &mut State, mac: &str) {
-    st.cl_sel = sim.devices.iter().position(|d| d.mac.eq_ignore_ascii_case(mac));
+    st.cl_sel = sim.devices.iter().position(|d| d.mac.eq_ignore_ascii_case(mac)).filter(|_| st.sample);
     st.route_client = st.cl_sel.is_none().then(|| mac.to_string());
+}
+
+/// The Wi-Fi bands that have devices, a filter each.
+fn bands(all: &[Value]) -> Vec<&str> {
+    let mut found: Vec<&str> = all.iter().filter_map(|c| c["wifi"]["band"].as_str()).collect();
+    found.sort_unstable();
+    found.dedup();
+    found
 }
 
 /// Those that pass the filter and the search, in the chosen order.
 fn chosen<'a>(all: &'a [Value], status: &Value, filter: usize, query: &str, sort: usize) -> Vec<&'a Value> {
     let q = query.trim().to_lowercase();
+    let on_band = bands(all);
     let mut list: Vec<&Value> = all
         .iter()
-        .filter(|c| match filter { 1 => c["online"] == true, 2 => c["online"] == true && c["wifi"].is_null(), 3 => restricted(status, c), _ => true })
+        .filter(|c| match filter { 0 => true, 1 => c["online"] == true, 2 => c["online"] == true && c["wifi"].is_null(), 3 => restricted(status, c), n => on_band.get(n - 4).is_some_and(|b| c["wifi"]["band"] == *b) })
         .filter(|c| q.is_empty() || ["name", "ip", "mac", "hostname"].iter().any(|k| text(c, k).to_lowercase().contains(&q)))
         .collect();
     let number = |c: &Value| match sort { 0 => c["total_gb"].as_f64(), _ => rates(c).map(|r| (r.0 + r.1) as f64) };
@@ -87,7 +113,9 @@ fn list(ui: &mut Ui, sim: &mut Sim, st: &mut State, all: &[Value], status: &Valu
             });
         });
         ui.add_space(10.0);
-        tabs(ui, &mut st.cl_filter, &["All", "Online", "Wired", "Controlled"]);
+        let labels: Vec<&str> = ["All", "Online", "Wired", "Controlled"].into_iter().chain(bands(all)).collect();
+        st.cl_filter = st.cl_filter.min(labels.len() - 1);
+        tabs(ui, &mut st.cl_filter, &labels);
         control::error_line(ui, st);
         ui.add_space(14.0);
         let shown = chosen(all, status, st.cl_filter, &st.cl_query, st.control.sort);
@@ -97,7 +125,7 @@ fn list(ui: &mut Ui, sim: &mut Sim, st: &mut State, all: &[Value], status: &Valu
         }
         let width = ui.available_width() - 24.0;
         let wide = width > 700.0;
-        let shares: &[(&str, f32)] = if wide { &[("Device", 0.28), ("IP address", 0.14), ("Access", 0.18), ("Signal", 0.09), ("Live rate", 0.21), ("24h traffic", 0.10)] } else { &[("Device", 0.62), ("IP address", 0.38)] };
+        let shares: &[(&str, f32)] = if wide { &[("Device", 0.28), ("IP address", 0.14), ("Access", 0.18), ("Signal", 0.09), ("Live rate", 0.21), (if st.sample { "24h traffic" } else { "Since it joined" }, 0.10)] } else { &[("Device", 0.62), ("IP address", 0.38)] };
         let columns: Vec<(&str, f32)> = shares.iter().map(|(n, s)| (*n, s * width)).collect();
         let widths: Vec<f32> = columns.iter().map(|c| c.1).collect();
         table_header(ui, &columns);
@@ -216,7 +244,7 @@ fn detail(ui: &mut Ui, sim: &mut Sim, st: &mut State, c: &Value, status: &Value)
                     control::question(st, "Static IP", trf("Give {} the address {}?", &[&name, &to]), "Save", "/api/clients/static", json!({"mac": mac, "ip": to, "name": host}), "config.apply", &mac);
                 }
                 if c["static_ip"].is_string() && link(ui, "Remove").clicked() {
-                    control::send(sim, st, "/api/clients/static", json!({"mac": mac, "ip": ""}));
+                    control::question(st, "Static IP", trf("Remove the fixed address of {}?", &[&name]), "Remove", "/api/clients/static", json!({"mac": mac, "ip": ""}), "config.apply", &mac);
                 }
                 if button(ui, "Speed limit and schedule", false).clicked() {
                     let policy = control::of(status, &mac).map_or(Value::Null, |d| d["policy"].clone());

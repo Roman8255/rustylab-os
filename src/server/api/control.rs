@@ -40,6 +40,8 @@ pub(super) struct State {
 struct Applied {
     key: String,
     error: Option<String>,
+    /// Who is paused, so that running connections are cut once.
+    paused: BTreeSet<String>,
 }
 
 /// The moment, as the reconciler sees it.
@@ -196,7 +198,8 @@ pub(super) fn reconcile(sh: &Shared, at: Now) -> Result<(), String> {
     let want = plan(&wishes, at);
     let key = want.key(at.epoch);
     let there = || h.runner.run_limited("nft", &["list", "table", "inet", TABLE], ASK, 64 << 10).is_ok();
-    let lost = !(want.paused.is_empty() && want.up.is_empty()) && !there();
+    let queued = || h.runner.run_limited("tc", &["qdisc", "show", "dev", &h.lan], ASK, 64 << 10).is_ok_and(|s| s.contains("qdisc htb 6a10:"));
+    let lost = (!(want.paused.is_empty() && want.up.is_empty()) && !there()) || (!want.down.is_empty() && !queued());
     if applied.error.is_none() && applied.key == key && !lost {
         return Ok(());
     }
@@ -209,6 +212,13 @@ pub(super) fn reconcile(sh: &Shared, at: Now) -> Result<(), String> {
     let result = run_file(h, "rustylab-ctl.nft", &script(&want, &h.lan), "nft", "-f").and_then(|()| shape(h, &want.down));
     applied.error = result.clone().err();
     applied.key = key;
+    if result.is_ok() {
+        // running connections would go on, also with flow offloading
+        for mac in want.paused.keys().filter(|m| !applied.paused.contains(*m)) {
+            let _ = h.cut_connections(mac);
+        }
+        applied.paused = want.paused.keys().cloned().collect();
+    }
     result
 }
 
@@ -279,20 +289,29 @@ fn may_restrict(sh: &Shared, mac: &str, from: IpAddr) -> Result<(), String> {
     Ok(())
 }
 
+/// Devices with a pause rule in the firewall (`/api/pause`).
+fn paused_by_rule(sh: &Shared) -> Vec<String> {
+    let rules = sh.host.runner.run("uci", &["show", "firewall"]).unwrap_or_default();
+    crate::server::host::parse_uci_paused(&rules).iter().map(|m| m.to_uppercase()).collect()
+}
+
 fn device(sh: &Shared, body: &Value, from: IpAddr) -> Result<(), String> {
     let mac = mac_of(body)?;
     match body["action"].as_str() {
         Some("release") => {
             // the rule of the pause button on the router's own list goes too
-            let rules = sh.host.runner.run("uci", &["show", "firewall"]).unwrap_or_default();
-            if crate::server::host::parse_uci_paused(&rules).iter().any(|m| m.eq_ignore_ascii_case(&mac)) {
+            let by_rule = paused_by_rule(sh).contains(&mac);
+            if by_rule {
                 sh.host.set_paused(&mac, false)?;
             }
             change(sh, |w, _| {
-                table(w, "paused").remove(&mac);
-                table(w, "lifted").remove(&mac);
-                if let Some(p) = table(w, "policies").get_mut(&mac) {
-                    p["enabled"] = false.into();
+                let paused = table(w, "paused").remove(&mac).is_some();
+                let lifted = table(w, "lifted").remove(&mac).is_some();
+                // ending a pause keeps the saved limits; without one, the limits are what is restored
+                if !paused && !lifted && !by_rule {
+                    if let Some(p) = table(w, "policies").get_mut(&mac) {
+                        p["enabled"] = false.into();
+                    }
                 }
                 Ok(())
             })
@@ -312,19 +331,24 @@ fn device(sh: &Shared, body: &Value, from: IpAddr) -> Result<(), String> {
                 room(paused, &mac)?;
                 paused.insert(mac.clone(), (if seconds == 0 { 0 } else { at + seconds }).into());
                 Ok(())
-            })?;
-            // running connections would go on
-            if let Some((ip, _)) = neigh(sh).remove(&mac) {
-                let _ = sh.host.runner.run("conntrack", &["-D", "-s", &ip]);
-            }
-            Ok(())
+            })
         }
-        Some("allow") => change(sh, |w, at| {
-            let lifted = table(w, "lifted");
-            room(lifted, &mac)?;
-            lifted.insert(mac.clone(), (at + EMERGENCY_S).into());
-            Ok(())
-        }),
+        Some("allow") => {
+            // a firewall rule would go on blocking: it becomes a pause of ours, lifted for an hour
+            let by_rule = paused_by_rule(sh).contains(&mac);
+            if by_rule {
+                sh.host.set_paused(&mac, false)?;
+            }
+            change(sh, |w, at| {
+                if by_rule {
+                    table(w, "paused").insert(mac.clone(), 0.into());
+                }
+                let lifted = table(w, "lifted");
+                room(lifted, &mac)?;
+                lifted.insert(mac.clone(), (at + EMERGENCY_S).into());
+                Ok(())
+            })
+        }
         _ => Err("unknown action".into()),
     }
 }
@@ -411,6 +435,9 @@ pub(super) fn post(sh: &Arc<Shared>, path: &str, body: &Value, from: IpAddr) -> 
         "/api/control/policy" => policy(sh, body, from),
         "/api/control/trust" => trust(sh, body),
         "/api/control/clear" => super::safety::confirmed(sh, body, "client.clear", "all", from).and_then(|()| {
+            for mac in paused_by_rule(sh) {
+                sh.host.set_paused(&mac, false)?;
+            }
             change(sh, |w, _| {
                 w.remove("paused");
                 w.remove("lifted");
@@ -482,6 +509,25 @@ mod tests {
         // nft is missing: refused, and nothing looks paused
         assert_eq!(confirmed(addr, MAC, pause.clone()).0, 400);
         assert_eq!(get_json(addr, "/api/control/status")["devices"], json!([]));
+    }
+
+    #[test]
+    fn a_pause_and_a_limit_reach_the_kernel_and_go_away_again() {
+        let fake = router();
+        let (addr, sh) = fake.serve("ctl-works");
+        put(&sh, ARMED, "");
+        let file = |n: &str| sh.host.root.join("tmp").join(n).to_string_lossy().into_owned();
+        let fake = fake.on(&format!("nft -f {}", file("rustylab-ctl.nft")), "").on(&format!("tc -batch {}", file("rustylab-ctl.tc")), "").on("tc qdisc show dev br-lan", "qdisc noqueue 0: root refcnt 2\n");
+        assert_eq!(confirmed(addr, MAC, json!({"action": "pause", "duration": "15m"})).0, 200);
+        let v = get_json(addr, "/api/control/status");
+        assert_eq!((&v["devices"][0]["paused"], &v["devices"][0]["remaining"]), (&json!(true), &json!(900)));
+        assert_eq!(post(addr, "/api/control/device", json!({"mac": MAC, "action": "release"})).0, 200);
+        assert_eq!(get_json(addr, "/api/control/status")["devices"], json!([]));
+        let (_, t) = post(addr, "/api/confirm", json!({"op": "client.restrict", "target": MAC}));
+        std::thread::sleep(Duration::from_millis(450));
+        let (code, v) = post(addr, "/api/control/policy", json!({"mac": MAC, "down": 20, "up": 0, "week": [0, 0, 0, 0, 0, 0, 0], "enabled": true, "token": t["token"]}));
+        assert_eq!(code, 200, "{v}");
+        assert_eq!(fake.ran("tc -batch"), 1);
     }
 
     #[test]
