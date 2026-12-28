@@ -95,6 +95,14 @@ fn router_card(ui: &mut Ui, st: &mut State) {
             }
         }
     });
+    // the agent has its own password; a browser is already signed in to it
+    if !st.web && kind.is_none() && !auto {
+        ui.add_space(4.0);
+        egui::Grid::new("agent-fields").num_columns(2).spacing([14.0, 8.0]).show(ui, |ui| {
+            hinted(ui, "Router agent", &mut st.agent_url, false, "http://192.168.1.1:4180");
+            field(ui, "Agent password", &mut st.agent_pass, true);
+        });
+    }
     ui.add_space(4.0);
     if st.keychain && !auto && kind != Some(Kind::Upnp) {
         ui.checkbox(&mut st.remember, crate::i18n::tr("Remember password"));

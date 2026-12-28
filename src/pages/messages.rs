@@ -17,6 +17,7 @@ const TEMPLATES: &[&str] = &[
     "{} exited with {}",
     "{} did not finish in time",
     "the agent refused the password",
+    "the agent is too old for this page",
     "the agent answered HTTP {}",
     "too many wrong passwords, try again in {} s",
     "this request comes from another web page",
