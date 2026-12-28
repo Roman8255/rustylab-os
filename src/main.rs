@@ -18,6 +18,7 @@ macro_rules! native {
 mod clock;
 mod connect;
 mod openwrt;
+mod route;
 mod speedtest;
 mod traffic;
 // also in tests, where it is checked against the agent

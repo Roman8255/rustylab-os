@@ -99,6 +99,10 @@ pub struct State {
     pub cl_filter: usize,
     pub cl_query: String,
     pub cl_sel: Option<usize>,
+    /// The device an address asked for, until the router has named it.
+    pub route_client: Option<String>,
+    /// The device the policy or timeline page is about (`?mac=`).
+    pub route_mac: Option<String>,
     pub proxy_chart: usize,
     pub dk_sel: usize,
     pub dr_path: Vec<&'static str>,
@@ -163,7 +167,7 @@ impl Default for State {
         State {
             module: Module::Overview, tab: [0; 13], dark: false, theme_pref: 1, live: true,
             search_open: false, search: String::new(), search_sel: 0, settings_focus: None, lang: 0, ov_wan: 0, ov_band: 0, cl_filter: 0, cl_query: String::new(),
-            cl_sel: None, proxy_chart: 0, dk_sel: 0, dr_path: vec![], speed: SpeedPhase::Idle, speed_where: 0,
+            cl_sel: None, route_client: None, route_mac: None, proxy_chart: 0, dk_sel: 0, dr_path: vec![], speed: SpeedPhase::Idle, speed_where: 0,
             speed_start: false, speed_trace: Default::default(), remember: true, reconnect: false, keychain: false, speed_note: None, toast: None, confirm: None, tl_pos: 1.0,
             zone: [[true, true, true, true], [false, true, true, true], [false, false, true, true], [false, false, false, true]],
             notify: [true, true, false], gw_name: String::new(), hostname: String::new(),
@@ -180,6 +184,30 @@ impl State {
     pub fn go(&mut self, m: Module, tab: usize) {
         self.module = m;
         self.tab[m.idx()] = tab;
+    }
+    /// The address of what is shown (`route.rs`).
+    pub fn route(&self, devices: &[sim::Device]) -> route::Route {
+        let client = (self.module == Module::Clients).then(|| self.cl_sel.and_then(|i| devices.get(i)).map(|d| d.mac.to_ascii_uppercase()).or_else(|| self.route_client.clone())).flatten();
+        let mac = matches!(self.module, Module::Policy | Module::Timeline).then(|| self.route_mac.clone()).flatten();
+        route::Route { page: self.module.idx(), tab: self.tab[self.module.idx()], client, mac }
+    }
+    /// Shows what an address names. A tab the window app has not drawn yet gives the first one.
+    pub fn open(&mut self, to: &route::Route) {
+        let Some(&module) = Module::ALL.get(to.page) else { return };
+        self.go(module, if to.tab < module.tabs().len() { to.tab } else { 0 });
+        self.cl_sel = None;
+        self.route_client = to.client.clone();
+        self.route_mac = to.mac.clone();
+        self.search_open = false;
+    }
+    /// The device asked for by address is opened once it is known; leaving the page forgets it.
+    pub fn find_route_client(&mut self, devices: &[sim::Device]) {
+        if self.module != Module::Clients { self.route_client = None; }
+        let Some(mac) = &self.route_client else { return };
+        if let Some(i) = devices.iter().position(|d| d.mac.eq_ignore_ascii_case(mac)) {
+            self.cl_sel = Some(i);
+            self.route_client = None;
+        }
     }
     /// Name shown for the gateway: the user's, else the router's own.
     pub fn title(&self) -> &str {
@@ -323,6 +351,8 @@ struct App {
     /// `None`: nothing is remembered (screenshots, tests).
     store: Option<settings::Store>,
     memory: keychain::Memory,
+    #[cfg(target_arch = "wasm32")]
+    address: webapp::address::Address,
 }
 
 impl App {
@@ -376,6 +406,8 @@ impl App {
             other: None,
             #[cfg(not(target_arch = "wasm32"))]
             detecting: None,
+            #[cfg(target_arch = "wasm32")]
+            address: Default::default(),
         }
     }
 
@@ -836,6 +868,8 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = &ui.ctx().clone();
         self.frame += 1;
+        #[cfg(target_arch = "wasm32")]
+        if let Some(to) = self.address.read(ctx) { self.st.open(&to); }
         pages::router::leave_empty_page(&self.sim, &mut self.st);
         // with sample data on, everything drawn below sees only the made-up home
         let sample = self.st.sample;
@@ -846,12 +880,15 @@ impl eframe::App for App {
         egui::Panel::top("top").exact_size(56.0).frame(plain).show(ui, |ui| self.top_bar(ui));
         let rail_w = ctx.animate_value_with_time(egui::Id::unique("rail_w"), if self.st.rail_open { 232.0 } else { 58.0 }, 0.14);
         egui::Panel::left("rail").exact_size(rail_w).resizable(false).frame(plain).show(ui, |ui| Self::rail(ui, &self.sim, &mut self.st));
+        self.st.find_route_client(&self.sim.devices);
         egui::CentralPanel::default().frame(plain).show(ui, |ui| {
             pages::show(ui, &mut self.sim, &mut self.st);
         });
         search::handle_shortcut(ctx, &mut self.st);
         search::show(ctx, &mut self.sim, &mut self.st);
         self.overlays(ctx);
+        #[cfg(target_arch = "wasm32")]
+        self.address.write(&self.st.route(&self.sim.devices));
         if sample {
             std::mem::swap(&mut self.sim, &mut self.sample_sim);
             // nothing done on made-up devices may reach the router
@@ -973,6 +1010,36 @@ mod tests {
         let st = run(&["app"]).ok().unwrap();
         assert!(st.module == Module::Overview && !st.dark);
         for bad in [&["--page", "nope"][..], &["--page"], &["--tab", "0"], &["--page", "topology", "--tab", "3"]] { assert!(run(bad).is_err()); }
+    }
+
+    /// The bar at the top and the address say the same, both ways.
+    #[test]
+    fn a_page_and_its_address_agree() {
+        let devices = Sim::new().devices;
+        let mac = devices[2].mac.to_ascii_uppercase();
+        let mut st = State::default();
+        for m in Module::ALL {
+            assert_eq!(route::PAGES[m.idx()].0, format!("{m:?}").to_lowercase(), "the two lists are in the same order");
+            assert!(m.tabs().len() <= route::PAGES[m.idx()].1.len(), "{m:?} has a tab without an address");
+            for tab in 0..m.tabs().len() {
+                st.go(m, tab);
+                let url = route::build(&st.route(&devices));
+                let mut other = State::default();
+                let (path, query) = url.split_once('?').unwrap_or((&url, ""));
+                other.open(&route::parse(path, query).unwrap());
+                assert_eq!((other.module, other.tab[m.idx()]), (m, tab), "{url}");
+            }
+        }
+        // a device named by an address is opened when the router has told about it
+        st.open(&route::parse("/clients", &format!("client={mac}")).unwrap());
+        st.find_route_client(&[]);
+        assert_eq!((st.cl_sel, route::build(&st.route(&[]))), (None, format!("/clients?client={mac}")));
+        st.find_route_client(&devices);
+        assert_eq!((st.cl_sel, st.route_client.as_deref()), (Some(2), None));
+        assert_eq!(route::build(&st.route(&devices)), format!("/clients?client={mac}"));
+        // and a tab that is not drawn yet shows the first one
+        st.open(&route::parse("/drive", "tab=samba").unwrap());
+        assert_eq!(st.tab[Module::Drive.idx()], 0);
     }
 
     /// Draws every page once without a window to make sure none of them panics.
