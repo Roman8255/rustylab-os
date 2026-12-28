@@ -31,6 +31,27 @@ pub fn time_of_day(t: SystemTime) -> Option<(u32, u32, u32)> {
     Some((tm.tm_hour as u32, tm.tm_min as u32, tm.tm_sec as u32))
 }
 
+/// (year, month, day, hour, minute) of `secs` since 1970 on the same clock.
+#[cfg(all(feature = "gui", target_arch = "wasm32"))]
+pub fn date_of(secs: i64) -> Option<(i32, u32, u32, u32, u32)> {
+    let d = js_sys::Date::new(&(secs as f64 * 1000.0).into());
+    Some((d.get_full_year() as i32, d.get_month() + 1, d.get_date(), d.get_hours(), d.get_minutes()))
+}
+#[cfg(all(feature = "gui", not(target_arch = "wasm32")))]
+pub fn date_of(secs: i64) -> Option<(i32, u32, u32, u32, u32)> {
+    let secs = secs as libc::time_t;
+    // SAFETY: as in `time_of_day`
+    let tm = unsafe {
+        let mut tm: libc::tm = std::mem::zeroed();
+        #[cfg(unix)]
+        let ok = !libc::localtime_r(&secs, &mut tm).is_null();
+        #[cfg(windows)]
+        let ok = libc::localtime_s(&mut tm, &secs) == 0;
+        ok.then_some(tm)?
+    };
+    Some((tm.tm_year + 1900, tm.tm_mon as u32 + 1, tm.tm_mday as u32, tm.tm_hour as u32, tm.tm_min as u32))
+}
+
 /// Puts readings on our clock at the distance they had on the clock of the machine that took them.
 /// The way here takes longer for one than for the next, and a browser may draw late; a speed made
 /// from the times of arrival would jump although the traffic is steady.

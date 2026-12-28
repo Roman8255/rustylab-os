@@ -10,9 +10,17 @@
 pub(super) mod autopilot;
 mod clients;
 mod control;
-pub(super) mod docker;
 pub(super) mod proxy;
 mod proxy_traffic;
+#[cfg(unix)]
+mod dirfd;
+#[cfg(unix)]
+mod disks;
+pub(super) mod docker;
+#[cfg(unix)]
+mod drive;
+#[cfg(all(test, unix))]
+mod drive_tests;
 mod network;
 mod safety;
 mod system;
@@ -41,6 +49,10 @@ pub(super) struct State {
     network: network::State,
     proxy: proxy::State,
     system: system::State,
+    #[cfg(unix)]
+    drive: drive::State,
+    #[cfg(unix)]
+    disks: disks::State,
     /// One-time confirmation tokens, see `server::safety`.
     pub(super) tokens: super::safety::Tokens,
     conntrack: Cache<Option<String>>,
@@ -82,14 +94,38 @@ pub(super) fn conntrack(sh: &Shared) -> Option<String> {
 }
 
 pub(super) fn get(sh: &Arc<Shared>, path: &str, query: &str) -> Option<Answer> {
+    #[cfg(unix)]
+    if let Some(a) = drive::get(sh, path, query).or_else(|| disks::get(sh, path, query)) {
+        return Some(a);
+    }
     network::get(sh, path).or_else(|| system::get(sh, path, query)).or_else(|| safety::get(sh, path)).or_else(|| docker::get(sh, path, query)).or_else(|| proxy::get(sh, path, query)).or_else(|| autopilot::get(sh, path))
         .or_else(|| clients::get(sh, path)).or_else(|| control::get(sh, path)).or_else(|| zones::get(sh, path))
 }
 
 /// `from`: who asks, for `server::safety::Tokens::consume`.
 pub(super) fn post(sh: &Arc<Shared>, path: &str, body: &Value, from: std::net::IpAddr) -> Option<Result<(), String>> {
+    #[cfg(unix)]
+    if let Some(a) = drive::post(sh, path, body, from).or_else(|| disks::post(sh, path, body, from)) {
+        return Some(a);
+    }
     system::post(sh, path, body).or_else(|| safety::post(sh, path, body)).or_else(|| docker::post(sh, path, body, from)).or_else(|| proxy::post(sh, path, body, from)).or_else(|| autopilot::post(sh, path, body, from))
         .or_else(|| clients::post(sh, path, body, from)).or_else(|| control::post(sh, path, body, from)).or_else(|| zones::post(sh, path, body, from))
+}
+
+#[cfg(unix)]
+pub(in crate::server) use disks::watch as watch_disks;
+#[cfg(unix)]
+pub(in crate::server) use drive::{download, upload};
+
+#[cfg(not(unix))]
+pub(super) fn watch_disks(_: &Shared) {}
+#[cfg(not(unix))]
+pub(super) fn download(_: &Shared, stream: &std::net::TcpStream, _: &str, _: Option<&str>, _: bool) {
+    super::http::respond(stream, 404, "text/plain", b"not found", "")
+}
+#[cfg(not(unix))]
+pub(super) fn upload(_: &Shared, _: &str, _: &mut dyn std::io::Read, _: u64) -> Result<(), (u16, String)> {
+    Err((404, "unknown request".into()))
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
