@@ -64,8 +64,11 @@ pub fn show(ui: &mut Ui, sim: &mut Sim, st: &mut State) {
     super::body(ui, |ui| {
         ui.vertical_centered(|ui| {
             let running = matches!(st.speed, SpeedPhase::Running { .. });
-            ui.add_enabled_ui(!running, |ui| seg(ui, &mut st.speed_where, &SPEED_WHERE, false));
-            ui.add_space(8.0);
+            // a browser cannot measure by itself, so there is nothing to choose
+            if !st.web {
+                ui.add_enabled_ui(!running, |ui| seg(ui, &mut st.speed_where, &SPEED_WHERE, false));
+                ui.add_space(8.0);
+            }
             let other = !st.sample && matches!(st.rt, Some((Some(_), _)));
             muted(ui, match (st.speed_where, sim.real.is_some()) {
                 (0, _) if other => "The connected router cannot run the test, so this computer does.",
@@ -138,7 +141,7 @@ pub fn show(ui: &mut Ui, sim: &mut Sim, st: &mut State) {
                 ui.label(rt(match place { Some(n) => trf("Measured on the router {}", &[n]), None => tr("Measured from this computer") }, 13.0, p.ink2));
                 if let Some(e) = &report.problem { ui.label(rt(trf("Not everything could be measured: {}", &[e]), 12.5, p.ink3)); }
             }
-            if let SpeedPhase::Failed(e) = &st.speed { ui.label(rt(e, 13.0, p.bad)); }
+            if let SpeedPhase::Failed(e) = &st.speed { ui.label(raw(super::messages::error(e), 13.0, p.bad)); }
             if let Some(e) = &st.speed_note { ui.label(rt(trf("The router could not run the test: {}", &[&tr(e)]), 12.5, p.ink3)); }
             ui.add_space(12.0);
             muted(ui, "Contacts speed.cloudflare.com and uses the full line for about 15 seconds.");

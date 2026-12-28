@@ -1,5 +1,6 @@
 //! The agent's requests and answers. Nothing here needs a browser.
 use crate::openwrt::{Cmd, ContainerInfo, Lease, Snapshot};
+use crate::speedtest::{Event, Part, Report};
 use serde_json::{json, Value};
 
 /// `/api/snapshot`. `None`: this is not an answer of the agent.
@@ -56,9 +57,25 @@ pub fn request(cmd: &Cmd) -> Result<(&'static str, Value), String> {
         }
         Cmd::Pause { mac, pause } => Ok(("/api/pause", json!({"mac": mac, "pause": pause}))),
         Cmd::Docker { name, action } => Ok(("/api/docker", json!({"name": name, "action": action}))),
-        // its progress is not followed yet
-        Cmd::SpeedTest => Err("not available on this router".into()),
+        // how it goes is asked of `/api/status`, see `speed`
+        Cmd::SpeedTest => Ok(("/api/speedtest", json!({}))),
     }
+}
+
+/// How a started speed test is doing, from `/api/status`. `None`: this is not such an answer.
+pub fn speed(status: &Value) -> Option<Event> {
+    let s = status.get("speedtest")?.as_object()?;
+    let number = |v: &Value| v.as_f64().map(|n| n as f32);
+    if let Some(now) = s.get("running").filter(|v| !v.is_null()) {
+        return Some(Event::Progress(Part::parse(now["part"].as_str()?)?, number(&now["mbps"])));
+    }
+    if let Some(r) = s.get("result").filter(|v| !v.is_null()) {
+        let report = Report { latency_ms: number(&r["latency_ms"]), down_mbps: number(&r["down_mbps"]), up_mbps: number(&r["up_mbps"]), problem: r["problem"].as_str().map(String::from) };
+        return Some(Event::Done(Ok(report)));
+    }
+    // neither running nor over: the agent was started again meanwhile
+    let why = s.get("error").and_then(Value::as_str).unwrap_or("the speed test was lost");
+    Some(Event::Done(Err(why.into())))
 }
 
 /// Why the agent did not do it: its own words, else the number.
@@ -100,6 +117,20 @@ mod tests {
         assert_eq!(st.cmds.len(), 5);
         let names: Vec<_> = st.cmds.iter().map(|c| request(c).unwrap().1["name"].as_str().unwrap().to_string()).collect();
         assert_eq!(names, ["reboot", "dns", "snapshot", "dhcp", "wan"]);
+    }
+
+    #[test]
+    fn a_speed_test_is_followed_as_the_agent_tells_it() {
+        assert_eq!(request(&Cmd::SpeedTest).unwrap().0, "/api/speedtest");
+        let at = |running: Value, result: Value, error: Value| speed(&json!({"speedtest": {"running": running, "result": result, "error": error}}));
+        let no = Value::Null;
+        assert_eq!(at(json!({"part": "latency", "mbps": null}), no.clone(), no.clone()), Some(Event::Progress(Part::Latency, None)));
+        assert_eq!(at(json!({"part": "upload", "mbps": 2.5}), no.clone(), no.clone()), Some(Event::Progress(Part::Upload, Some(2.5))));
+        let report = Report { latency_ms: Some(1.5), down_mbps: Some(90.0), up_mbps: None, problem: Some("upload: refused".into()) };
+        assert_eq!(at(no.clone(), report.json(), no.clone()), Some(Event::Done(Ok(report))));
+        assert_eq!(at(no.clone(), no.clone(), json!("cannot reach it")), Some(Event::Done(Err("cannot reach it".into()))));
+        assert_eq!(at(no.clone(), no.clone(), no.clone()), Some(Event::Done(Err("the speed test was lost".into()))));
+        assert_eq!((speed(&json!({"error": "x"})), speed(&json!({"speedtest": null}))), (None, None));
     }
 
     #[test]
