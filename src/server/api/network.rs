@@ -22,7 +22,7 @@ pub(super) struct State {
     ports: Cache<Value>,
     /// Byte counters of the reading before, for the speed of each port.
     counted: Mutex<Option<(Instant, HashMap<String, Counters>)>>,
-    wireless: Cache<Value>,
+    pub(super) wireless: Cache<Value>,
     pub(super) firewall: Cache<Value>,
     /// The window app's reading, when its counters were read, and whether one is under way.
     hardware: Mutex<Option<(Instant, Instant, Value)>>,
@@ -42,6 +42,11 @@ pub(super) fn get(sh: &Arc<Shared>, path: &str) -> Option<Answer> {
         _ => return None,
     };
     Some(Ok(Reply::json(v)))
+}
+
+/// The Wi-Fi as `/api/wireless` answers it, for the list of devices.
+pub(super) fn wireless_value(sh: &Shared) -> Value {
+    sh.api.network.wireless.get(|| wireless(&sh.host))
 }
 
 fn list<'a>(v: &'a Value, key: &str) -> &'a [Value] {
