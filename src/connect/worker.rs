@@ -1,10 +1,14 @@
 //! Polls one connector in the background and keeps the speed history. No window code here.
-use super::{Config, Connector, Kind, Status};
+use super::Status;
+use crate::clock::Instant;
 use std::collections::VecDeque;
-use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc};
-use std::time::{Duration, Instant};
+native! {
+    use super::{Config, Connector, Kind};
+    use std::panic::{catch_unwind, AssertUnwindSafe};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{mpsc, Arc};
+    use std::time::Duration;
+}
 
 /// Samples kept for the chart.
 pub const HISTORY: usize = 240;
@@ -24,7 +28,8 @@ pub struct Live {
 /// A counter that went down has wrapped or was reset, so the speed is unknown.
 fn mbps(before: Option<u64>, now: Option<u64>, seconds: f32) -> Option<f32> {
     let bytes = now?.checked_sub(before?)?;
-    (seconds > 0.2).then(|| bytes as f32 * 8.0 / seconds / 1.0e6)
+    // after a long silence an average would pass for the speed now
+    (seconds > 0.2 && seconds <= 20.0).then(|| bytes as f32 * 8.0 / seconds / 1.0e6)
 }
 
 impl Live {
@@ -62,6 +67,7 @@ impl Live {
     }
 }
 
+native! {
 /// How often each kind is asked. The two that log in are asked less often.
 pub fn interval(kind: Kind) -> Duration {
     Duration::from_secs(match kind {
@@ -123,6 +129,8 @@ impl Drop for Worker {
         self.stop.store(true, Ordering::Relaxed);
     }
 }
+
+} // native
 
 #[cfg(test)]
 mod tests {

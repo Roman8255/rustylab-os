@@ -21,8 +21,11 @@ use egui::{vec2, Align, Color32, Layout, RichText, TextEdit, Ui};
 use packets::packets;
 use stats::statistics;
 use std::collections::{HashSet, VecDeque};
-use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv6Addr};
+use std::sync::mpsc;
+native! {
+    use std::io::{Read, Write};
+}
 
 /// How much sample traffic is already there when the page is first opened.
 const SAMPLE_BACKLOG_US: u64 = 30_000_000;
@@ -34,6 +37,9 @@ const ROW_H: f32 = 22.0;
 /// Limits of what waits while the app is paused: as much as the store itself keeps.
 const HELD_PACKETS: usize = 5000;
 const HELD_BYTES: usize = 8 << 20;
+/// The name a browser saves the packets under, as the agent's own download is called.
+#[cfg(target_arch = "wasm32")]
+const DOWNLOAD: &str = "rustylab.pcap";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 enum Source {
@@ -90,6 +96,8 @@ pub struct TrafficState {
     preset_value: String,
     open_path: String,
     save_path: String,
+    /// A file the browser is reading: its name and bytes.
+    picked: Option<mpsc::Receiver<(String, Result<Vec<u8>, String>)>>,
     note: Option<Note>,
     filter_text: String,
     applied_text: String,
@@ -108,6 +116,8 @@ pub struct TrafficState {
     scroll_y: f32,
     at_end: bool,
     jump: bool,
+    /// Scroll the list to its beginning: a file has just been opened.
+    to_top: bool,
     /// Scroll the list to the selected packet.
     reveal: bool,
     /// The connection shown as a stream, in place of one of the tabs.
@@ -157,6 +167,15 @@ fn default_agent_url(router: &str) -> String {
     format!("http://{}:4180", if host.is_empty() { "192.168.1.1" } else { host })
 }
 
+/// The packets of a capture file, or the reason why there are none, already translated.
+fn parse_file(data: &[u8]) -> Result<Vec<RawPacket>, String> {
+    if data.len() as u64 > FILE_BYTES {
+        return Err(tr("The file is larger than 64 MB."));
+    }
+    pcap::from_bytes(data, FILE_PACKETS).map_err(|e| tr(&e))
+}
+
+native! {
 fn expand_home(path: &str) -> std::path::PathBuf {
     match (path.strip_prefix("~/"), std::env::var_os("HOME")) {
         (Some(rest), Some(home)) => std::path::Path::new(&home).join(rest),
@@ -172,11 +191,9 @@ fn read_file(path: &std::path::Path) -> Result<Vec<RawPacket>, String> {
     }
     let mut data = Vec::new();
     std::fs::File::open(path).map_err(|e| e.to_string())?.take(FILE_BYTES + 1).read_to_end(&mut data).map_err(|e| e.to_string())?;
-    if data.len() as u64 > FILE_BYTES {
-        return Err(tr("The file is larger than 64 MB."));
-    }
-    pcap::from_bytes(&data, FILE_PACKETS).map_err(|e| tr(&e))
+    parse_file(&data)
 }
+} // native
 
 impl TrafficState {
     /// Forget all packets and everything derived from them.
@@ -195,6 +212,8 @@ impl TrafficState {
         self.flow_cache = None;
         self.expanded.clear();
         self.jump = true;
+        // a file still being read must not arrive on top of what comes next
+        self.picked = None;
     }
 
     fn set_source(&mut self, s: Source) {
@@ -241,6 +260,11 @@ impl TrafficState {
             Source::Sample if !sample => self.set_source(Source::Agent),
             Source::Agent if sample => self.set_source(Source::Sample),
             _ => {}
+        }
+        if let Some((name, data)) = self.picked.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.picked = None;
+            let result = data.map_err(|e| tr(&e)).and_then(|d| parse_file(&d));
+            self.opened(name, result);
         }
         if self.source == Source::Sample {
             let now = (sim.time.max(0.0) * 1e6) as u64;
@@ -299,6 +323,30 @@ impl TrafficState {
         }
     }
 
+    /// A file handed over by a drop or the browser's dialog. What is shown stays when it
+    /// cannot be read.
+    fn opened(&mut self, name: String, result: Result<Vec<RawPacket>, String>) {
+        if result.is_ok() {
+            self.set_source(Source::File);
+            self.open_path = name;
+        }
+        self.load(result);
+    }
+
+    /// Where the browser is to put a file the user handed over.
+    #[cfg(target_arch = "wasm32")]
+    fn reader(&mut self, ctx: egui::Context) -> impl FnOnce(web_sys::File) + 'static {
+        let (tx, rx) = mpsc::channel();
+        self.picked = Some(rx);
+        move |file| {
+            crate::webapp::files::read(file, FILE_BYTES, move |name, data| {
+                let _ = tx.send((name, data));
+                ctx.request_repaint();
+            });
+        }
+    }
+
+    native! {
     fn open_file(&mut self, path: &str) {
         let path = path.trim();
         if path.is_empty() {
@@ -309,15 +357,12 @@ impl TrafficState {
         self.load(result);
     }
 
-    /// A file dropped on the window. What is shown stays when it cannot be read.
+    /// A file dropped on the window.
     fn drop_file(&mut self, path: &std::path::Path) {
         let result = read_file(path);
-        if result.is_ok() {
-            self.set_source(Source::File);
-            self.open_path = path.display().to_string();
-        }
-        self.load(result);
+        self.opened(path.display().to_string(), result);
     }
+    } // native
 
     fn load(&mut self, result: Result<Vec<RawPacket>, String>) {
         match result {
@@ -336,6 +381,7 @@ impl TrafficState {
                 self.note = Some(Note { text, bad: false });
                 // a file is read from its beginning
                 self.jump = false;
+                self.to_top = true;
                 self.scroll_y = 0.0;
                 self.at_end = false;
             }
@@ -343,7 +389,23 @@ impl TrafficState {
         }
     }
 
+    /// Downloads the kept packets.
+    #[cfg(target_arch = "wasm32")]
+    fn save_file(&mut self) {
+        let n = self.store.packets().len();
+        self.note = Some(if n == 0 {
+            Note { text: tr("There are no packets to save."), bad: true }
+        } else {
+            let bytes = pcap::to_bytes(self.store.packets().iter().map(|p| &p.raw));
+            match crate::webapp::files::download(DOWNLOAD, "application/vnd.tcpdump.pcap", &bytes) {
+                Ok(()) => Note { text: trf("Downloading {} packets as {}", &[&n.to_string(), DOWNLOAD]), bad: false },
+                Err(e) => Note { text: trf("Could not save: {}", &[&tr(&e)]), bad: true },
+            }
+        });
+    }
+
     /// Writes the kept packets; an existing file is never overwritten.
+    #[cfg(not(target_arch = "wasm32"))]
     fn save_file(&mut self) {
         let path = self.save_path.trim().to_string();
         let n = self.store.packets().len();
@@ -366,6 +428,20 @@ impl TrafficState {
     fn offloading(&self, sim: &Sim) -> bool {
         let router = sim.real.as_ref().is_some_and(|r| r.snap.offload == Some(true));
         matches!(self.source, Source::Agent) && (router || self.link.offload)
+    }
+
+    /// Starts listening to the agent; in a browser the address and password are not used.
+    fn connect(&mut self, ctx: egui::Context, url: String) {
+        let remote = Remote::start(url, self.password.clone(), move || ctx.request_repaint());
+        self.link = Link { remote: Some(remote), ..Link::default() };
+    }
+
+    /// The table the tabs need was asked for and did not come. `web`: captured packets take its
+    /// place, so then nobody waits for it.
+    fn table_unread(&self, sim: &Sim, web: bool) -> bool {
+        self.source != Source::File
+            && !(web && !self.store.packets().is_empty())
+            && sim.real.as_ref().is_some_and(|r| r.snap.conntrack.is_none())
     }
 
     /// Sends a command to the connected agent; an earlier refusal is forgotten.
@@ -391,7 +467,8 @@ impl TrafficState {
     fn update_flows(&mut self, sim: &Sim) -> bool {
         // Packets captured by the agent carry host names, so they win over the kernel table.
         let captured = self.source == Source::Agent && !self.store.packets().is_empty();
-        let table = if self.source == Source::File || captured { None } else { kernel_table(sim) };
+        let wanted = self.source != Source::File && !captured;
+        let table = if wanted { kernel_table(sim) } else { None };
         let lan6 = match table {
             Some(_) => sim.real.as_ref().map(|r| r.snap.lan6.clone()).unwrap_or_default(),
             None => self.store.home_prefixes().to_vec(),
@@ -475,12 +552,25 @@ fn device_of(sim: &Sim, source: Source, ip: IpAddr) -> Option<&crate::sim::Devic
 pub fn show(ui: &mut Ui, sim: &mut Sim, st: &mut State, mut tab: usize) {
     let dropped = ui.ctx().input(|i| i.raw.dropped_files.first().cloned());
     if let Some(file) = dropped {
+        #[cfg(not(target_arch = "wasm32"))]
         st.traffic.drop_file(file.path());
+        #[cfg(target_arch = "wasm32")]
+        if let Some(f) = file.web_file() {
+            st.traffic.reader(ui.ctx().clone())(f.clone());
+        }
         // the outcome is told there
         tab = 0;
         st.tab[st.module.idx()] = tab;
     }
     st.traffic.poll(sim, st.live, st.sample);
+    if st.web {
+        // the agent is the one this page came from: nothing has to be filled in
+        if st.traffic.source == Source::Agent && st.traffic.link.remote.is_none() {
+            st.traffic.connect(ui.ctx().clone(), String::new());
+        }
+        if tab != 0 {
+        }
+    }
     if st.traffic.offloading(sim) {
         let p = pal(ui);
         egui::Panel::top("traffic offload").frame(egui::Frame::new().inner_margin(egui::Margin { left: 28, right: 34, top: 10, bottom: 0 })).show_separator_line(false).show(ui, |ui| {
@@ -500,7 +590,7 @@ pub fn show(ui: &mut Ui, sim: &mut Sim, st: &mut State, mut tab: usize) {
 fn source_bar(ui: &mut Ui, st: &mut State) {
     let p = pal(ui);
     let router_url = default_agent_url(&st.ow_url);
-    let (live, sample) = (st.live, st.sample);
+    let (live, sample, web) = (st.live, st.sample, st.web);
     let t = &mut st.traffic;
     ui.horizontal_wrapped(|ui| {
         let all = [(Source::Sample, "Sample"), (Source::Agent, "Router agent"), (Source::File, "pcap file")];
@@ -530,8 +620,17 @@ fn source_bar(ui: &mut Ui, st: &mut State) {
     ui.add_space(6.0);
     match t.source {
         Source::Sample => muted(ui, "Invented traffic of the sample home. Nothing here comes from your network."),
-        Source::Agent => agent_bar(ui, t, &router_url),
+        Source::Agent => agent_bar(ui, t, &router_url, web),
+        Source::File if web => {
+            ui.horizontal_wrapped(|ui| {
+                if button(ui, "Choose a .pcap file", true).clicked() {
+                    choose_file(ui, t);
+                }
+                muted(ui, "Or drop it anywhere on this page.");
+            });
+        }
         Source::File => {
+            #[cfg(not(target_arch = "wasm32"))]
             ui.horizontal_wrapped(|ui| {
                 let field = ui.add(TextEdit::singleline(&mut t.open_path).hint_text(tr("Path of a .pcap file, or drop it here")).desired_width(360.0).min_size(vec2(0.0, 32.0)));
                 let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
@@ -544,18 +643,31 @@ fn source_bar(ui: &mut Ui, st: &mut State) {
     }
 }
 
-fn agent_bar(ui: &mut Ui, t: &mut TrafficState, router_url: &str) {
+/// The browser's file dialog.
+#[allow(unused_variables)]
+fn choose_file(ui: &Ui, t: &mut TrafficState) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let done = t.reader(ui.ctx().clone());
+        if let Err(e) = crate::webapp::files::pick(".pcap,.pcapng,.cap", done) {
+            t.note = Some(Note { text: trf("Could not open: {}", &[&tr(&e)]), bad: true });
+        }
+    }
+}
+
+fn agent_bar(ui: &mut Ui, t: &mut TrafficState, router_url: &str, web: bool) {
     let p = pal(ui);
     ui.horizontal_wrapped(|ui| {
-        let mut url = t.url.clone().unwrap_or_else(|| router_url.to_string());
-        if ui.add(TextEdit::singleline(&mut url).hint_text(tr("Agent address")).desired_width(210.0).min_size(vec2(0.0, 32.0))).changed() {
-            t.url = Some(url.clone());
+        if !web {
+            let mut url = t.url.clone().unwrap_or_else(|| router_url.to_string());
+            if ui.add(TextEdit::singleline(&mut url).hint_text(tr("Agent address")).desired_width(210.0).min_size(vec2(0.0, 32.0))).changed() {
+                t.url = Some(url.clone());
         }
-        ui.add(TextEdit::singleline(&mut t.password).password(true).hint_text(tr("Agent password")).desired_width(130.0).min_size(vec2(0.0, 32.0)));
-        if button(ui, "Connect", t.link.remote.is_none()).clicked() {
-            t.reset();
-            let ctx = ui.ctx().clone();
-            t.link = Link { remote: Some(Remote::start(url.trim().to_string(), t.password.clone(), move || ctx.request_repaint())), ..Link::default() };
+            ui.add(TextEdit::singleline(&mut t.password).password(true).hint_text(tr("Agent password")).desired_width(130.0).min_size(vec2(0.0, 32.0)));
+            if button(ui, "Connect", t.link.remote.is_none()).clicked() {
+                t.reset();
+                t.connect(ui.ctx().clone(), url.trim().to_string());
+        }
         }
         let on = t.link.remote.is_some();
         let running = t.link.running;
@@ -661,11 +773,25 @@ mod tests {
         Selected::new(&Packet { seq: 7, raw: RawPacket { ts_us: 5, orig_len: 90, data }, d })
     }
 
-    fn draw(ctx: &egui::Context, sim: &mut Sim, st: &mut State, size: egui::Vec2) {
+    /// Draws one frame and returns every text on it, field hints included.
+    fn draw(ctx: &egui::Context, sim: &mut Sim, st: &mut State, size: egui::Vec2) -> String {
+        fn walk(shape: &egui::Shape, out: &mut String) {
+            match shape {
+                egui::Shape::Text(t) => {
+                    out.push_str(t.galley.text());
+                    out.push('\n');
+                }
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+                _ => {}
+            }
+        }
         let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, size)), ..Default::default() };
-        let _ = crate::draw_frame(&ctx, input, |ui| {
+        let full = crate::draw_frame(&ctx, input, |ui| {
             egui::CentralPanel::default().show(ui, |ui| crate::pages::show(ui, sim, st));
         });
+        let mut out = String::new();
+        full.shapes.iter().for_each(|c| walk(&c.shape, &mut out));
+        out
     }
 
     #[test]
@@ -720,6 +846,75 @@ mod tests {
                 draw(&ctx, &mut sim, &mut st, vec2(920.0, 580.0));
             }
             assert_eq!(st.traffic.source, source);
+        }
+    }
+
+    /// In a browser there is nothing to fill in: no address, password or file path.
+    #[test]
+    fn the_browser_page_connects_by_itself_and_asks_for_no_paths() {
+        let ctx = egui::Context::default();
+        let mut sim = Sim::new();
+        let mut st = State { web: true, ..State::default() };
+        for source in [Source::Agent, Source::File] {
+            st.traffic.set_source(source);
+            for tab in 0..3 {
+                st.go(Module::Traffic, tab);
+                st.traffic.push(some_packet().packet.raw);
+                let text = draw(&ctx, &mut sim, &mut st, vec2(920.0, 580.0));
+                // a window app would show these, in one source or the other
+                for field in ["Agent address", "Agent password", "Save to file", "Export to file", "Path of a .pcap"] {
+                    assert!(!text.contains(field), "{field}: {text}");
+                }
+                assert!(tab != 0 || text.contains("Save as .pcap"), "{text}");
+                st.traffic.reset();
+                draw(&ctx, &mut sim, &mut st, vec2(920.0, 580.0));
+            }
+            assert_eq!(st.traffic.link.remote.is_some(), source == Source::Agent);
+        }
+    }
+
+    #[test]
+    fn a_handed_over_file_is_checked_before_it_replaces_anything() {
+        let sim = Sim::new();
+        let mut t = TrafficState::default();
+        t.set_source(Source::Agent);
+        t.push(some_packet().packet.raw);
+        let good = pcap::to_bytes([&some_packet().packet.raw, &some_packet().packet.raw]);
+        for bad in [Ok(b"not a capture".to_vec()), Ok(vec![0; FILE_BYTES as usize + 1]), Err("The file is larger than 64 MB.".to_string())] {
+            let (tx, rx) = mpsc::channel();
+            t.picked = Some(rx);
+            tx.send(("x.pcap".to_string(), bad)).unwrap();
+            t.note = None;
+            t.poll(&sim, true, false);
+            assert!(t.note.as_ref().is_some_and(|n| n.bad));
+            assert_eq!((t.source, t.store.packets().len()), (Source::Agent, 1));
+        }
+        let (tx, rx) = mpsc::channel();
+        t.picked = Some(rx);
+        tx.send(("x.pcap".to_string(), Ok(good.clone()))).unwrap();
+        t.poll(&sim, true, false);
+        assert_eq!((t.source, t.store.packets().len(), t.open_path.as_str()), (Source::File, 2, "x.pcap"));
+        // Clear: what is still being read must not come back
+        let (tx, rx) = mpsc::channel();
+        t.picked = Some(rx);
+        t.reset();
+        assert!(tx.send(("x.pcap".to_string(), Ok(good))).is_err());
+    }
+
+    #[test]
+    fn a_file_is_shown_from_its_beginning_also_after_a_list_that_followed_its_end() {
+        let ctx = egui::Context::default();
+        let mut sim = Sim::new();
+        let mut st = State { web: true, ..State::default() };
+        st.go(Module::Traffic, 0);
+        st.traffic.set_source(Source::File);
+        let one = some_packet().packet.raw;
+        for n in [3, 500] {
+            st.traffic.opened("x.pcap".into(), Ok(vec![one.clone(); n]));
+            for _ in 0..4 {
+                draw(&ctx, &mut sim, &mut st, vec2(920.0, 580.0));
+            }
+            assert_eq!(st.traffic.scroll_y, 0.0, "{n} packets");
         }
     }
 

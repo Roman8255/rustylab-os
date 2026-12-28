@@ -5,11 +5,14 @@
 //! (TCP speeding up, buffers filling) are not counted. A value that could not be measured
 //! stays `None`: it must never be shown as a real zero.
 use serde_json::{json, Value};
-use std::io::Read;
-use std::net::{TcpStream, ToSocketAddrs};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+native! {
+    use std::io::Read;
+    use std::net::{TcpStream, ToSocketAddrs};
+    use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::time::Instant;
+}
 
 pub const DEFAULT_URL: &str = "http://speed.cloudflare.com";
 /// The test server refuses much larger downloads; faster lines simply ask again.
@@ -90,6 +93,7 @@ pub fn run_parts(mut measure: impl FnMut(Part, &mut dyn FnMut(Event)) -> Result<
     Ok(r)
 }
 
+native! {
 /// The whole test from the computer this program runs on.
 pub fn run(url: &str, plan: Plan, on: &mut dyn FnMut(Event)) -> Result<Report, String> {
     run_parts(|part, on| measure(url, part, plan, on), on)
@@ -235,6 +239,8 @@ pub fn cli(part: Option<&str>) -> i32 {
         Err(e) => { eprintln!("{e}"); 1 }
     }
 }
+
+} // native
 
 /// A test server on this computer, so no test needs the internet.
 #[cfg(test)]

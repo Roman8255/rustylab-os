@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>RustyLab OS</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22%20viewBox=%220%200%2064%2064%22%3E%3Crect%20width=%2264%22%20height=%2264%22%20rx=%2215%22%20fill=%22%23ff7a1a%22/%3E%3C/svg%3E">
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#fff;color:#14161a;font:14px/1.45 system-ui,-apple-system,Segoe UI,sans-serif}
+@media (prefers-color-scheme:dark){html,body{background:#0d0e11;color:#f2f3f5}}
+canvas{position:absolute;inset:0;width:100%;height:100%}
+.note{position:absolute;inset:0;display:grid;place-content:center;text-align:center}
+a{color:#3b8bff}.running .note,#failed,.failed #loading{display:none}.failed #failed{display:grid}
+</style>
+<script type="module" src="/console/boot.js?v=VERSION"></script>
+</head><body>
+<canvas id="app"></canvas>
+<div class="note" id="loading" role="status">Loading the console…</div>
+<div class="note" id="failed" role="alert"><p>The console could not start in this browser.</p><p><a href="/light">Open the light page</a></p></div>
+<noscript><div class="note"><a href="/light">Open the light page</a></div></noscript>
+</body></html>

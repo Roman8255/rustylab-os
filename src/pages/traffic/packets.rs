@@ -92,6 +92,7 @@ pub(super) fn packets(ui: &mut Ui, st: &mut State) {
         ui.set_width(ui.available_width());
         let p = pal(ui);
         source_bar(ui, st);
+        let web = st.web;
         let t = &mut st.traffic;
         let gone = t.refresh_shown();
         t.arrow_keys(ui);
@@ -100,7 +101,10 @@ pub(super) fn packets(ui: &mut Ui, st: &mut State) {
             // fields as tall as the button beside them
             ui.spacing_mut().interact_size.y = 32.0;
             ui.add(TextEdit::singleline(&mut t.filter_text).hint_text(tr("Display filter, e.g. dns or port 443")).desired_width((ui.available_width() - 420.0).clamp(220.0, 460.0)).min_size(vec2(0.0, 32.0)));
-            ui.add(TextEdit::singleline(&mut t.save_path).hint_text(tr("Save to file, e.g. ~/capture.pcap")).desired_width(220.0).min_size(vec2(0.0, 32.0)));
+            // a browser chooses itself where a download goes
+            if !web {
+                ui.add(TextEdit::singleline(&mut t.save_path).hint_text(tr("Save to file, e.g. ~/capture.pcap")).desired_width(220.0).min_size(vec2(0.0, 32.0)));
+            }
             if button(ui, "Save as .pcap", false).clicked() {
                 t.save_file();
             }
@@ -207,13 +211,17 @@ fn table(ui: &mut Ui, t: &mut TrafficState, gone: usize, height: f32, p: &'stati
     let view_h = (height - ROW_H - 8.0).max(ROW_H);
     let n = t.shown.len();
     let follow = t.selected.is_none();
-    let mut area = ScrollArea::vertical().id_salt("packets").auto_shrink([false, false]).max_height(view_h).stick_to_bottom(follow);
+    // a list that followed its end would go on doing so in the file that replaces it
+    let to_top = std::mem::take(&mut t.to_top);
+    let mut area = ScrollArea::vertical().id_salt("packets").auto_shrink([false, false]).max_height(view_h).stick_to_bottom(follow && !to_top);
     ui.spacing_mut().item_spacing.y = 0.0;
     let kept_y = (t.scroll_y - gone as f32 * ROW_H).max(0.0);
     let reveal = std::mem::take(&mut t.reveal).then(|| t.revealed(kept_y, view_h)).flatten();
     if let Some(y) = reveal {
         t.jump = false;
         area = area.vertical_scroll_offset(y);
+    } else if to_top {
+        area = area.vertical_scroll_offset(0.0);
     } else if t.jump {
         t.jump = false;
         area = area.vertical_scroll_offset((n as f32 * ROW_H - view_h).max(0.0));
