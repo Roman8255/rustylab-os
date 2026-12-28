@@ -65,7 +65,8 @@ pub(super) fn describe(policy: &Value) -> String {
 pub fn show(ui: &mut Ui, sim: &mut Sim, st: &mut State, tab: usize) {
     let zones = ask(sim, st, "/api/policy/zones", EVERY);
     let status = ask(sim, st, "/api/control/status", EVERY);
-    let clients = ask(sim, st, "/api/clients", EVERY).unwrap_or_default();
+    let listed = ask(sim, st, "/api/clients", EVERY);
+    let clients = listed.clone().unwrap_or_default();
     // `?mac=` opens that device's editor
     if let Some(mac) = st.route_mac.clone() {
         st.control.picked = mac.to_uppercase();
@@ -86,7 +87,7 @@ pub fn show(ui: &mut Ui, sim: &mut Sim, st: &mut State, tab: usize) {
             control::error_line(ui, st);
             unified(ui, st, &zones, &status, &clients);
         }),
-        _ => match &status {
+        _ => match status.as_ref().and_then(|s| listed.as_ref().map(|_| s)) {
             Ok(s) => devices(ui, sim, st, s, &clients),
             Err(why) => body(ui, |ui| {
                 control::error_line(ui, st);
@@ -109,9 +110,14 @@ fn change(st: &mut State, what: String, body: Value) {
     control::question(st, "Change the firewall", what, "Apply", "/api/policy/zones", body, "zone.change", "firewall");
 }
 
-/// Is the rule part of what the matrix shows for this pair? Device pauses are not.
+/// The rules of the firewall without those that pause one device.
+fn zone_rules(zones: &Value) -> impl Iterator<Item = &Value> {
+    items(zones, "rules").iter().filter(|r| !text(r, "id").starts_with("rustylab_pause_"))
+}
+
+/// Is the rule about traffic from `src` to `dest`?
 fn between(rule: &Value, src: &str, dest: &str) -> bool {
-    rule["src"] == src && rule["dest"] == dest && !text(rule, "id").starts_with("rustylab_pause_")
+    rule["src"] == src && rule["dest"] == dest
 }
 
 /// The word of a rule's target and whether it lets traffic pass; other targets stay as they are.
@@ -249,7 +255,7 @@ fn grid(ui: &mut Ui, st: &mut State, z: &Value, names: &[&str]) {
                     Cell::Limited => (tr("Port limited"), p.blue, p.blue_soft),
                     _ => (tr("Blocked"), p.bad, p.bad_soft),
                 };
-                let count = items(z, "rules").iter().filter(|r| r["enabled"] == true && between(r, src, dest)).count();
+                let count = zone_rules(z).filter(|r| r["enabled"] == true && between(r, src, dest)).count();
                 let note = if count > 0 {
                     trf("Rules: {}", &[&count.to_string()])
                 } else if state == Cell::Allowed {
@@ -347,7 +353,7 @@ fn matrix(ui: &mut Ui, st: &mut State, z: &Value) {
 fn rules(ui: &mut Ui, st: &mut State, z: &Value, names: &[&str]) {
     let p = pal(ui);
     let pick = st.control.zone_pick.clone();
-    let shown: Vec<&Value> = items(z, "rules").iter().filter(|r| pick.as_ref().is_none_or(|p| between(r, &p.0, &p.1))).collect();
+    let shown: Vec<&Value> = zone_rules(z).filter(|r| pick.as_ref().is_none_or(|p| between(r, &p.0, &p.1))).collect();
     ui.horizontal_wrapped(|ui| {
         let head = match &pick {
             Some((src, dest)) => trf("Rules from {} to {}", &[src, dest]),
@@ -369,7 +375,9 @@ fn rules(ui: &mut Ui, st: &mut State, z: &Value, names: &[&str]) {
     ui.add_space(6.0);
     egui::ScrollArea::horizontal().id_salt("rules").show(ui, |ui| {
         let width = (ui.available_width() - 24.0).max(680.0);
-        let columns = [("Rule name", 0.30), ("Zone direction", 0.18), ("Action", 0.12), ("Protocol & port", 0.20), ("Status", 0.10), ("Switch", 0.10)].map(|(n, s)| (n, s * width));
+        // the switch and the delete button always fit
+        let last = 88.0;
+        let columns = [("Rule name", 0.33), ("Zone direction", 0.20), ("Action", 0.13), ("Protocol & port", 0.22), ("Status", 0.12), ("Switch", 0.0)].map(|(n, s)| (n, if s > 0.0 { s * (width - last) } else { last }));
         let widths = columns.map(|c| c.1);
         table_header(ui, &columns);
         if shown.is_empty() {
@@ -447,7 +455,7 @@ struct PolicyRow {
 
 /// Zone rules and restricted devices in one list.
 fn policies(zones: &Value, status: &Value, clients: &Value) -> Vec<PolicyRow> {
-    let zone = items(zones, "rules").iter().filter(|r| !text(r, "id").starts_with("rustylab_pause_")).map(|r| PolicyRow {
+    let zone = zone_rules(zones).map(|r| PolicyRow {
         name: text(r, "name").into(),
         device: None,
         kind: "Zone",
@@ -502,13 +510,18 @@ fn unified(ui: &mut Ui, st: &mut State, zones: &Result<Value, Option<String>>, s
         if !of_kind.is_empty() {
             empty_state(ui, Icon::Search, "No matches", None);
         } else if wanted.iter().all(Option::is_none) {
-            nothing(ui, z);
+            match kind {
+                _ if all.is_empty() => nothing(ui, z),
+                2 => { empty_state(ui, Icon::Laptop, "No device has a pause, limit or schedule.", None); }
+                _ => { empty_state(ui, Icon::Shield, "No zone rules", None); }
+            }
         }
         return;
     }
     egui::ScrollArea::horizontal().id_salt("policies").show(ui, |ui| {
         let width = (ui.available_width() - 24.0).max(640.0);
-        let columns = [("Policy name", 0.30), ("Type", 0.10), ("Applies to", 0.19), ("Action", 0.31), ("Status", 0.10)].map(|(n, s)| (n, s * width));
+        let state = ["Temporarily allowed", "Limited", "Paused", "Active"].iter().map(|l| text_width(ui, &tr(l), fs::XS) + 24.0).fold(0.0, f32::max);
+        let columns = [("Policy name", 0.33), ("Type", 0.11), ("Applies to", 0.21), ("Action", 0.35), ("Status", 0.0)].map(|(n, s)| (n, if s > 0.0 { s * (width - state) } else { state }));
         let widths = columns.map(|c| c.1);
         table_header(ui, &columns);
         for (i, r) in rows.iter().enumerate() {
