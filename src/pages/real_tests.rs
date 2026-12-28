@@ -608,15 +608,17 @@ fn what_the_access_point_receives_is_the_upload() {
     assert!(screen.shown().contains("192.168.100.12") && !screen.shown().contains("192.168.100.10"), "{}", screen.shown());
 }
 
+/// Corners of the download dots in the meshes of the links, four to a dot.
 fn dots(screen: &Screen) -> usize {
-    fn count(s: &Shape) -> usize {
+    let down = theme::LIGHT.down.gamma_multiply(0.62);
+    fn count(s: &Shape, down: egui::Color32) -> usize {
         match s {
-            Shape::Circle(c) if c.radius == 2.6 && c.fill == theme::LIGHT.down => 1,
-            Shape::Vec(v) => v.iter().map(count).sum(),
+            Shape::Mesh(m) => m.vertices.iter().filter(|v| v.color == down).count(),
+            Shape::Vec(v) => v.iter().map(|s| count(s, down)).sum(),
             _ => 0,
         }
     }
-    screen.shapes.iter().map(|c| count(&c.shape)).sum()
+    screen.shapes.iter().map(|c| count(&c.shape, down)).sum()
 }
 
 #[test]

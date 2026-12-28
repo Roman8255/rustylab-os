@@ -3,13 +3,14 @@
 //! drawn with the painter, which never translates them.
 
 use crate::i18n::{tr, trf};
+use super::topology_tube::{self as tube, Flow, Path};
 use crate::icons::{self, Kind};
 use crate::sim::Sim;
 use crate::theme::pal;
 use crate::widgets::*;
 use crate::{Module, State};
 use egui::{pos2, vec2, Align2, Color32, FontId, Rect, Sense, Stroke, StrokeKind, Ui};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 /// What the user chose on this tab.
 #[derive(Default)]
@@ -31,6 +32,9 @@ pub struct View {
     scene: Option<Rect>,
     /// What the view was last fitted to.
     fitted: (bool, Option<usize>, Vec<String>, String),
+    /// The measured links by the node they end at, and when they were last moved.
+    flows: HashMap<String, Flow>,
+    moved_at: f64,
 }
 
 /// (upload, download) in Mbps; `None` was not measured.
@@ -163,23 +167,31 @@ pub fn real(ui: &mut Ui, sim: &Sim, st: &mut State) {
     draw(ui, &input, st);
 }
 
-enum Glyph {
-    Device(Kind),
+enum Look {
     Internet,
-    Group,
+    Gateway,
+    Ap,
+    /// Icon of the group and whether it is the smart-home (orange) one.
+    Group(icons::Icon, bool),
+    Device(Kind),
 }
 
 struct Node {
+    /// The same from frame to frame.
+    id: String,
     title: String,
     sub: String,
-    glyph: Glyph,
+    look: Look,
+    count: usize,
     rates: Rates,
     /// Set on a node with children: its key and whether they are shown.
     toggle: Option<(String, bool)>,
     mac: Option<String>,
     parent: Option<usize>,
-    depth: usize,
+    /// Everything the node draws.
     rect: Rect,
+    /// Middle of its icon or card: links meet here.
+    anchor: egui::Pos2,
 }
 
 /// The tree, parents before their children.
@@ -194,13 +206,12 @@ fn tree(input: &Input, view: &View) -> Vec<Node> {
     let searching = !q.is_empty();
     let count = |n: usize| trf("{} clients", &[&n.to_string()]);
     let mut nodes = Vec::new();
-    let add = |nodes: &mut Vec<Node>, parent: Option<usize>, title: String, sub: String, glyph: Glyph, rates: Rates| {
-        let depth = parent.map_or(0, |p: usize| nodes[p].depth + 1);
-        nodes.push(Node { title, sub, glyph, rates, toggle: None, mac: None, parent, depth, rect: Rect::NOTHING });
+    let add = |nodes: &mut Vec<Node>, id: String, parent: Option<usize>, title: String, sub: String, look: Look, rates: Rates| {
+        nodes.push(Node { id, title, sub, look, count: 0, rates, toggle: None, mac: None, parent, rect: Rect::NOTHING, anchor: egui::Pos2::ZERO });
         nodes.len() - 1
     };
-    let internet = add(&mut nodes, None, tr("Internet"), String::new(), Glyph::Internet, input.wan);
-    let gateway = add(&mut nodes, Some(internet), input.gateway.clone(), input.gateway_sub.clone(), Glyph::Device(Kind::Ap), input.wan);
+    let internet = add(&mut nodes, "internet".into(), None, tr("Internet"), String::new(), Look::Internet, input.wan);
+    let gateway = add(&mut nodes, "gateway".into(), Some(internet), input.gateway.clone(), input.gateway_sub.clone(), Look::Gateway, input.wan);
     let gateway_open = !view.flipped.contains("gateway");
     nodes[gateway].toggle = Some(("gateway".into(), gateway_open));
     if !gateway_open {
@@ -217,7 +228,7 @@ fn tree(input: &Input, view: &View) -> Vec<Node> {
                 let name = input.aps[i].clone();
                 let key = format!("ap:{name}");
                 let open = searching || !view.flipped.contains(&key);
-                let n = add(&mut nodes, Some(gateway), name, count(mine.len()), Glyph::Device(Kind::Ap), sum(mine.iter().copied()));
+                let n = add(&mut nodes, key.clone(), Some(gateway), name, count(mine.len()), Look::Ap, sum(mine.iter().copied()));
                 nodes[n].toggle = Some((key, open));
                 if !open {
                     continue;
@@ -243,14 +254,25 @@ fn tree(input: &Input, view: &View) -> Vec<Node> {
         for ((_, key, label), mut all) in groups {
             let key = format!("{}/{key}", ap.map_or("", |i| input.aps[i].as_str()));
             let open = searching || view.flipped.contains(&key) != input.starts_open();
-            let g = add(&mut nodes, Some(parent), label, count(all.len()), Glyph::Group, sum(all.iter().copied()));
+            let (icon, warm) = match all[0] {
+                d if view.group.unwrap_or(input.group) == 0 => match category(d.kind).1 {
+                    "personal" => (icons::Icon::Laptop, false),
+                    "media" => (icons::Icon::Play, false),
+                    "iot" => (icons::Icon::Home, true),
+                    _ => (icons::Icon::Grid, false),
+                },
+                d if d.link_key == "wired" => (icons::Icon::Topology, false),
+                d => (icons::Icon::Wifi, d.link_key == "iot"),
+            };
+            let g = add(&mut nodes, key.clone(), Some(parent), label, String::new(), Look::Group(icon, warm), sum(all.iter().copied()));
+            nodes[g].count = all.len();
             nodes[g].toggle = Some((key, open));
             if !open {
                 continue;
             }
             all.sort_by_key(|d| d.ip.parse::<std::net::Ipv4Addr>().ok());
             for d in all {
-                let n = add(&mut nodes, Some(g), d.name.clone(), d.ip.clone(), Glyph::Device(d.kind.unwrap_or(Kind::Laptop)), d.rates);
+                let n = add(&mut nodes, format!("mac:{}", d.mac), Some(g), d.name.clone(), d.ip.clone(), Look::Device(d.kind.unwrap_or(Kind::Laptop)), d.rates);
                 nodes[n].mac = Some(d.mac.clone());
             }
         }
@@ -258,123 +280,305 @@ fn tree(input: &Input, view: &View) -> Vec<Node> {
     nodes
 }
 
-const HEIGHT: f32 = 62.0;
-const TITLE_MAX: f32 = 170.0;
+/// Side of a node's icon, and the height of a group's card.
+const ICON: f32 = 40.0;
+const TITLE_MAX: f32 = 144.0;
+/// Width of the gateway's chassis.
+const CHASSIS: f32 = 88.0;
 
 fn rate(v: Option<f32>) -> String {
     super::router_devices::rate(v)
 }
 
-/// Width a card needs for its texts.
-fn width(ui: &Ui, n: &Node) -> f32 {
-    let title = text_width(ui, &n.title, 12.5).min(TITLE_MAX);
-    let rates = text_width(ui, &rate(n.rates.0), 11.0) + text_width(ui, &rate(n.rates.1), 11.0) + 26.0;
-    (title.max(text_width(ui, &n.sub, 11.0)).max(rates) + 58.0).max(150.0).ceil()
+/// The internet node says nothing of speed: the line to the gateway and the gateway do.
+fn shows_rates(n: &Node) -> bool {
+    n.rates != (None, None) && !matches!(n.look, Look::Internet)
 }
 
-/// Places the cards: depth along one axis, the leaves next to each other along the other,
-/// every parent in the middle of its children.
-fn layout(ui: &Ui, nodes: &mut [Node], vertical: bool) -> Rect {
-    let widths: Vec<f32> = nodes.iter().map(|n| width(ui, n)).collect();
-    let deepest = nodes.iter().map(|n| n.depth).max().unwrap_or(0);
-    let column: Vec<f32> = (0..=deepest).map(|d| nodes.iter().zip(&widths).filter(|(n, _)| n.depth == d).map(|(_, w)| *w).fold(0.0, f32::max)).collect();
-    let children: Vec<Vec<usize>> = (0..nodes.len()).map(|i| (i + 1..nodes.len()).filter(|c| nodes[*c].parent == Some(i)).collect()).collect();
-    let slot = if vertical { widths.iter().copied().fold(0.0, f32::max) + 18.0 } else { HEIGHT + 10.0 };
-    // places across: a walk down the tree
-    let mut across = vec![0.0f32; nodes.len()];
-    fn place(i: usize, children: &[Vec<usize>], slot: f32, next: &mut f32, across: &mut [f32]) {
-        if children[i].is_empty() {
-            across[i] = *next + slot / 2.0;
-            *next += slot;
-            return;
-        }
-        for &c in &children[i] {
-            place(c, children, slot, next, across);
-        }
-        across[i] = (across[children[i][0]] + across[children[i][children[i].len() - 1]]) / 2.0;
+fn rates_width(ui: &Ui, n: &Node) -> f32 {
+    text_width(ui, &rate(n.rates.0), 11.0) + text_width(ui, &rate(n.rates.1), 11.0) + 34.0
+}
+
+/// Width of a group's card: its icon, the whole label and the count.
+fn card_width(ui: &Ui, n: &Node) -> f32 {
+    (text_width(ui, &n.title, 12.0) + text_width(ui, &n.count.to_string(), 11.0) + 72.0).max(168.0).ceil()
+}
+
+/// Room a node takes, with its texts.
+fn size(ui: &Ui, n: &Node) -> egui::Vec2 {
+    let rates = if shows_rates(n) { rates_width(ui, n) } else { 0.0 };
+    let line = if shows_rates(n) { 15.0 } else { 0.0 };
+    if matches!(n.look, Look::Group(..)) {
+        return vec2(card_width(ui, n).max(rates), ICON + 4.0 + line);
     }
-    if !nodes.is_empty() {
-        place(0, &children, slot, &mut 0.0, &mut across);
+    let text = text_width(ui, &n.title, 12.0).min(TITLE_MAX).max(text_width(ui, &n.sub, 11.0));
+    let sub = if n.sub.is_empty() { 0.0 } else { 14.0 };
+    let art = if matches!(n.look, Look::Gateway) { CHASSIS } else { ICON };
+    vec2(text.max(rates).max(art).ceil() + 4.0, ICON + 4.0 + 15.0 + sub + line)
+}
+
+/// each other across, every parent in the middle of its children.
+fn layout(ui: &Ui, nodes: &mut [Node], vertical: bool) -> Rect {
+    let sizes: Vec<egui::Vec2> = nodes.iter().map(|n| size(ui, n)).collect();
+    let has_ap = nodes.iter().any(|n| matches!(n.look, Look::Ap));
+    let depth = |look: &Look| {
+        let at = match look {
+            Look::Internet => [92.0, 58.0],
+            Look::Gateway => [310.0, 204.0],
+            Look::Ap => [555.0, 374.0],
+            Look::Group(..) => if has_ap { [795.0, 540.0] } else { [590.0, 374.0] },
+            Look::Device(_) => if has_ap { [1075.0, 716.0] } else { [880.0, 560.0] },
+        };
+        at[usize::from(vertical)]
+    };
+    let own = |i: usize| if vertical {
+        sizes[i].x.max(128.0) + 20.0
+    } else {
+        sizes[i].y + if matches!(nodes[i].look, Look::Group(..)) { 40.0 } else { 16.0 }
+    };
+    // room across for every subtree, children first
+    let (mut under, mut span) = (vec![0.0f32; nodes.len()], vec![0.0f32; nodes.len()]);
+    for i in (0..nodes.len()).rev() {
+        span[i] = own(i).max(under[i]);
+        if let Some(p) = nodes[i].parent {
+            under[p] += span[i];
+        }
+    }
+    // then places, parents first; `next` is where the next child of a node begins
+    let mut next = vec![0.0f32; nodes.len()];
+    let mut start = vec![0.0f32; nodes.len()];
+    for i in 0..nodes.len() {
+        if let Some(p) = nodes[i].parent {
+            start[i] = next[p];
+            next[p] += span[i];
+        }
+        next[i] = start[i] + (span[i] - under[i]) / 2.0;
+    }
+    let mut across: Vec<f32> = (0..nodes.len()).map(|i| start[i] + span[i] / 2.0).collect();
+    for i in (0..nodes.len()).rev() {
+        let mine: Vec<f32> = (i + 1..nodes.len()).filter(|c| nodes[*c].parent == Some(i)).map(|c| across[c]).collect();
+        if let (Some(first), Some(last)) = (mine.first(), mine.last()) {
+            across[i] = (first + last) / 2.0;
+        }
     }
     let mut bounds = Rect::NOTHING;
     for (i, n) in nodes.iter_mut().enumerate() {
-        n.rect = if vertical {
-            Rect::from_center_size(pos2(across[i], n.depth as f32 * (HEIGHT + 56.0) + HEIGHT / 2.0), vec2(widths[i], HEIGHT))
-        } else {
-            let x: f32 = column[..n.depth].iter().map(|w| w + 64.0).sum();
-            Rect::from_min_size(pos2(x, across[i] - HEIGHT / 2.0), vec2(column[n.depth], HEIGHT))
-        };
+        n.anchor = if vertical { pos2(across[i], depth(&n.look)) } else { pos2(depth(&n.look), across[i]) };
+        n.rect = Rect::from_min_size(n.anchor - vec2(sizes[i].x / 2.0, ICON / 2.0), sizes[i]);
         bounds = bounds.union(n.rect);
     }
     bounds
 }
 
-/// The line from a parent to a child, and along it dots: upload towards the parent, download
-/// towards the child, only where the speed is known.
-fn link(ui: &Ui, from: Rect, to: Rect, vertical: bool, rates: Rates, fade: f32) -> bool {
-    let p = pal(ui);
-    let (a, b) = if vertical { (from.center_bottom(), to.center_top()) } else { (from.right_center(), to.left_center()) };
-    let pts = if vertical {
-        let mid = (a.y + b.y) / 2.0;
-        [a, pos2(a.x, mid), pos2(b.x, mid), b]
-    } else {
-        let mid = (a.x + b.x) / 2.0;
-        [a, pos2(mid, a.y), pos2(mid, b.y), b]
-    };
-    let total = rates.0.unwrap_or(0.0) + rates.1.unwrap_or(0.0);
-    let thick = if total > 0.001 { (3.0 + (1.0 + total).ln() * 1.6).min(14.0) } else { 2.0 };
-    let color = if total > 0.001 { p.blue.gamma_multiply(0.2 * fade) } else { p.border_strong.gamma_multiply(fade) };
-    ui.painter().add(egui::Shape::line(pts.to_vec(), Stroke::new(thick, color)));
-    let lengths = [pts[0].distance(pts[1]), pts[1].distance(pts[2]), pts[2].distance(pts[3])];
-    let length: f32 = lengths.iter().sum();
-    let at = |mut d: f32| {
-        for (i, l) in lengths.iter().enumerate() {
-            if d <= *l && *l > 0.0 {
-                return pts[i] + (pts[i + 1] - pts[i]) * (d / l);
-            }
-            d -= l;
-        }
-        b
-    };
-    let t = ui.ctx().input(|i| i.time);
-    let mut moving = false;
-    for (mbps, color, back) in [(rates.0, p.up, true), (rates.1, p.down, false)] {
-        let Some(v) = mbps.filter(|v| *v > 0.001) else { continue };
-        moving = true;
-        let count = (1.0 + v.sqrt() * 0.35).min(6.0) as usize;
-        for k in 0..count {
-            // the two directions never start at the same place
-            let f = ((t * 0.3 + k as f64 / count as f64 + if back { 0.07 } else { 0.0 }) % 1.0) as f32;
-            ui.painter().circle_filled(at(length * if back { 1.0 - f } else { f }), 2.6, color.gamma_multiply(fade));
-        }
+/// Where the links to the children start, and the +/- button sits.
+fn fork(ui: &Ui, n: &Node, vertical: bool) -> egui::Pos2 {
+    if vertical {
+        return pos2(n.anchor.x, n.rect.bottom() + 10.0);
     }
+    let out = match n.look {
+        Look::Internet => 28.0,
+        Look::Gateway => 56.0,
+        Look::Group(..) => card_width(ui, n) / 2.0,
+        _ => 36.0,
+    };
+    n.anchor + vec2(out, 0.0)
+}
+
+/// Where the link from the parent arrives.
+fn entry(ui: &Ui, n: &Node, vertical: bool) -> egui::Pos2 {
+    if vertical {
+        return n.anchor - vec2(0.0, ICON / 2.0 - 4.0);
+    }
+    let into = match n.look {
+        Look::Gateway => 46.0,
+        Look::Group(..) => card_width(ui, n) / 2.0,
+        _ => 34.0,
+    };
+    n.anchor - vec2(into, 0.0)
+}
+
+/// Tubes and dots of every link, under the nodes. A link that feeds others runs on behind its node
+/// to where they fork; a last one runs up to its device. True while dots move.
+fn links(ui: &Ui, nodes: &[Node], vertical: bool, lit: &[usize], flows: &mut HashMap<String, Flow>, dt: f32, zoom: f32) -> bool {
+    let p = pal(ui);
+    let dark = ui.visuals().dark_mode;
+    let mut ends: Vec<usize> = Vec::new();
+    let mut paths: Vec<Path> = Vec::new();
+    for (i, n) in nodes.iter().enumerate() {
+        let Some(parent) = n.parent else { continue };
+        let (a, b) = (fork(ui, &nodes[parent], vertical), entry(ui, n, vertical));
+        let feeds = nodes.iter().any(|c| c.parent == Some(i));
+        let tail = if feeds { Some(fork(ui, n, vertical)) } else { (!vertical && !matches!(n.look, Look::Group(..))).then(|| b + vec2(14.0, 0.0)) };
+        paths.push(Path::new(a, b, vertical, tail));
+        ends.push(i);
+    }
+    let counts = tube::counts(&paths);
+    let mut mesh = egui::Mesh::default();
+    let mut live = HashMap::new();
+    for ((path, &i), count) in paths.iter().zip(&ends).zip(counts) {
+        let n = &nodes[i];
+        let dimmed = !lit.is_empty() && !lit.contains(&i);
+        // nothing measured: no dots and nothing left to fade out
+        let flow = (n.rates != (None, None)).then(|| Flow::of(flows.get(&n.id).copied(), n.rates, dt));
+        tube::tube(ui.painter(), path, flow.map_or(0.0, |f| f.rate), p.blue, dark, if dimmed { 0.25 } else { 1.0 });
+        let Some(flow) = flow else { continue };
+        if !dimmed {
+            let seed = n.id.bytes().fold(0u64, |s, b| s.wrapping_mul(131).wrapping_add(u64::from(b)));
+            let alpha = tube::dot_alpha(dark);
+            tube::dots(&mut mesh, path, flow, count, seed, p.up.gamma_multiply(alpha), p.down.gamma_multiply(alpha), 1.0 / (zoom * ui.ctx().pixels_per_point()).max(0.01));
+        }
+        live.insert(n.id.clone(), flow);
+    }
+    *flows = live;
+    let moving = !mesh.is_empty();
+    ui.painter().add(egui::Shape::mesh(mesh));
     moving
 }
 
-fn card_of(ui: &mut Ui, n: &Node, lit: bool, fade: f32) {
+/// The two speeds, centred under a node.
+fn rates_line(ui: &mut Ui, n: &Node, top: f32, fade: f32) {
     let p = pal(ui);
-    let r = n.rect;
+    let w = rates_width(ui, n);
+    let line = Rect::from_min_size(pos2(n.anchor.x - w / 2.0, top), vec2(w, 15.0));
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(line).layout(egui::Layout::left_to_right(egui::Align::Center)));
+    child.spacing_mut().item_spacing.x = 6.0;
+    child.set_opacity(fade);
+    let idle = n.rates.0.unwrap_or(0.0) + n.rates.1.unwrap_or(0.0) <= 0.00005;
+    rl(&mut child, format!("↑ {}", rate(n.rates.0)), 11.0, if idle { p.ink3 } else { p.up });
+    rl(&mut child, format!("↓ {}", rate(n.rates.1)), 11.0, if idle { p.ink3 } else { p.down });
+}
+
+fn node_of(ui: &mut Ui, n: &Node, vertical: bool, lit: bool, fade: f32) {
+    let p = pal(ui);
     let f = |c: Color32| c.gamma_multiply(fade);
-    ui.painter().rect_filled(r, 12.0, f(p.surface));
-    ui.painter().rect_stroke(r, 12.0, Stroke::new(if lit { 2.0 } else { 1.0 }, f(if lit { p.blue } else { p.border })), StrokeKind::Inside);
-    let tile = Rect::from_min_size(r.min + vec2(9.0, 15.0), vec2(32.0, 32.0));
-    match n.glyph {
-        Glyph::Device(kind) => icons::device_glyph(ui.painter(), tile, kind, ui.visuals().dark_mode),
-        Glyph::Internet => icons::draw(ui.painter(), icons::Icon::Globe, tile.shrink(4.0), f(p.blue)),
-        Glyph::Group => icons::draw(ui.painter(), icons::Icon::Grid, tile.shrink(6.0), f(p.blue)),
+    let icon = Rect::from_center_size(n.anchor, egui::Vec2::splat(ICON));
+    if let Look::Group(glyph, warm) = n.look {
+        let color = if warm { p.warn } else { p.blue };
+        let card = Rect::from_center_size(n.anchor, vec2(card_width(ui, n), ICON));
+        ui.painter().rect_filled(card, 12.0, f(p.surface));
+        ui.painter().rect_stroke(card, 12.0, Stroke::new(1.0, f(color.gamma_multiply(0.35))), StrokeKind::Inside);
+        let round = pos2(card.left() + 22.0, card.center().y);
+        ui.painter().circle_filled(round, 12.0, f(color));
+        icons::draw(ui.painter(), glyph, Rect::from_center_size(round, vec2(14.0, 14.0)), f(Color32::WHITE));
+        ui.painter().text(pos2(card.left() + 40.0, card.center().y), Align2::LEFT_CENTER, &n.title, FontId::proportional(12.0), f(p.ink));
+        let count = n.count.to_string();
+        let chip = Rect::from_center_size(pos2(card.right() - 20.0, card.center().y), vec2(text_width(ui, &count, 11.0) + 12.0, 17.0));
+        ui.painter().rect_filled(chip, 9.0, f(p.subtle));
+        ui.painter().text(chip.center(), Align2::CENTER_CENTER, count, FontId::proportional(11.0), f(p.ink2));
+        if shows_rates(n) {
+            rates_line(ui, n, card.bottom() + 4.0, fade);
+        }
+        return;
     }
-    let x = r.left() + 48.0;
-    let title = fit(ui, &n.title, 12.5, TITLE_MAX);
-    ui.painter().text(pos2(x, r.top() + 14.0), Align2::LEFT_CENTER, title, FontId::proportional(12.5), f(p.ink));
-    ui.painter().text(pos2(x, r.top() + 31.0), Align2::LEFT_CENTER, &n.sub, FontId::proportional(11.0), f(p.ink3));
-    if n.rates != (None, None) {
-        let line = Rect::from_min_max(pos2(x, r.top() + 40.0), pos2(r.right() - 4.0, r.bottom() - 4.0));
-        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(line).layout(egui::Layout::left_to_right(egui::Align::Center)));
-        child.spacing_mut().item_spacing.x = 8.0;
-        child.set_opacity(fade);
-        rl(&mut child, format!("↑ {}", rate(n.rates.0)), 11.0, p.up);
-        rl(&mut child, format!("↓ {}", rate(n.rates.1)), 11.0, p.down);
+    if lit {
+        ui.painter().rect_stroke(icon.expand(2.0), 12.0, Stroke::new(2.0, p.blue), StrokeKind::Outside);
     }
+    match n.look {
+        Look::Internet => {
+            ui.painter().rect_filled(icon, 10.0, f(p.subtle));
+            icons::draw(ui.painter(), icons::Icon::Globe, icon.shrink(7.0), f(p.ink2));
+        }
+        Look::Gateway => gateway_art(ui, n.anchor, fade),
+        Look::Ap => ap_art(ui, n.anchor, fade),
+        Look::Device(kind) => icons::device_glyph(ui.painter(), icon.shrink(2.0), kind, ui.visuals().dark_mode),
+        Look::Group(..) => {}
+    }
+    let mut y = icon.bottom() + 4.0;
+    // the vertical tree runs its links through the texts: they get a quiet ground
+    if vertical {
+        let under = Rect::from_min_max(pos2(n.rect.left(), y - 1.0), n.rect.max);
+        ui.painter().rect_filled(under, 6.0, p.bg.gamma_multiply(0.82));
+    }
+    let title = fit(ui, &n.title, 12.0, TITLE_MAX);
+    ui.painter().text(pos2(n.anchor.x, y), Align2::CENTER_TOP, title, FontId::proportional(12.0), f(p.ink));
+    y += 15.0;
+    if !n.sub.is_empty() {
+        ui.painter().text(pos2(n.anchor.x, y), Align2::CENTER_TOP, &n.sub, FontId::proportional(11.0), f(p.ink3));
+        y += 14.0;
+    }
+    if shows_rates(n) {
+        rates_line(ui, n, y, fade);
+    }
+}
+
+/// Body and ports of the hardware pictures: dark in both themes, as the things themselves are.
+const BODY: Color32 = Color32::from_rgb(38, 41, 48);
+const LID: Color32 = Color32::from_rgb(58, 62, 72);
+const SOCKET: Color32 = Color32::from_rgb(160, 166, 178);
+
+/// The gateway: a low wide box with a vented lid and a row of sockets.
+fn gateway_art(ui: &Ui, at: egui::Pos2, fade: f32) {
+    let f = |c: Color32| c.gamma_multiply(fade);
+    let body = Rect::from_center_size(at, vec2(CHASSIS, 34.0));
+    ui.painter().rect_filled(body, 6.0, f(BODY));
+    let lid = Rect::from_min_size(body.min, vec2(CHASSIS, 14.0));
+    ui.painter().rect_filled(lid, 6.0, f(LID));
+    for i in 0..13 {
+        let x = lid.left() + 9.0 + i as f32 * 5.8;
+        ui.painter().vline(x, lid.y_range().shrink(3.0), Stroke::new(1.2, f(BODY)));
+    }
+    // centred as a group
+    for i in 0..5 {
+        let socket = Rect::from_center_size(at + vec2((i as f32 - 2.0) * 13.0, 7.0), vec2(9.0, 8.0));
+        ui.painter().rect_filled(socket, 1.5, f(SOCKET));
+        ui.painter().rect_filled(socket.shrink(1.8), 0.5, f(BODY));
+    }
+}
+
+/// An access point: a narrow box standing upright, with its light.
+fn ap_art(ui: &Ui, at: egui::Pos2, fade: f32) {
+    let f = |c: Color32| c.gamma_multiply(fade);
+    let body = Rect::from_center_size(at, vec2(24.0, ICON));
+    ui.painter().rect_filled(body, 5.0, f(BODY));
+    ui.painter().rect_stroke(body, 5.0, Stroke::new(1.0, f(LID)), StrokeKind::Inside);
+    ui.painter().rect_filled(Rect::from_min_size(body.min + vec2(4.0, 3.0), vec2(5.0, ICON - 6.0)), 2.0, f(LID));
+    ui.painter().circle_filled(at + vec2(4.0, 13.0), 1.8, f(pal(ui).blue));
+}
+
+/// A card of square buttons, one under another; returns the one pressed.
+fn strip(ui: &mut Ui, buttons: &[(&str, &str)]) -> Option<usize> {
+    let p = pal(ui);
+    let (card, _) = ui.allocate_exact_size(vec2(32.0, 32.0 * buttons.len() as f32), Sense::hover());
+    ui.painter().rect_filled(card, 8.0, p.surface);
+    ui.painter().rect_stroke(card, 8.0, Stroke::new(1.0, p.border), StrokeKind::Inside);
+    let mut pressed = None;
+    for (i, (icon, label)) in buttons.iter().enumerate() {
+        let r = Rect::from_min_size(card.min + vec2(0.0, 32.0 * i as f32), vec2(32.0, 32.0));
+        let resp = ui.interact(r, ui.scope_id().with((*icon, i)), Sense::click()).on_hover_text(tr(label));
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tr(label)));
+        if resp.hovered() {
+            ui.painter().rect_filled(r.shrink(2.0), 6.0, p.hover);
+        }
+        if i > 0 {
+            ui.painter().hline(r.x_range(), r.top(), Stroke::new(1.0, p.border));
+        }
+        let (c, s) = (r.center(), Stroke::new(1.5, p.ink2));
+        let line = |a: egui::Vec2, b: egui::Vec2| {
+            ui.painter().line_segment([c + a, c + b], s);
+        };
+        match *icon {
+            "+" => (line(vec2(-6.0, 0.0), vec2(6.0, 0.0)), line(vec2(0.0, -6.0), vec2(0.0, 6.0))).1,
+            "-" => line(vec2(-6.0, 0.0), vec2(6.0, 0.0)),
+            "fit" => {
+                ui.painter().circle_stroke(c, 4.5, s);
+                for d in [vec2(1.0, 0.0), vec2(-1.0, 0.0), vec2(0.0, 1.0), vec2(0.0, -1.0)] {
+                    line(d * 4.5, d * 7.5);
+                }
+            }
+            arrow => {
+                // no arrow glyphs in the fonts
+                let d = if arrow == "down" { vec2(0.0, 1.0) } else { vec2(1.0, 0.0) };
+                let side = vec2(d.y, d.x) * 4.0;
+                line(d * -6.0, d * 6.0);
+                line(d * 6.0, d * 2.0 + side);
+                line(d * 6.0, d * 2.0 - side);
+            }
+        }
+        if resp.clicked() {
+            pressed = Some(i);
+        }
+    }
+    pressed
 }
 
 /// The path from the internet to a node.
@@ -412,8 +616,17 @@ fn rail(ui: &mut Ui, input: &Input, view: &mut View) {
     scopes.insert(0, (String::new(), tr("All clients")));
     for (key, label) in scopes {
         let n = input.devices.iter().filter(|d| key.is_empty() || d.link_key == key || d.ap.is_some_and(|i| input.aps[i] == key)).count();
-        let shown = format!("{}  {n}", fit(ui, &label, 12.5, w - 40.0));
-        if ui.selectable_label(view.scope == key, raw(shown, 12.5, p.ink)).clicked() {
+        let (r, resp) = ui.allocate_exact_size(vec2(w, 30.0), Sense::click());
+        let chosen = view.scope == key;
+        if chosen || resp.hovered() {
+            ui.painter().rect_filled(r, 8.0, if chosen { p.selected } else { p.hover });
+        }
+        let color = if chosen { p.blue } else { p.ink };
+        let shown = fit(ui, &label, 12.5, w - 50.0);
+        ui.painter().text(r.left_center() + vec2(10.0, 0.0), Align2::LEFT_CENTER, shown, FontId::proportional(12.5), color);
+        ui.painter().text(r.right_center() - vec2(10.0, 0.0), Align2::RIGHT_CENTER, n.to_string(), FontId::proportional(12.0), if chosen { p.blue } else { p.ink3 });
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
+        if resp.clicked() {
             view.scope = key;
         }
     }
@@ -447,43 +660,11 @@ fn draw(ui: &mut Ui, input: &Input, st: &mut State) {
     let (mut flip, mut spot, mut moving) = (None, None, false);
     let zoom_range = 0.24..=2.5;
     let mut zoom_to = None;
-    let strip = egui::Frame::new().fill(p.bg).inner_margin(8);
-
-    // canvas controls, above the canvas: the canvas has a layer of its own, on top of this one
-    egui::Panel::top("topology_tools").frame(strip).show(ui, |ui| {
-        ui.horizontal_wrapped(|ui| {
-            let zoom = view.scene.map(|s| ui.available_width() / s.width().max(1.0));
-            let all_open = nodes.iter().all(|n| n.toggle.as_ref().is_none_or(|(_, open)| *open));
-            if button(ui, if all_open { "Collapse all" } else { "Expand all" }, false).clicked() {
-                // closed access points and the gateway open again; groups are flipped where they must be
-                view.flipped.clear();
-                if all_open == input.starts_open() {
-                    for d in &input.devices {
-                        let ap = d.ap.map_or("", |i| input.aps[i].as_str());
-                        let key = if view.group.unwrap_or(input.group) == 0 { category(d.kind).1 } else { &d.link_key };
-                        view.flipped.insert(format!("{ap}/{key}"));
-                    }
-                }
-            }
-            if button(ui, if view.vertical { "Switch to horizontal" } else { "Switch to vertical" }, false).clicked() {
-                view.vertical = !view.vertical;
-            }
-            if button(ui, "Fit to screen", false).clicked() {
-                view.scene = None;
-                view.fitted = Default::default();
-            }
-            if button(ui, "+", false).on_hover_text(tr("Zoom in")).clicked() {
-                zoom_to = zoom.map(|z| (z + 0.1).min(*zoom_range.end()));
-            }
-            if button(ui, "-", false).on_hover_text(tr("Zoom out")).clicked() {
-                zoom_to = zoom.map(|z| (z - 0.1).max(*zoom_range.start()));
-            }
-        });
-    });
+    let strip_frame = egui::Frame::new().fill(p.bg).inner_margin(8);
 
     // the path of the chosen device
     if let Some(&last) = lit.last() {
-        egui::Panel::bottom("topology_path").frame(strip.fill(p.surface)).show(ui, |ui| {
+        egui::Panel::bottom("topology_path").frame(strip_frame.fill(p.surface)).show(ui, |ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if button(ui, "Cancel", false).clicked() {
                     spot = Some(None);
@@ -502,11 +683,12 @@ fn draw(ui: &mut Ui, input: &Input, st: &mut State) {
 
     let canvas = ui.available_rect_before_wrap();
     ui.painter().rect_filled(canvas, 0.0, p.bg);
-    if let (Some(z), Some(scene)) = (zoom_to, view.scene) {
-        view.scene = Some(Rect::from_center_size(scene.center(), canvas.size() / z));
-    }
     let mut content = Rect::NOTHING;
     let vertical = view.vertical;
+    let now = ui.input(|i| i.time);
+    // paused in the top bar: the dots stand still
+    let dt = if st.live { (now - view.moved_at).clamp(0.0, 0.1) as f32 } else { 0.0 };
+    view.moved_at = now;
     let first = view.scene.is_none();
     let mut scene = view.scene.unwrap_or(Rect::ZERO);
     if first {
@@ -514,42 +696,83 @@ fn draw(ui: &mut Ui, input: &Input, st: &mut State) {
         content = layout(ui, &mut nodes, vertical).expand(24.0);
         scene = fitting(content, canvas.size(), *zoom_range.start());
     }
+    let zoomed = canvas.width() / scene.width().max(1.0);
     egui::Scene::new().zoom_range(zoom_range.clone()).show(ui, &mut scene, |ui| {
         if !first {
             content = layout(ui, &mut nodes, vertical).expand(24.0);
         }
         let fade = |i: usize| if lit.is_empty() || lit.contains(&i) { 1.0 } else { 0.3 };
-        for i in 0..nodes.len() {
-            if let Some(parent) = nodes[i].parent {
-                moving |= link(ui, nodes[parent].rect, nodes[i].rect, vertical, nodes[i].rates, fade(i));
-            }
-        }
+        moving = links(ui, &nodes, vertical, &lit, &mut view.flows, dt, zoomed);
         for (i, n) in nodes.iter().enumerate() {
-            card_of(ui, n, !lit.is_empty() && lit.contains(&i), fade(i));
-            let clicks = n.mac.is_some() || n.toggle.is_some();
-            if clicks && ui.interact(n.rect, ui.scope_id().with(("node", i)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                match (&n.mac, &n.toggle) {
-                    (Some(mac), _) => spot = Some((view.spot.as_ref() != Some(mac)).then(|| mac.clone())),
-                    (None, Some((key, _))) => flip = Some(key.clone()),
-                    _ => {}
-                }
+            node_of(ui, n, vertical, !lit.is_empty() && lit.contains(&i), fade(i));
+            let mut clicked = false;
+            if n.mac.is_some() || n.toggle.is_some() {
+                clicked = ui.interact(n.rect, ui.scope_id().with(("node", i)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
             }
             if let Some((_, open)) = n.toggle {
-                let c = if vertical { n.rect.center_bottom() } else { n.rect.right_center() };
+                let c = fork(ui, n, vertical);
                 ui.painter().circle_filled(c, 9.0, p.blue);
                 let line = Stroke::new(1.8, Color32::WHITE);
                 ui.painter().line_segment([c - vec2(4.0, 0.0), c + vec2(4.0, 0.0)], line);
                 if !open {
                     ui.painter().line_segment([c - vec2(0.0, 4.0), c + vec2(0.0, 4.0)], line);
                 }
+                let button = Rect::from_center_size(c, vec2(22.0, 22.0));
+                clicked |= ui.interact(button, ui.scope_id().with(("toggle", i)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
+            }
+            if clicked {
+                match (&n.mac, &n.toggle) {
+                    (Some(mac), _) => spot = Some((view.spot.as_ref() != Some(mac)).then(|| mac.clone())),
+                    (None, Some((key, _))) => flip = Some(key.clone()),
+                    _ => {}
+                }
             }
         }
     });
     view.scene = Some(scene);
+
+    // the controls lie on the canvas, in layers of their own above it
+    let zoom = canvas.width() / scene.width().max(1.0);
+    egui::Area::new(egui::Id::unique("topology_zoom")).order(egui::Order::Middle).pivot(Align2::LEFT_BOTTOM).fixed_pos(canvas.left_bottom() + vec2(14.0, -14.0)).show(ui.ctx(), |ui| {
+        ui.spacing_mut().item_spacing.y = 8.0;
+        let turn = if view.vertical { ("right", "Switch to horizontal") } else { ("down", "Switch to vertical") };
+        match strip(ui, &[turn, ("fit", "Fit to screen")]) {
+            Some(0) => view.vertical = !view.vertical,
+            Some(_) => {
+                view.scene = None;
+                view.fitted = Default::default();
+            }
+            None => {}
+        }
+        match strip(ui, &[("+", "Zoom in"), ("-", "Zoom out")]) {
+            Some(0) => zoom_to = Some((zoom + 0.1).min(*zoom_range.end())),
+            Some(_) => zoom_to = Some((zoom - 0.1).max(*zoom_range.start())),
+            None => {}
+        }
+    });
+    if let (Some(z), Some(scene)) = (zoom_to, view.scene) {
+        view.scene = Some(Rect::from_center_size(scene.center(), canvas.size() / z));
+        ui.ctx().request_repaint();
+    }
+    egui::Area::new(egui::Id::unique("topology_expand")).order(egui::Order::Middle).pivot(Align2::RIGHT_TOP).fixed_pos(canvas.right_top() + vec2(-14.0, 14.0)).show(ui.ctx(), |ui| {
+        let all_open = nodes.iter().all(|n| n.toggle.as_ref().is_none_or(|(_, open)| *open));
+        if button(ui, if all_open { "Collapse all" } else { "Expand all" }, false).clicked() {
+            // closed access points and the gateway open again; groups are flipped where they must be
+            view.flipped.clear();
+            if all_open == input.starts_open() {
+                for d in &input.devices {
+                    let ap = d.ap.map_or("", |i| input.aps[i].as_str());
+                    let key = if view.group.unwrap_or(input.group) == 0 { category(d.kind).1 } else { &d.link_key };
+                    view.flipped.insert(format!("{ap}/{key}"));
+                }
+            }
+            ui.ctx().request_repaint();
+        }
+    });
     if nodes.len() <= 2 && !input.devices.is_empty() && !view.flipped.contains("gateway") {
         ui.painter().text(canvas.center_bottom() - vec2(0.0, 40.0), Align2::CENTER_CENTER, tr("No device matches the filter."), FontId::proportional(13.0), p.ink3);
     }
-    if moving {
+    if moving && st.live {
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
     }
     if let Some(key) = flip {
