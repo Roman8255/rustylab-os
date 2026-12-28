@@ -520,7 +520,7 @@ fn measurements_are_shown_where_they_are_known() {
     assert!(!overview.shown().contains("Good "), "{}", overview.shown());
     assert_shows(&page(&mut sim, &mut st, Module::Hardware, 0), &["1234 / 65536", "75% / 4.0 GB"]);
     let timeline = page(&mut sim, &mut st, Module::Timeline, 0);
-    assert_shows(&timeline, &["Link was down for at most 15 min, until 1 h 40 min ago", "Now", "Internet connection up"]);
+    assert_shows(&timeline, &["Link was down for at most 15 min, until 1 h 40 min ago", "Now", "Link up"]);
     assert_shows(&page(&mut sim, &mut st, Module::Speed, 0), &[]);
 
     // nothing measured: no rows, no zeros, and no way into the time machine
