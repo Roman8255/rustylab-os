@@ -233,6 +233,7 @@ pub fn start(host: Host, password: String, listen: &str) -> Result<(SocketAddr, 
     let listener = TcpListener::bind(addr).map_err(|e| format!("cannot listen on {addr}: {e}"))?;
     let bound = listener.local_addr().map_err(|e| e.to_string())?;
     let sh = Arc::new(Shared::new(host, password, bound.port()));
+    api::hardware::load(&sh);
     sh.sample();
     sh.refresh(true);
     let sampler = sh.clone();
