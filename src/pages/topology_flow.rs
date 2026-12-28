@@ -384,7 +384,7 @@ fn fork(ui: &Ui, n: &Node, vertical: bool) -> egui::Pos2 {
 /// Where the link from the parent arrives.
 fn entry(ui: &Ui, n: &Node, vertical: bool) -> egui::Pos2 {
     if vertical {
-        return n.anchor - vec2(0.0, ICON / 2.0 + 4.0);
+        return n.anchor - vec2(0.0, ICON / 2.0 - 4.0);
     }
     let into = match n.look {
         Look::Gateway => 46.0,
@@ -445,7 +445,7 @@ fn rates_line(ui: &mut Ui, n: &Node, top: f32, fade: f32) {
     rl(&mut child, format!("↓ {}", rate(n.rates.1)), 11.0, if idle { p.ink3 } else { p.down });
 }
 
-fn node_of(ui: &mut Ui, n: &Node, lit: bool, fade: f32) {
+fn node_of(ui: &mut Ui, n: &Node, vertical: bool, lit: bool, fade: f32) {
     let p = pal(ui);
     let f = |c: Color32| c.gamma_multiply(fade);
     let icon = Rect::from_center_size(n.anchor, egui::Vec2::splat(ICON));
@@ -479,6 +479,11 @@ fn node_of(ui: &mut Ui, n: &Node, lit: bool, fade: f32) {
         Look::Group(..) => {}
     }
     let mut y = icon.bottom() + 4.0;
+    // the vertical tree runs its links through the texts: they get a quiet ground
+    if vertical {
+        let under = Rect::from_min_max(pos2(n.rect.left(), y - 1.0), n.rect.max);
+        ui.painter().rect_filled(under, 6.0, p.bg.gamma_multiply(0.82));
+    }
     let title = fit(ui, &n.title, 12.0, TITLE_MAX);
     ui.painter().text(pos2(n.anchor.x, y), Align2::CENTER_TOP, title, FontId::proportional(12.0), f(p.ink));
     y += 15.0;
@@ -659,7 +664,7 @@ fn draw(ui: &mut Ui, input: &Input, st: &mut State) {
         let fade = |i: usize| if lit.is_empty() || lit.contains(&i) { 1.0 } else { 0.3 };
         moving = links(ui, &nodes, vertical, &lit, &mut view.flows, dt, zoomed);
         for (i, n) in nodes.iter().enumerate() {
-            node_of(ui, n, !lit.is_empty() && lit.contains(&i), fade(i));
+            node_of(ui, n, vertical, !lit.is_empty() && lit.contains(&i), fade(i));
             let mut clicked = false;
             if n.mac.is_some() || n.toggle.is_some() {
                 clicked = ui.interact(n.rect, ui.scope_id().with(("node", i)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
