@@ -115,11 +115,11 @@ impl Drop for Worker {
     }
 }
 
-fn hidden() -> bool {
+pub(super) fn hidden() -> bool {
     web_sys::window().and_then(|w| w.document()).is_some_and(|d| d.hidden())
 }
 
-async fn sleep(ms: i32) {
+pub(super) async fn sleep(ms: i32) {
     let timer = js_sys::Promise::new(&mut |done, _| {
         if let Some(w) = web_sys::window() {
             let _ = w.set_timeout_with_callback_and_timeout_and_arguments_0(&done, ms);

@@ -6,6 +6,10 @@
 //! Plan and state: `docs/WEB-UI.md`.
 pub mod api;
 #[cfg(target_arch = "wasm32")]
+pub mod files;
+#[cfg(target_arch = "wasm32")]
 pub mod start;
+#[cfg(target_arch = "wasm32")]
+pub mod traffic;
 #[cfg(target_arch = "wasm32")]
 pub mod worker;
