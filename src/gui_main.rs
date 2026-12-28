@@ -1052,6 +1052,7 @@ fn window_size(given: Option<String>) -> [f32; 2] {
     size.unwrap_or([1280.0, 820.0])
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--probe") {
