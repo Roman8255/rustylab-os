@@ -8,6 +8,7 @@
 //! fields, reasons are fixed texts. The one exception are a container's logs (`docker.rs`).
 
 pub(super) mod autopilot;
+mod autopilot_warm;
 pub(super) mod docker;
 pub(super) mod proxy;
 mod proxy_traffic;
@@ -18,7 +19,7 @@ mod proxy_direct;
 mod safety;
 mod system;
 #[cfg(test)]
-mod testing;
+pub(in crate::server) mod testing;
 
 use super::http::Reply;
 use super::{Host, Shared};
