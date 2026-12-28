@@ -22,6 +22,7 @@ mod drive;
 #[cfg(all(test, unix))]
 mod drive_tests;
 mod network;
+mod overview;
 mod safety;
 mod system;
 #[cfg(test)]
@@ -47,6 +48,7 @@ pub(super) struct State {
     control: control::State,
     docker: docker::State,
     network: network::State,
+    overview: overview::State,
     proxy: proxy::State,
     system: system::State,
     #[cfg(unix)]
@@ -60,6 +62,11 @@ pub(super) struct State {
 
 impl State {
     /// Something on the router was changed: the next answers must be read again.
+    /// The once-a-minute pings, for `/api/overview`.
+    pub(super) fn record_pings(&self, pings: &[crate::openwrt::Ping]) {
+        self.overview.record(pings);
+    }
+
     pub(super) fn changed(&self) {
         self.docker.changed();
         self.proxy.changed();
@@ -99,7 +106,7 @@ pub(super) fn get(sh: &Arc<Shared>, path: &str, query: &str) -> Option<Answer> {
         return Some(a);
     }
     network::get(sh, path).or_else(|| system::get(sh, path, query)).or_else(|| safety::get(sh, path)).or_else(|| docker::get(sh, path, query)).or_else(|| proxy::get(sh, path, query)).or_else(|| autopilot::get(sh, path))
-        .or_else(|| clients::get(sh, path)).or_else(|| control::get(sh, path)).or_else(|| zones::get(sh, path))
+        .or_else(|| clients::get(sh, path)).or_else(|| control::get(sh, path)).or_else(|| zones::get(sh, path)).or_else(|| overview::get(sh, path))
 }
 
 /// `from`: who asks, for `server::safety::Tokens::consume`.

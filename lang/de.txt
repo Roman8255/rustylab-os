@@ -935,6 +935,16 @@ Last 24 h => Letzte 24 h
 Active connections => Aktive Verbindungen
 Matching rules: => Passende Regeln:
 Show these connections => Diese Verbindungen anzeigen
+# --- Overview cards ---
+All {} clients => Alle Geräte ({})
+Proxy share (24 h) => Proxy-Anteil (24 h)
+Weak signal => Schwaches Signal
+unstable => instabil
+Tailnet address => Tailnet-Adresse
+Subnet routes => Subnetz-Routen
+Machines online => Geräte online
+Direct / relayed => Direkt / über Relay
+Offline => Offline
 # --- Zariadenia a ich riadenie ---
 Total traffic => Gesamtverkehr
 Controlled => Gesteuert

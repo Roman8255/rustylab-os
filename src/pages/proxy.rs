@@ -67,6 +67,14 @@ enum Act {
     Lock(String, bool),
 }
 
+impl View {
+    /// The sample home's core and its last day, for the overview.
+    pub(super) fn sample_answers(&self, sim: &Sim) -> (Option<Value>, Option<Value>) {
+        let d = self.sample.data(sim, "24h");
+        (d.status, d.traffic)
+    }
+}
+
 /// The answers the open tab draws. `None`: not there yet.
 #[derive(Default)]
 struct Data {
