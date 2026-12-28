@@ -285,7 +285,7 @@ pub fn status_bar(ui: &mut Ui, sim: &mut Sim, st: &mut State) {
         return;
     }
     let p = pal(ui);
-    egui::Panel::bottom("control_bar").frame(egui::Frame::new().fill(p.surface).inner_margin(egui::Margin::symmetric(16, 8))).show(ui, |ui| {
+    egui::Panel::bottom("control_bar").show_separator_line(false).frame(egui::Frame::new().fill(p.surface).inner_margin(egui::Margin::symmetric(16, 8))).show(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
             ui.label(rt("Active controls", 13.0, p.ink).strong());
             if paused > 0 {
