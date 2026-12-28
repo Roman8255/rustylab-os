@@ -92,6 +92,13 @@ fn interface(i: &Value) -> Value {
 
 // ---- ports
 
+/// The sockets among the devices of `/api/ports`; empty when they cannot be told.
+pub(super) fn physical_ports(sh: &Shared) -> Value {
+    let kept = &sh.api.network;
+    let all = kept.ports.get(|| ports(&sh.host, &mut lock(&kept.counted)));
+    list(&all, "ports").iter().filter(|p| p["physical"] == true).cloned().collect()
+}
+
 fn ports(h: &Host, before: &mut Option<(Instant, HashMap<String, Counters>)>) -> Value {
     let v = match ubus(h, "network.device", "status", None, ASK, "This device does not run OpenWrt's network service.") {
         Ok(v) => v,
