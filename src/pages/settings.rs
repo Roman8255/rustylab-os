@@ -4,7 +4,7 @@ use crate::theme::{self, pal};
 use crate::widgets::*;
 use crate::widgets_controls::checkbox;
 use crate::State;
-use egui::{Align, Layout, Ui};
+use egui::{Align, Ui};
 
 #[derive(Debug, PartialEq)]
 enum Link {
@@ -142,9 +142,42 @@ fn router_card(ui: &mut Ui, st: &mut State) {
     });
 }
 
-pub fn show(ui: &mut Ui, _sim: &mut Sim, st: &mut State) {
+/// (tab, name) of the sections in the side list.
+const SECTIONS: [(usize, &str); 4] = [(0, "General"), (super::ops::CRON, "Scheduled tasks"), (super::ops::AI, "AI & API"), (super::ops::SYSTEM, "System & firmware")];
+
+pub fn show(ui: &mut Ui, sim: &mut Sim, st: &mut State) {
+    let at = crate::Module::Settings.idx();
+    // the search's old entry for the tokens
+    if st.settings_focus == Some(4) {
+        st.settings_focus = None;
+        st.tab[at] = super::ops::AI;
+    } else if st.settings_focus.is_some() {
+        st.tab[at] = 0;
+    }
+    ui.horizontal_top(|ui| {
+        ui.vertical(|ui| {
+            ui.set_width(180.0);
+            ui.add_space(24.0);
+            for (tab, name) in SECTIONS {
+                ui.horizontal(|ui| {
+                    ui.add_space(16.0);
+                    // a section that is not here yet shows the general one
+                    let on = tab == if SECTIONS.iter().any(|(t, _)| *t == st.tab[at]) { st.tab[at] } else { 0 };
+                    if ui.selectable_label(on, crate::i18n::tr(name)).clicked() {
+                        st.tab[at] = tab;
+                    }
+                });
+            }
+        });
+        ui.vertical(|ui| match st.tab[at] {
+            tab @ (super::ops::CRON | super::ops::AI | super::ops::SYSTEM) => body(ui, |ui| super::ops::show(ui, st, tab)),
+            _ => general(ui, sim, st),
+        });
+    });
+}
+
+fn general(ui: &mut Ui, _sim: &mut Sim, st: &mut State) {
     let p = pal(ui);
-    let now = ui.ctx().input(|i| i.time);
     body(ui, |ui| {
         ui.label(rt("Gateway settings", 18.0, p.ink).strong());
         ui.add_space(12.0);
@@ -210,35 +243,6 @@ pub fn show(ui: &mut Ui, _sim: &mut Sim, st: &mut State) {
                 checkbox(ui, &mut st.notify[i], n);
             }
         });
-        // the tokens are only made-up ones
-        if st.sample {
-            ui.add_space(12.0);
-            focus(ui, st, 4);
-            card(ui, |ui| {
-                ui.horizontal(|ui| {
-                    title(ui, "AI access tokens");
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if button(ui, "Create token", true).clicked() {
-                            let n = st.tokens.len() + 1;
-                            st.tokens.push((format!("New token {n}"), "read-only · 7 days".into()));
-                            st.notify_toast(now, crate::i18n::tr("Token created (sample only — no real key is generated)"));
-                        }
-                    });
-                });
-                ui.add_space(6.0);
-                muted(ui, "Short-lived tokens let assistants read the dashboard. Shown here as sample data.");
-                ui.add_space(6.0);
-                let mut remove = None;
-                for (i, (n, d)) in st.tokens.iter().enumerate() {
-                    ui.horizontal(|ui| {
-                        ui.label(rt(n, 13.0, p.ink).strong());
-                        ui.label(rt(d, 12.5, p.ink3));
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| { if link(ui, "Revoke").clicked() { remove = Some(i); } });
-                    });
-                }
-                if let Some(i) = remove { st.tokens.remove(i); }
-            });
-        }
         ui.add_space(12.0);
         focus(ui, st, 5);
         card(ui, |ui| {

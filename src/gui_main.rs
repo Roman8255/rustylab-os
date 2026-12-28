@@ -54,7 +54,8 @@ impl Module {
             Module::Docker => &["Containers"],
             Module::Drive => &["Overview & space", "File manager", "Sleep & wake", "SMART health", "Network shares"],
             Module::Console => &["Console"],
-            Module::Settings => &["Gateway settings"],
+            // the further ones are in the page's own side list, the top bar shows one
+            Module::Settings => &["Gateway settings", "Firewall", "Broadband WAN", "LAN & DHCP", "Custom DNS", "Port forwarding", "Exposure & notifications", "VPN", "SQM traffic shaping", "Scheduled tasks", "AI & API", "System & firmware"],
         }
     }
     pub fn icon(self) -> Icon {
@@ -107,6 +108,8 @@ pub struct State {
     pub safety: pages::safety::SafetyState,
     /// What the client and policy pages remember, see `pages/control.rs`.
     pub control: pages::control::View,
+    pub ops: pages::ops::Ops,
+    pub events: pages::events::Events,
     /// Where that agent is for the window app, e.g. `http://192.168.1.1:4180`; empty: none.
     /// The password is kept only while the app runs.
     pub agent_url: String,
@@ -181,7 +184,7 @@ impl Default for State {
         State {
             module: Module::Overview, tab: [0; 13], dark: false, theme_pref: 1, live: true,
             search_open: false, search: String::new(), search_sel: 0, settings_focus: None, lang: 0, ov_wan: 0, ov_band: 0, cl_filter: 0, cl_query: String::new(),
-            cl_sel: None, route_client: None, route_mac: None, agent: Default::default(), safety: Default::default(), control: Default::default(), agent_url: String::new(), agent_pass: String::new(), proxy_chart: 0, docker: Default::default(), proxy: Default::default(), drive: Default::default(), topology: Default::default(), speed: SpeedPhase::Idle, speed_where: 0,
+            cl_sel: None, route_client: None, route_mac: None, agent: Default::default(), safety: Default::default(), ops: Default::default(), events: Default::default(), control: Default::default(), agent_url: String::new(), agent_pass: String::new(), proxy_chart: 0, docker: Default::default(), proxy: Default::default(), drive: Default::default(), topology: Default::default(), speed: SpeedPhase::Idle, speed_where: 0,
             speed_start: false, speed_page: Default::default(), speed_trace: Default::default(), remember: true, reconnect: false, keychain: false, speed_note: None, toast: None, confirm: None, tl_pos: 1.0,
             zone: [[true, true, true, true], [false, true, true, true], [false, false, true, true], [false, false, false, true]],
             notify: [true, true, false], gw_name: String::new(), hostname: String::new(),
@@ -782,7 +785,17 @@ impl App {
         icons::logo(ui.painter(), Rect::from_center_size(pos2(bar.left() + theme::RAIL_W / 2.0, bar.center().y), vec2(23.0, 23.0)));
         let tabs = pages::router::tabs(&self.st, self.st.module);
         let mi = self.st.module.idx();
-        let tabs_end = top_tabs(ui, bar, &mut self.st.tab[mi], tabs);
+        let tabs_end = if self.st.module == Module::Settings {
+            // one tab, whatever section is open; it leads back to the first
+            let mut sel = 0;
+            let end = top_tabs(ui, bar, &mut sel, tabs);
+            if ui.input(|i| i.pointer.primary_clicked()) && ui.input(|i| i.pointer.interact_pos()).is_some_and(|at| bar.contains(at) && at.x >= bar.left() + theme::RAIL_W && at.x <= end) {
+                self.st.tab[mi] = 0;
+            }
+            end
+        } else {
+            top_tabs(ui, bar, &mut self.st.tab[mi], tabs)
+        };
         // right actions
         let right = Rect::from_min_max(pos2(tabs_end + 8.0, bar.top()), pos2(bar.right() - 12.0, bar.bottom()));
         let right_start = ui.scope_builder(UiBuilder::new().max_rect(right), |ui| {

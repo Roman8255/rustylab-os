@@ -89,7 +89,7 @@ pub fn centre_title(st: &State) -> String {
 pub fn tabs(st: &State, m: Module) -> &'static [&'static str] {
     let all = m.tabs();
     // the floor plan needs rooms, which no router knows
-    if matches!(m, Module::Clients | Module::Topology) && !st.sample { &all[..1] } else { all }
+    if m == Module::Settings || matches!(m, Module::Clients | Module::Topology) && !st.sample { &all[..1] } else { all }
 }
 
 /// An OpenWrt reading in the same shape as the other routers'. An answer that has to be there
