@@ -13,6 +13,23 @@ const TEMPLATES: &[&str] = &[
     "bad reply",
     "login failed",
     "{} exited with code {}",
+    // the router agent, as the browser gets it
+    "{} exited with {}",
+    "{} did not finish in time",
+    "the agent refused the password",
+    "the agent answered HTTP {}",
+    "too many wrong passwords, try again in {} s",
+    "this request comes from another web page",
+    "bad MAC address",
+    "bad container request",
+    "unknown action",
+    "a speed test is already running",
+    "cannot start the speed test: {}",
+    "the speed test was lost",
+    "saved, but the firewall did not take it over: {}",
+    "Paused. Connections that are already open may go on: {}",
+    "the address of the device is not known.",
+    "they could not be ended ({}). The program conntrack is needed for that.",
     // connect/
     "cannot reach the router: {}",
     "cannot reach the router",
@@ -121,11 +138,23 @@ pub fn command(label: &str) -> String {
     tr(label)
 }
 
+/// Before the text of an answer that the user should read although the command worked.
+pub const NOTE: &str = "note:";
+/// The "error" of a command that may well have been carried out.
+pub const NO_REPLY: &str = "no reply";
+
 /// What to say when the router has carried out a command, or has not.
 pub fn done(label: &str, result: &Result<String, String>) -> String {
     match result {
         Ok(_) if label == super::console::SNAPSHOT => trf("Settings saved on the router in {}. Lost when it restarts.", &[super::console::SNAPSHOT_FILE]),
-        Ok(_) => trf("{}: done on the router", &[&command(label)]),
+        Ok(text) => {
+            let done = trf("{}: done on the router", &[&command(label)]);
+            match text.strip_prefix(NOTE) {
+                Some(note) => format!("{done}. {}", error(note)),
+                None => done,
+            }
+        }
+        Err(e) if e == NO_REPLY => trf("{}: no answer came back, it may have been carried out", &[&command(label)]),
         Err(e) => trf("{} failed: {}", &[&command(label), &error(e)]),
     }
 }
@@ -167,5 +196,11 @@ mod tests {
         assert_eq!(of(Cmd::Docker { name: "Console".into(), action: "stop".into() }), "Zastaviť (Console)");
         assert!(done(super::super::console::SNAPSHOT, &Ok(String::new())).contains("/tmp/"));
         assert!(done("Restart gateway", &Err("bad reply".into())).contains(&tr("bad reply")));
+        // what the agent in a browser adds
+        let note = format!("{NOTE}Paused. Connections that are already open may go on: the address of the device is not known.");
+        let shown = done("Pause 02:00:00:00:00:01", &Ok(note));
+        assert!(shown.contains("(02:00:00:00:00:01)") && !shown.contains("Paused.") && !shown.contains("the address"), "{shown}");
+        let lost = done("Restart gateway", &Err(NO_REPLY.into()));
+        assert!(lost.contains(&tr("Restart gateway")) && !lost.contains(NO_REPLY) && lost != done("Restart gateway", &Err("x".into())), "{lost}");
     }
 }
