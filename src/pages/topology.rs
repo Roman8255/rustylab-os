@@ -1,7 +1,7 @@
 use crate::icons;
 use crate::sim::*;
 use crate::theme::pal;
-use crate::widgets::{fit, muted};
+use crate::widgets::{fit, muted, rl, text_width};
 use crate::State;
 use egui::{pos2, vec2, Align2, Color32, FontId, Rect, Sense, Stroke, Ui};
 
@@ -9,9 +9,16 @@ pub fn show(ui: &mut Ui, sim: &mut Sim, _st: &mut State, tab: usize) {
     if tab == 0 { flow(ui, sim) } else { floorplan(ui, sim) }
 }
 
+/// Width of a box unless its texts need more.
+const NODE: f32 = 150.0;
+
 fn node(ui: &Ui, c: egui::Pos2, label: &str, sub: &str, kind: icons::Kind) {
+    wide_node(ui, c, NODE, label, sub, kind);
+}
+
+fn wide_node(ui: &Ui, c: egui::Pos2, width: f32, label: &str, sub: &str, kind: icons::Kind) {
     let p = pal(ui);
-    let r = Rect::from_center_size(c, vec2(150.0, 46.0));
+    let r = Rect::from_center_size(c, vec2(width, 46.0));
     ui.painter().rect_filled(r, 12.0, p.surface);
     ui.painter().rect_stroke(r, 12.0, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
     icons::device_glyph(ui.painter(), Rect::from_min_size(r.min + vec2(7.0, 7.0), vec2(32.0, 32.0)), kind, ui.visuals().dark_mode);
@@ -74,7 +81,8 @@ fn flow(ui: &mut Ui, sim: &mut Sim) {
 }
 
 /// The connected router with the devices it gave an address, grouped by the Wi-Fi network they
-/// are on. Only the line to the internet moves: the router counts no traffic per device.
+/// are on. Dots move only on lines whose speed is known: the one to the internet, and those to
+/// Wi-Fi groups whose every device was measured.
 pub fn real(ui: &mut Ui, sim: &Sim, st: &mut State) {
     let p = pal(ui);
     let Some((_, live)) = &st.rt else { return };
@@ -95,45 +103,81 @@ pub fn real(ui: &mut Ui, sim: &Sim, st: &mut State) {
         }
     }
     groups.sort_by(|a, b| (a.0.is_empty(), &a.0).cmp(&(b.0.is_empty(), &b.0)));
+    let snap = sim.real.as_ref().map(|r| &r.snap);
+    let fresh = live.error.is_none();
+    // (upload, download) of one device now
+    let device = |mac: &str| super::router_devices::station(snap, mac).map_or((None, None), |(_, s)| super::router_devices::now(s, fresh));
+    let any_rate = clients.iter().any(|c| device(&c.mac) != (None, None));
     egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
         const ROW: f32 = 30.0;
         const SHOWN: usize = 12;
         let height = |n: usize| (n.min(SHOWN + 1) as f32 * ROW).max(60.0) + 16.0;
         let total: f32 = groups.iter().map(|(_, all)| height(all.len())).sum();
-        let size = vec2(ui.available_width().max(860.0), ui.available_height().max(total + 60.0));
+        let count = |n: usize| crate::i18n::trf("{} clients", &[&n.to_string()]);
+        let label = |ui: &Ui, name: &str| if name.is_empty() { crate::i18n::tr("Wired or unknown") } else { fit(ui, name, 12.5, 150.0) };
+        // as wide as the longest text needs, so that no translation leaves its box
+        let group_w = groups.iter().map(|(name, all)| text_width(ui, &label(ui, name), 12.5).max(text_width(ui, &count(all.len()), 11.0)) + 58.0).fold(NODE, f32::max).ceil();
+        let leaf_w = if any_rate { 410.0 } else { 230.0 };
+        let rate = super::router_devices::rate;
+        // the two speeds of the line make this box wider than the others
+        let speeds = format!("{}  /  {}", rate(up), rate(down));
+        let inet_w = (text_width(ui, &speeds, 11.0) + 58.0).max(NODE).ceil();
+        let inet_x = (inet_w / 2.0 + 12.0).max(100.0);
+        let gap = NODE / 2.0 + group_w.max(inet_w) / 2.0 + 24.0;
+        let fixed = inet_x + group_w / 2.0 + 40.0 + leaf_w + 16.0;
+        let size = vec2(ui.available_width().max(fixed + 2.0 * gap), ui.available_height().max(total + 60.0));
         let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-        let colw = ((rect.width() - 240.0) / 3.0).max(200.0);
+        let colw = ((rect.width() - fixed) / 2.0).max(gap);
         let cy = rect.center().y;
-        let (inet, gw) = (pos2(rect.left() + 100.0, cy), pos2(rect.left() + 100.0 + colw, cy));
-        let rate = |v: Option<f32>| v.map(fmt_rate).unwrap_or_else(|| "—".into());
-        node(ui, inet, &crate::i18n::tr("Internet"), &format!("{}  /  {}", rate(up), rate(down)), icons::Kind::Nas);
+        let (inet, gw) = (pos2(rect.left() + inet_x, cy), pos2(rect.left() + inet_x + colw, cy));
+        wide_node(ui, inet, inet_w, &crate::i18n::tr("Internet"), &speeds, icons::Kind::Nas);
         let router = fit(ui, s.model.as_deref().unwrap_or("Router"), 12.5, 96.0);
         node(ui, gw, &router, s.wan_ip.as_deref().unwrap_or("—"), icons::Kind::Ap);
-        pipe(ui, pos2(inet.x + 75.0, cy), pos2(gw.x - 75.0, cy), t, down.unwrap_or(0.0), p.down);
+        // a line, with dots only when something is known to flow
+        let line = |ui: &Ui, a: egui::Pos2, b: egui::Pos2, mbps: Option<f32>| match mbps.filter(|v| *v > 0.001) {
+            Some(v) => pipe(ui, a, b, t, v, p.down),
+            None => {
+                let mid = (a.x + b.x) / 2.0;
+                ui.painter().add(egui::Shape::line(vec![a, pos2(mid, a.y), pos2(mid, b.y), b], Stroke::new(1.5, p.border)));
+            }
+        };
+        line(ui, pos2(inet.x + inet_w / 2.0, cy), pos2(gw.x - NODE / 2.0, cy), down);
         let mut y = cy - total / 2.0;
         for (name, all) in &groups {
             let h = height(all.len());
             let c = pos2(gw.x + colw, y + h / 2.0);
             y += h;
-            let label = if name.is_empty() { crate::i18n::tr("Wired or unknown") } else { fit(ui, name, 12.5, 96.0) };
             let kind = if name.is_empty() { icons::Kind::Laptop } else { icons::Kind::Ap };
-            let mid = (gw.x + 75.0 + c.x - 75.0) / 2.0;
-            ui.painter().add(egui::Shape::line(vec![pos2(gw.x + 75.0, cy), pos2(mid, cy), pos2(mid, c.y), pos2(c.x - 75.0, c.y)], Stroke::new(1.5, p.border)));
-            node(ui, c, &label, &crate::i18n::trf("{} clients", &[&all.len().to_string()]), kind);
+            // the sum of a group only when each of its devices was measured
+            let sum = all.iter().map(|d| device(&d.mac).1).sum::<Option<f32>>();
+            line(ui, pos2(gw.x + NODE / 2.0, cy), pos2(c.x - group_w / 2.0, c.y), sum);
+            wide_node(ui, c, group_w, &label(ui, name), &count(all.len()), kind);
             let shown = all.len().min(SHOWN);
             let rows = shown + usize::from(all.len() > SHOWN);
             let top = c.y - (rows as f32 - 1.0) * ROW / 2.0;
             for k in 0..rows {
-                let r = Rect::from_min_size(pos2(c.x + colw * 0.6, top + k as f32 * ROW - 12.0), vec2(230.0, 24.0));
-                ui.painter().line_segment([pos2(c.x + 75.0, c.y), pos2(r.left(), r.center().y)], Stroke::new(1.0, p.border));
+                let r = Rect::from_min_size(pos2(c.x + group_w / 2.0 + 40.0, top + k as f32 * ROW - 12.0), vec2(leaf_w, 24.0));
+                ui.painter().line_segment([pos2(c.x + group_w / 2.0, c.y), pos2(r.left(), r.center().y)], Stroke::new(1.0, p.border));
                 ui.painter().rect_filled(r, 12.0, p.surface);
                 ui.painter().rect_stroke(r, 12.0, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
-                let text = match all.get(k).filter(|_| k < shown) {
+                let found = all.get(k).filter(|_| k < shown);
+                let text = match found {
                     Some(d) if d.name.is_empty() => d.ip.clone(),
-                    Some(d) => format!("{}  {}", fit(ui, &d.name, 11.5, 110.0), d.ip),
+                    Some(d) => format!("{}  {}", fit(ui, &d.name, 11.5, 100.0), d.ip),
                     None => format!("+{}", all.len() - shown),
                 };
-                ui.painter().text(r.center(), Align2::CENTER_CENTER, text, FontId::proportional(11.5), p.ink2);
+                let measured = found.map(|d| device(&d.mac)).filter(|r| *r != (None, None));
+                let (at, anchor) = match measured {
+                    Some(_) => (pos2(r.left() + 12.0, r.center().y), Align2::LEFT_CENTER),
+                    None => (r.center(), Align2::CENTER_CENTER),
+                };
+                ui.painter().text(at, anchor, text, FontId::proportional(11.5), p.ink2);
+                if let Some((up, down)) = measured {
+                    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r.shrink2(vec2(10.0, 0.0))).layout(egui::Layout::right_to_left(egui::Align::Center)));
+                    child.spacing_mut().item_spacing.x = 8.0;
+                    rl(&mut child, format!("↓ {}", rate(down)), 11.5, p.down);
+                    rl(&mut child, format!("↑ {}", rate(up)), 11.5, p.up);
+                }
             }
         }
     });

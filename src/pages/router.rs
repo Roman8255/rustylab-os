@@ -18,7 +18,7 @@ fn speed(v: Option<f32>) -> String {
     v.map(|v| format!("{v:.1} Mbps")).unwrap_or_else(|| "—".into())
 }
 
-fn size(v: Option<u64>) -> String {
+pub(super) fn size(v: Option<u64>) -> String {
     match v {
         None => "—".into(),
         Some(b) if b >= 1_000_000_000 => format!("{:.1} GB", b as f64 / 1.0e9),
@@ -106,7 +106,11 @@ pub fn from_openwrt(s: &Snapshot) -> Status {
         wan_rx_bytes: s.rx_bytes,
         wan_tx_bytes: s.tx_bytes,
         extra: Vec::new(),
-        clients: s.leases.as_ref().map(|all| all.iter().map(|l| Client { name: l.hostname.clone(), ip: l.ip.clone(), mac: l.mac.clone(), rx_bytes: None, tx_bytes: None, link: wifi_link(s, &l.mac) }).collect()),
+        clients: s.leases.as_ref().map(|all| all.iter().map(|l| {
+            // counted by the access point: what it sends is what the device downloads
+            let wifi = super::router_devices::station(Some(s), &l.mac).map(|(_, w)| w);
+            Client { name: l.hostname.clone(), ip: l.ip.clone(), mac: l.mac.clone(), rx_bytes: wifi.and_then(|w| w.tx_bytes), tx_bytes: wifi.and_then(|w| w.rx_bytes), link: wifi_link(s, &l.mac) }
+        }).collect()),
     }
 }
 
@@ -134,6 +138,8 @@ pub fn available(sim: &Sim, st: &State, m: Module) -> bool {
         Module::Docker => kind.is_none() && sim.real.as_ref().is_none_or(|r| r.had_containers || r.snap.containers.is_some()),
         Module::Hardware => kind.is_none() && sim.real.as_ref().is_none_or(|r| r.had_hw || r.snap.hw.is_some()),
         Module::Console | Module::Topology => kind.is_none(),
+        // only the agent keeps a history; without one there is nothing to go back through
+        Module::Timeline => kind.is_none() && sim.real.as_ref().is_none_or(|r| r.snap.history.as_ref().is_some_and(super::timeline::measured)),
         _ => false,
     }
 }
@@ -159,6 +165,7 @@ pub fn real(ui: &mut Ui, sim: &mut Sim, st: &mut State) {
         (Some(None), Module::Hardware) => super::router_hw::show(ui, sim, st, st.tab[Module::Hardware.idx()]),
         (Some(None), Module::Console) => super::console::show(ui, sim, st),
         (Some(None), Module::Topology) => super::topology::real(ui, sim, st),
+        (Some(None), Module::Timeline) => super::timeline::real(ui, sim, st),
         (Some(_), _) => body(ui, |ui| {
             title(ui, "Nothing to show here yet");
             muted(ui, "Your router does not provide data for this page.");
@@ -225,7 +232,9 @@ fn matches(c: &Client, query: &str) -> bool {
 /// The device list. When it does not fit, columns are left out (the empty ones first, then the
 /// least needed); pointing at the name tells what they said. The pause link always stays.
 /// `paused` is given for OpenWrt, which can block a device.
-fn client_table(ui: &mut Ui, list: &[&Client], paused: Option<&[String]>, traffic: bool, cmds: &mut Vec<Cmd>) {
+/// `wifi` is the router's snapshot and whether it is current: its access points tell more
+/// about their devices.
+fn client_table(ui: &mut Ui, list: &[&Client], paused: Option<&[String]>, traffic: bool, wifi: (Option<&Snapshot>, bool), cmds: &mut Vec<Cmd>) {
     const GAP: f32 = 20.0;
     const ICON: f32 = 34.0;
     let p = pal(ui);
@@ -244,14 +253,28 @@ fn client_table(ui: &mut Ui, list: &[&Client], paused: Option<&[String]>, traffi
         let worth = if cells.iter().all(|c| c == "—") { 0 } else { worth };
         Col { head, cells, color, worth, width }
     };
+    let (snap, fresh) = wifi;
+    let on_air = traffic && super::router_devices::stations(snap).next().is_some();
+    let station = |c: &Client| super::router_devices::station(snap, &c.mac).map(|(_, s)| s);
+    // not every driver counts: a column nobody can fill is left out
+    let (rates, bytes) = super::router_devices::counted(super::router_devices::stations(snap).map(|(_, s)| s));
     let mut cols = vec![
         col("Connection", 2, p.ink2, &|c| or_dash(&c.link)),
-        col("Address", 5, p.ink2, &|c| or_dash(&c.ip)),
+        col("Address", 8, p.ink2, &|c| or_dash(&c.ip)),
         col("MAC", 1, p.ink2, &|c| or_dash(&c.mac)),
     ];
-    if traffic {
-        cols.push(col("Download", 4, p.down, &|c| size(c.rx_bytes)));
-        cols.push(col("Upload", 3, p.up, &|c| size(c.tx_bytes)));
+    if on_air {
+        use super::router_devices::{now, rate};
+        cols.push(col("Signal", 5, p.ink2, &|c| station(c).and_then(|s| s.signal).map_or_else(|| "—".into(), |d| format!("{d} dBm"))));
+        if rates {
+            cols.push(col("Download now", 7, p.down, &|c| rate(station(c).and_then(|s| now(s, fresh).1))));
+            cols.push(col("Upload now", 6, p.up, &|c| rate(station(c).and_then(|s| now(s, fresh).0))));
+        }
+    }
+    if traffic && (!on_air || bytes) {
+        let (down, up) = if on_air { ("Down since joining", "Up since joining") } else { ("Download", "Upload") };
+        cols.push(col(down, 4, p.down, &|c| size(c.rx_bytes)));
+        cols.push(col(up, 3, p.up, &|c| size(c.tx_bytes)));
     }
     let names = col("Name", 9, p.ink, &|c| or_dash(&c.name));
     let action = match paused {
@@ -303,19 +326,48 @@ fn client_table(ui: &mut Ui, list: &[&Client], paused: Option<&[String]>, traffi
 }
 
 /// The page with only the device list.
-fn clients(ui: &mut Ui, s: &Status, paused: Option<&[String]>, query: &str, cmds: &mut Vec<Cmd>) {
+fn clients(ui: &mut Ui, s: &Status, wifi: (Option<&Snapshot>, bool), query: &str, filter: &mut usize, cmds: &mut Vec<Cmd>) {
+    let snap = wifi.0;
+    let paused = snap.and_then(|s| s.paused.as_deref());
+    // by band, when every access point tells who is on it; a wired device is never certain
+    let radios = snap.and_then(|s| s.hw.as_ref()).and_then(|h| h.radios.as_ref().ok());
+    let told = radios.is_some_and(|all| all.iter().flat_map(|r| &r.networks).filter(|n| n.mode != "sta").all(|n| n.stations.is_ok()));
+    let mut bands: Vec<&str> = radios.into_iter().flatten().filter(|r| r.networks.iter().any(|n| n.mode != "sta")).filter_map(|r| r.band).collect();
+    bands.sort_unstable();
+    bands.dedup();
+    if told && !bands.is_empty() {
+        let labels: Vec<&str> = ["All"].into_iter().chain(bands.iter().copied()).chain(["Wired or unknown"]).collect();
+        *filter = (*filter).min(labels.len() - 1);
+        crate::widgets::tabs(ui, filter, &labels);
+        ui.add_space(10.0);
+    } else {
+        *filter = 0;
+    }
+    let chosen = *filter;
+    let in_band = |c: &Client| {
+        let on = super::router_devices::station(snap, &c.mac);
+        match chosen {
+            0 => true,
+            i if i <= bands.len() => on.and_then(|(r, _)| r.band) == Some(bands[i - 1]),
+            _ => on.is_none(),
+        }
+    };
     card(ui, |ui| {
         title(ui, "Network clients");
         let Some(list) = &s.clients else {
             muted(ui, "This router does not report its clients.");
             return;
         };
-        let list: Vec<&Client> = list.iter().filter(|c| matches(c, query)).collect();
-        if list.is_empty() && !query.trim().is_empty() {
+        let list: Vec<&Client> = list.iter().filter(|c| matches(c, query) && in_band(c)).collect();
+        if list.is_empty() && (!query.trim().is_empty() || chosen != 0) {
             muted(ui, "No matches");
             return;
         }
-        client_table(ui, &list, paused, true, cmds);
+        client_table(ui, &list, paused, true, wifi, cmds);
+        if super::router_devices::counted(super::router_devices::stations(snap).map(|(_, s)| s)) != (false, false) {
+            ui.add_space(6.0);
+            muted(ui, "Speed and traffic are known for Wi-Fi devices only.");
+        }
     });
 }
 
@@ -327,6 +379,8 @@ fn containers(ui: &mut Ui, snap: Option<&Snapshot>, lost: bool, query: &str, cmd
             muted(ui, if lost { "Containers are not being reported right now." } else { "This router does not report containers." });
             return;
         };
+        let running = list.iter().filter(|c| c.running).count().to_string();
+        muted(ui, &trf("{} / {} running", &[&running, &list.len().to_string()]));
         let q = query.trim().to_lowercase();
         let list: Vec<_> = list.iter().filter(|c| c.name.to_lowercase().contains(&q)).collect();
         if list.is_empty() && !q.is_empty() {
@@ -344,7 +398,8 @@ fn containers(ui: &mut Ui, snap: Option<&Snapshot>, lost: bool, query: &str, cmd
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     dot(ui, if c.running { p.ok } else { p.offline });
                     ui.add(egui::Label::new(raw(c.name.as_str(), 13.0, p.ink).strong()).truncate());
-                    ui.add(egui::Label::new(raw(c.status.as_str(), 12.0, p.ink3)).truncate());
+                    let about: Vec<&str> = [&c.status, &c.image, &c.port].into_iter().filter(|t| !t.is_empty()).map(String::as_str).collect();
+                    ui.add(egui::Label::new(raw(about.join(" · "), 12.0, p.ink3)).truncate());
                 });
             });
         }
@@ -384,7 +439,8 @@ fn dashboard(ui: &mut Ui, sim: &Sim, st: &mut State) {
     let mut cmds = Vec::new();
     let mut settings = false;
 
-    let left = |ui: &mut Ui, settings: &mut bool| {
+    let mut speed_test = false;
+    let left = |ui: &mut Ui, settings: &mut bool, speed_test: &mut bool| {
         ui.add_space(14.0);
         // without any word on how devices are connected, the ports are unknown: draw none
         let sockets = snap.and_then(|s| s.hw.as_ref()).and_then(|h| h.ports.as_ref().ok()).filter(|p| !p.is_empty());
@@ -455,7 +511,10 @@ fn dashboard(ui: &mut Ui, sim: &Sim, st: &mut State) {
         ui.add_space(8.0);
         hline(ui);
         ui.add_space(12.0);
-        title(ui, "Internet");
+        ui.horizontal(|ui| {
+            title(ui, "Internet");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| *speed_test |= link(ui, "Speed test").clicked());
+        });
         kv(ui, "Received", val(ui, size(s.wan_rx_bytes)));
         kv(ui, "Sent", val(ui, size(s.wan_tx_bytes)));
         ui.horizontal(|ui| {
@@ -478,6 +537,8 @@ fn dashboard(ui: &mut Ui, sim: &Sim, st: &mut State) {
                 });
             });
         }
+        super::router_stats::internet(ui, snap);
+        super::router_stats::latency(ui, snap);
         if let Some(all) = snap.and_then(|s| s.containers.as_ref()) {
             ui.add_space(8.0);
             hline(ui);
@@ -509,6 +570,7 @@ fn dashboard(ui: &mut Ui, sim: &Sim, st: &mut State) {
         ui.horizontal_wrapped(|ui| {
             ui.label(rt("Live internet throughput", 16.0, p.ink).strong());
             ui.add_space(8.0);
+            super::router_stats::total(ui, snap);
             rl(ui, format!("↑ {}", speed(u)), 13.5, p.up);
             rl(ui, format!("↓ {}", speed(d)), 13.5, p.down);
         });
@@ -546,10 +608,10 @@ fn dashboard(ui: &mut Ui, sim: &Sim, st: &mut State) {
             ui.add_space(8.0);
             hline(ui);
             ui.add_space(14.0);
-            super::router_devices::traffic(ui, snap, list);
+            super::router_devices::traffic(ui, snap, list, live.error.is_none());
             title(ui, "Devices");
             ui.add_space(8.0);
-            client_table(ui, &list.iter().collect::<Vec<_>>(), snap.and_then(|s| s.paused.as_deref()), false, cmds);
+            client_table(ui, &list.iter().collect::<Vec<_>>(), snap.and_then(|s| s.paused.as_deref()), false, (snap, false), cmds);
         }
         if kind.is_none() {
             ui.add_space(16.0);
@@ -566,7 +628,7 @@ fn dashboard(ui: &mut Ui, sim: &Sim, st: &mut State) {
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             egui::Frame::new().inner_margin(egui::Margin { left: 24, right: 26, top: 0, bottom: 0 }).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                left(ui, &mut settings);
+                left(ui, &mut settings, &mut speed_test);
             });
         });
     });
@@ -582,6 +644,8 @@ fn dashboard(ui: &mut Ui, sim: &Sim, st: &mut State) {
     st.cmds.append(&mut cmds);
     if settings {
         st.go(Module::Settings, 0);
+    } else if speed_test {
+        st.go(Module::Speed, 0);
     } else if radios {
         st.go(Module::Hardware, 1);
     }
@@ -619,6 +683,10 @@ fn wireless(ui: &mut Ui, hw: &Hardware, view_radios: &mut bool) {
     }
     let stations = || access.iter().filter_map(|(_, n)| n.stations.as_ref().ok()).flatten();
     let signals: Vec<i32> = stations().filter_map(|s| s.signal).collect();
+    // some drivers tell no signal at all; then there is no scale, rather than an empty one
+    if signals.is_empty() && stations().next().is_some() {
+        muted(ui, "This router's Wi-Fi does not report signal strength.");
+    }
     if !signals.is_empty() {
         ui.add_space(8.0);
         ui.horizontal(|ui| {
@@ -676,7 +744,7 @@ pub fn show(ui: &mut Ui, sim: &mut Sim, st: &mut State) {
         ui.add_space(10.0);
         match module {
             Module::Docker => containers(ui, snap, lost, query, &mut cmds),
-            _ => clients(ui, s, snap.and_then(|s| s.paused.as_deref()), query, &mut cmds),
+            _ => clients(ui, s, (snap, live.error.is_none()), query, &mut st.cl_filter, &mut cmds),
         }
     });
     st.cmds.append(&mut cmds);
