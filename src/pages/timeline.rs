@@ -130,7 +130,7 @@ fn devices(sim: &Sim, st: &mut State) -> Vec<Dev> {
 fn columns(ui: &mut Ui, st: &mut State, data: &Data) {
     let area = ui.available_rect_before_wrap();
     let (side_w, ruler_w) = match area.width() {
-        w if w >= 900.0 => (224.0, 208.0),
+        w if w >= 1100.0 => (224.0, 208.0),
         w if w >= 640.0 => (184.0, 150.0),
         _ => (0.0, 0.0),
     };
@@ -291,6 +291,14 @@ mod tests {
     }
 
     #[test]
+    fn short_hours_at_the_ends_join_their_neighbours() {
+        let h = side::hours(60, 1800);
+        assert_eq!((h.len(), h[0], h[23]), (24, (0, 3660), (DAY - 3540, DAY)));
+        assert_eq!(side::hours(3599, 1800)[23], (DAY - 3601, DAY));
+        assert_eq!(side::hours(1800, 1800).len(), 25);
+    }
+
+    #[test]
     fn steps_fill_what_the_minutes_do_not_cover() {
         let span = |age, len, up| Span { age, len, up, down: None };
         let all = merged(vec![span(0, 60, Some(1.0)), span(600, 60, None)], vec![span(0, 300, Some(2.0)), span(600, 300, Some(3.0))]);
@@ -362,6 +370,8 @@ mod tests {
                     }
                 }
                 assert!(texts.len() > 30, "{width}: {texts:?}");
+                let happened = crate::i18n::tr("Got address");
+                assert!(texts.iter().any(|t| t.0 == happened), "{lang} {width}: rows do not say what happened: {texts:?}");
                 for (i, a) in texts.iter().enumerate() {
                     for b in &texts[i + 1..] {
                         let common = a.1.intersect(b.1);
