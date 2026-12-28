@@ -1,6 +1,7 @@
 
 use super::{list, shown, size, word, Act, Ask, Data};
 use crate::i18n::{tr, trf};
+use crate::icons::Icon;
 use crate::theme::pal;
 use crate::widgets::*;
 use crate::widgets_controls::search_field;
@@ -47,6 +48,26 @@ fn path<'a>(status: &'a Value, group: &'a Value) -> Vec<&'a str> {
     steps
 }
 
+/// A group of one region: its name carries a flag or names a part of the world.
+fn regional(name: &str) -> bool {
+    name.chars().any(|c| ('\u{1F1E6}'..='\u{1F1FF}').contains(&c))
+        || name.split(|c: char| !c.is_alphanumeric()).any(|w| ["US", "EU", "UK", "Europe", "Asia", "America", "Japan", "Germany", "Austria", "Netherlands", "Singapore"].iter().any(|r| w.eq_ignore_ascii_case(r) && (w.len() > 2 || w == *r)))
+}
+
+fn group_icon(name: &str, type_: &str) -> Icon {
+    let n = name.to_lowercase();
+    let has = |words: &[&str]| words.iter().any(|w| n.contains(w));
+    if regional(name) || has(&["global"]) {
+        Icon::Globe
+    } else if has(&["ad", "block", "reject"]) && !has(&["load"]) {
+        Icon::Shield
+    } else if type_ != "Selector" {
+        Icon::Gauge
+    } else {
+        Icon::Box
+    }
+}
+
 pub(super) fn show(ui: &mut Ui, st: &mut State, status: &Value, data: &Data, act: &mut Option<Act>) {
     let p = pal(ui);
     let job = &status["job"];
@@ -68,9 +89,21 @@ pub(super) fn show(ui: &mut Ui, st: &mut State, status: &Value, data: &Data, act
         }
     });
     ui.add_space(10.0);
+    seg(ui, &mut st.proxy.kind, &["Groups", "Regions", "Rules and names"], false);
+    ui.add_space(10.0);
+    if st.proxy.kind == 2 {
+        rule_sets(ui, status);
+        ui.add_space(14.0);
+        if let Some(v) = &data.nikki {
+            super::nikki::show(ui, &mut st.proxy.form, v, act);
+        }
+        return;
+    }
+    let region = st.proxy.kind == 1;
     let q = st.proxy.query.trim().to_lowercase();
     let groups: Vec<&Value> = list(status, "groups")
         .iter()
+        .filter(|g| regional(word(g, "name")) == region)
         .filter(|g| q.is_empty() || word(g, "name").to_lowercase().contains(&q) || list(g, "all").iter().any(|n| n.as_str().is_some_and(|n| n.to_lowercase().contains(&q))))
         .collect();
     let chosen = groups.iter().find(|g| Some(word(g, "name")) == st.proxy.group.as_deref()).or(groups.first()).copied();
@@ -79,7 +112,12 @@ pub(super) fn show(ui: &mut Ui, st: &mut State, status: &Value, data: &Data, act
         for g in &groups {
             let on = chosen.is_some_and(|c| c["name"] == g["name"]);
             let text = format!("{}  ·  {}", shown(word(g, "name")), delay_text(status, word(g, "now")));
-            if ui.add(egui::Button::new(raw(text, 13.0, if on { p.blue } else { p.ink })).selected(on)).clicked() {
+            let clicked = ui.horizontal(|ui| {
+                let (r, _) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
+                crate::icons::draw(ui.painter(), group_icon(word(g, "name"), word(g, "type")), r, if on { p.blue } else { p.ink2 });
+                ui.add(egui::Button::new(raw(text, 13.0, if on { p.blue } else { p.ink })).selected(on)).clicked()
+            }).inner;
+            if clicked {
                 st.proxy.group = Some(word(g, "name").to_string());
             }
         }
@@ -131,6 +169,25 @@ pub(super) fn show(ui: &mut Ui, st: &mut State, status: &Value, data: &Data, act
         autopilot(ui, pilot, act);
         ui.add_space(14.0);
     }
+    };
+    if wide {
+        ui.horizontal_top(|ui| {
+            ui.allocate_ui_with_layout(egui::vec2(260.0, 0.0), egui::Layout::top_down_justified(egui::Align::Min), |ui| {
+                ui.set_width(260.0);
+                groups_list(ui, st);
+            });
+            ui.add_space(6.0);
+            ui.vertical(|ui| detail(ui, st, act));
+        });
+    } else {
+        ui.horizontal_wrapped(|ui| groups_list(ui, st));
+        ui.add_space(10.0);
+        detail(ui, st, act);
+    }
+}
+
+fn rule_sets(ui: &mut Ui, status: &Value) {
+    let p = pal(ui);
     card(ui, |ui| {
         title(ui, "Rule sets");
         if list(status, "providers").is_empty() {
@@ -147,21 +204,6 @@ pub(super) fn show(ui: &mut Ui, st: &mut State, status: &Value, data: &Data, act
             }
         });
     });
-    };
-    if wide {
-        ui.horizontal_top(|ui| {
-            ui.allocate_ui_with_layout(egui::vec2(260.0, 0.0), egui::Layout::top_down_justified(egui::Align::Min), |ui| {
-                ui.set_width(260.0);
-                groups_list(ui, st);
-            });
-            ui.add_space(6.0);
-            ui.vertical(|ui| detail(ui, st, act));
-        });
-    } else {
-        ui.horizontal_wrapped(|ui| groups_list(ui, st));
-        ui.add_space(10.0);
-        detail(ui, st, act);
-    }
 }
 
 /// What went and goes through a group.
@@ -217,6 +259,9 @@ fn autopilot(ui: &mut Ui, v: &Value, act: &mut Option<Act>) {
                 None => muted(ui, "Not checked yet"),
             }
         });
+        if v["warm"].is_object() {
+            super::map::warm(ui, &v["warm"]);
+        }
         for lane in list(v, "lanes") {
             ui.horizontal_wrapped(|ui| {
                 let group = word(lane, "group");

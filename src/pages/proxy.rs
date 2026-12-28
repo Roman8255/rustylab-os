@@ -9,6 +9,10 @@ mod sample;
 mod policy;
 #[path = "proxy_flows.rs"]
 mod flows;
+#[path = "proxy_map.rs"]
+mod map;
+#[path = "proxy_nikki.rs"]
+mod nikki;
 
 use super::body;
 use crate::agent::Reply;
@@ -25,7 +29,7 @@ use std::time::Duration;
 const WINDOWS: [&str; 4] = ["24h", "7d", "30d", "90d"];
 const DIMS: [&str; 4] = ["domains", "rules", "exits", "clients"];
 const MODES: [&str; 3] = ["global", "rule", "direct"];
-const POSTS: [&str; 8] = ["/api/proxy/mode", "/api/proxy/select", "/api/proxy/delay", "/api/proxy/close", "/api/proxy/rules", "/api/autopilot/mode", "/api/autopilot/probe", "/api/autopilot/lock"];
+const POSTS: [&str; 12] = ["/api/nikki/rules", "/api/nikki/action", "/api/nikki/dns", "/api/nikki/dns-sync", "/api/proxy/mode", "/api/proxy/select", "/api/proxy/delay", "/api/proxy/close", "/api/proxy/rules", "/api/autopilot/mode", "/api/autopilot/probe", "/api/autopilot/lock"];
 /// Bars of the live chart.
 const SAMPLES: usize = 160;
 
@@ -44,6 +48,12 @@ pub struct View {
     /// Filter of the rankings.
     find: String,
     sample: sample::Sample,
+    /// The chosen region of the map, and where its arcs start.
+    region: Option<String>,
+    home: Option<String>,
+    /// Which groups the policy tab lists.
+    kind: usize,
+    form: nikki::Form,
 }
 
 /// What waits for the user's yes.
@@ -52,6 +62,9 @@ enum Ask {
     Mode(&'static str),
     CloseAll,
     Managed,
+    Nikki(&'static str),
+    NameAdd(String, String, String),
+    NameDelete(String),
 }
 
 /// Something the user pressed.
@@ -62,6 +75,8 @@ enum Act {
     Close(String),
     UpdateRules,
     Ask(Ask),
+    Rules(Value),
+    SyncNames,
     Pilot(&'static str),
     Probe,
     Lock(String, bool),
@@ -74,6 +89,7 @@ struct Data {
     flows: Option<Value>,
     traffic: Option<Value>,
     pilot: Option<Value>,
+    nikki: Option<Value>,
     problem: Option<String>,
 }
 
@@ -146,6 +162,7 @@ fn read(sim: &Sim, st: &mut State, tab: usize) -> Data {
     if tab == 1 {
         // an older agent without it must not hide the groups
         d.pilot = fetch(st, "/api/autopilot", 5, &mut None);
+        d.nikki = fetch(st, "/api/nikki", 5, &mut None);
     }
     d.problem = problem;
     for path in POSTS {
@@ -198,6 +215,9 @@ fn dialog(ctx: &egui::Context, sim: &mut Sim, st: &mut State, now: f64) {
         Some(Ask::Mode(m)) => (tr("Switch the proxy mode?"), trf("All traffic is routed anew in {} mode. Open connections may break.", &[&tr(mode_name(m))])),
         Some(Ask::CloseAll) => (tr("Close all connections?"), tr("Every connection through the proxy core is cut. Programs open new ones.")),
         Some(Ask::Managed) => (tr("Let the autopilot switch nodes?"), tr("It changes the node of its groups by itself when one stops answering.")),
+        Some(Ask::Nikki(a)) => (tr("Change Nikki?"), trf("Nikki is told to {}. Connections may break.", &[&tr(action_name(a))])),
+        Some(Ask::NameAdd(d, ..)) => (tr("Change a local name?"), trf("dnsmasq will answer {} with your address.", &[d])),
+        Some(Ask::NameDelete(d)) => (tr("Change a local name?"), trf("The own answer for {} is removed.", &[d])),
         None => (String::new(), String::new()),
     };
     let Some(yes) = confirm(ctx, egui::Id::unique("proxy_ask"), ask.is_some(), &title, &text, "Confirm", ask == Some(Ask::CloseAll)) else { return };
@@ -212,7 +232,19 @@ fn dialog(ctx: &egui::Context, sim: &mut Sim, st: &mut State, now: f64) {
         Ask::Mode(mode) => st.agent.post_confirmed("/api/proxy/mode", json!({"mode": mode}), "proxy-mode", mode),
         Ask::CloseAll => st.agent.post_confirmed("/api/proxy/close", json!({"all": true}), "nikki-op", "close-all"),
         Ask::Managed => st.agent.post_confirmed("/api/autopilot/mode", json!({"mode": "managed"}), "nikki-op", "autopilot-managed"),
+        Ask::Nikki(a) => st.agent.post_confirmed("/api/nikki/action", json!({"action": a}), "nikki-op", a),
+        Ask::NameAdd(d, a, aaaa) => st.agent.post_confirmed("/api/nikki/dns", json!({"op": "add", "domain": d, "a": a, "aaaa": aaaa}), "config.apply", &d),
+        Ask::NameDelete(d) => st.agent.post_confirmed("/api/nikki/dns", json!({"op": "delete", "domain": d}), "config.apply", &d),
     };
+}
+
+fn action_name(action: &str) -> &'static str {
+    match action {
+        "start" => "Start",
+        "stop" => "Stop",
+        "update" => "Update subscription",
+        _ => "Restart",
+    }
 }
 
 fn mode_name(mode: &str) -> &'static str {
@@ -245,6 +277,8 @@ fn press(sim: &mut Sim, st: &mut State, act: Act, now: f64) {
         Act::Pilot(mode) => ("/api/autopilot/mode", json!({"mode": mode})),
         Act::Probe => ("/api/autopilot/probe", json!({})),
         Act::Lock(group, locked) => ("/api/autopilot/lock", json!({"group": group, "locked": locked})),
+        Act::Rules(body) => ("/api/nikki/rules", body),
+        Act::SyncNames => ("/api/nikki/dns-sync", json!({})),
         Act::Ask(_) => return,
     };
     st.agent.post(path, body);
@@ -395,9 +429,20 @@ fn traffic(ui: &mut Ui, st: &mut State, data: &Data, open: &mut Option<usize>) {
         let all = (proxy + direct).max(1) as f32;
         share_row(ui, &tr("Proxy"), proxy as f32 / all, p.blue, &size(proxy));
         share_row(ui, &tr("Direct"), direct as f32 / all, p.ok, &size(direct));
+        if !t["past"].is_null() {
+            let past = t["past"]["up"].as_u64().unwrap_or(0).saturating_add(t["past"]["down"].as_u64().unwrap_or(0));
+            kv(ui, "Past the proxy core", raw_val(ui, size(past)));
+        }
+        map::apps(ui, list(t, "apps"));
         if !list(t, "countries").is_empty() {
             ui.add_space(8.0);
             ui.label(rt("Visited regions", 13.0, p.ink2));
+            let View { region, home, .. } = &mut st.proxy;
+            map::map(ui, list(t, "countries"), region, home.as_deref());
+            let chosen = list(t, "countries").iter().find(|r| Some(word(r, "key")) == region.as_deref());
+            if let Some(row) = chosen {
+                map::details(ui, row, proxy + direct, region, home);
+            }
             for row in list(t, "countries").iter().take(8) {
                 let name = match word(row, "key") { "?" => tr("Unknown"), code => code.to_string() };
                 share_row(ui, &name, total(row) as f32 / all, if row["proxy"] == true { p.blue } else { p.ok }, &size(total(row)));
