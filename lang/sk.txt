@@ -1653,3 +1653,13 @@ Network shares are not available => Sieťové zdieľania nie sú dostupné
 {} shared folders / {} connected => Zdieľané priečinky: {} / pripojení: {}
 Shared folders => Zdieľané priečinky
 No preview => Bez náhľadu
+# --- Speed test: the stage ---
+This device => Toto zariadenie
+Wi-Fi or cable => Wi-Fi alebo kábel
+Target node => Cieľový uzol
+No node available => Žiadny dostupný uzol
+Nodes available: {} => Dostupné uzly: {}
+Results: {} => Výsledky: {}
+Last => Posledný
+Mode => Režim
+Target => Cieľ
