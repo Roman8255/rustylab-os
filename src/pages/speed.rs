@@ -1,3 +1,4 @@
+use crate::clock::SystemTime;
 use crate::i18n::{tr, trf};
 use crate::sim::*;
 use crate::speedtest::Part;
@@ -49,20 +50,36 @@ fn glide(ui: &Ui, value: Option<f32>) -> (Option<f32>, f32) {
 }
 
 /// Upload goes up in blue, download goes down in green: one 2 px bar per sample, newest on the right.
-fn trace(ui: &mut Ui, samples: &[Vec<f32>; 2]) {
+fn trace(ui: &mut Ui, samples: &[Vec<(f32, SystemTime)>; 2]) {
     let p = pal(ui);
-    let (r, _) = ui.allocate_exact_size(vec2(320.0, 56.0), Sense::hover());
+    let (r, resp) = ui.allocate_exact_size(vec2(320.0, 56.0), Sense::hover());
     if samples.iter().all(Vec::is_empty) { return; }
-    let max = samples.iter().flatten().fold(1.0f32, |a, v| a.max(*v));
+    let max = samples.iter().flatten().fold(1.0f32, |a, s| a.max(s.0));
     let mid = r.center().y;
     ui.painter().hline(r.x_range(), mid, Stroke::new(1.0, p.track));
     for (i, color, way) in [(1, p.up, -1.0), (0, p.down, 1.0)] {
-        for (n, v) in samples[i].iter().rev().take(64).enumerate() {
+        for (n, (v, _)) in samples[i].iter().rev().take(64).enumerate() {
             let x = r.right() - 2.0 - n as f32 * 5.0;
             let h = (v / max * (r.height() / 2.0 - 2.0)).max(1.0);
             ui.painter().line_segment([pos2(x, mid + way), pos2(x, mid + way * (1.0 + h))], Stroke::new(2.0, color));
         }
     }
+    let Some(at) = resp.hover_pos() else { return };
+    let n = ((r.right() - at.x) / 5.0).max(0.0) as usize;
+    // the two directions were measured one after the other: each bar has its own time
+    let [down, up] = [0, 1].map(|i| samples[i].iter().rev().take(64).nth(n));
+    if up.is_none() && down.is_none() { return; }
+    chart_marker(ui.painter(), ui, r.right() - 2.0 - n as f32 * 5.0, r);
+    chart_tooltip(ui, |ui| {
+        for (sample, text, color) in [(up, "Upload {}", p.up), (down, "Download {}", p.down)] {
+            ui.label(rt(trf(text, &[&rate_text(sample.map(|s| s.0))]), 12.5, color).strong());
+            if let Some((_, when)) = sample {
+                let secs = SystemTime::now().duration_since(*when).unwrap_or_default().as_secs();
+                let time = wall_clock(*when).map_or_else(|| ago(secs), |t| format!("{t} · {}", ago(secs)));
+                ui.label(raw(time, 11.5, p.ink3));
+            }
+        }
+    });
 }
 
 pub fn show(ui: &mut Ui, sim: &mut Sim, st: &mut State) {

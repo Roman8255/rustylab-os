@@ -329,7 +329,7 @@ fn hardware_json(hw: &Hardware, taken_ms: u64) -> Value {
         }
     }
     let port = |p: &Port| json!({"name": p.name, "link": p.link, "speed_mbps": p.speed.map(|s| s.0), "full_duplex": p.speed.map(|s| s.1), "rx_bytes": p.rx_bytes, "tx_bytes": p.tx_bytes});
-    let station = |s: &Station| json!({"mac": s.mac, "signal": s.signal, "rx_link": s.rx_link, "tx_link": s.tx_link});
+    let station = |s: &Station| json!({"mac": s.mac, "signal": s.signal, "rx_link": s.rx_link, "tx_link": s.tx_link, "rx_bytes": s.rx_bytes, "tx_bytes": s.tx_bytes});
     let network = |n: &WifiNetwork| json!({"device": n.device, "ssid": n.ssid, "mode": n.mode, "noise": n.noise, "stations": part(&n.stations, station)});
     json!({
         "taken_ms": taken_ms, "wan_port": hw.wan_port, "ports": part(&hw.ports, port),
@@ -630,7 +630,7 @@ mod tests {
                 assert_eq!(v.as_object().unwrap().len(), 2, "{p}");
             }
         }
-        assert_eq!(fake.ran("ubus call"), 3); // the WAN is not asked for when the ports are unknown
+        assert_eq!(fake.ran("ubus call network"), 3); // the WAN is not asked for when the ports are unknown
         let (odd, _) = Fake::default().on("ubus call network.interface dump", "[]").on("ubus call network.device status", "").serve("api-odd");
         assert_eq!(get_json(odd, "/api/network")["available"], false);
         assert_eq!(get_json(odd, "/api/ports")["available"], false);

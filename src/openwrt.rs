@@ -97,6 +97,12 @@ pub struct Station {
     /// Mbps the radio link allows right now, from and to the device.
     pub rx_link: Option<f32>,
     pub tx_link: Option<f32>,
+    /// Bytes the access point has received from and sent to the device since it joined.
+    pub rx_bytes: Option<u64>,
+    pub tx_bytes: Option<u64>,
+    /// Mbps since the reading before, as the access point sees it, filled in by [`Real`].
+    pub rx_mbps: Option<f32>,
+    pub tx_mbps: Option<f32>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -165,6 +171,46 @@ pub struct Snapshot {
     pub lan6: Vec<Ipv6Addr>,
     /// Whether flow offloading is on; `None` when the firewall could not be read.
     pub offload: Option<bool>,
+    pub metrics: Metrics,
+    /// Asked for now and then; `None` when this reading does not carry it.
+    pub history: Option<History>,
+}
+
+/// What only the agent measures. `None` means not measured, never zero.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Metrics {
+    /// Processor use in percent since the reading before.
+    pub cpu: Option<f32>,
+    /// Connections the router tracks now, and the most it can.
+    pub connections: Option<(u64, u64)>,
+    /// Bytes of the router's storage: in all and free.
+    pub disk: Option<(u64, u64)>,
+    /// Round trip to fixed hosts on the internet; `ms` is `None` when the host did not answer.
+    pub pings: Vec<Ping>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ping {
+    pub host: String,
+    pub ms: Option<f32>,
+}
+
+/// Internet traffic of the last day in equal steps, oldest first.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct History {
+    pub step_s: u32,
+    pub steps: Vec<Step>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Step {
+    /// Seconds between the end of this step and the moment the answer was made.
+    pub age_s: u64,
+    /// Bytes received and sent; `None` where nothing was measured.
+    pub rx: Option<u64>,
+    pub tx: Option<u64>,
+    /// Whether the internet connection was up; `None` where that is not known.
+    pub up: Option<bool>,
 }
 
 /// Things the UI can ask the router to do.
@@ -229,7 +275,10 @@ impl Real {
         match (&mut snap.hw, self.snap.hw.take()) {
             // the agent repeats a reading until there is a new one: it keeps its speeds
             (Some(now), Some(before)) if now.at == before.at => *now = before,
-            (Some(now), Some(before)) => port_speeds(&before, now),
+            (Some(now), Some(before)) => {
+                port_speeds(&before, now);
+                station_speeds(&before, now);
+            }
             (none @ None, before) if !whole => *none = before,
             _ => {}
         }
@@ -239,6 +288,9 @@ impl Real {
             snap.conntrack = self.snap.conntrack.take();
         }
         self.last = Some((snap.rx_bytes, snap.tx_bytes, at));
+        if snap.history.is_none() {
+            snap.history = self.snap.history.take();
+        }
         self.had_containers |= snap.containers.is_some();
         self.had_hw |= snap.hw.is_some();
         self.snap = snap;
@@ -250,6 +302,11 @@ impl Real {
         self.rate = (None, None);
         for p in self.snap.hw.iter_mut().flat_map(|h| h.ports.iter_mut().flatten()) {
             (p.rx_mbps, p.tx_mbps) = (None, None);
+        }
+        for n in self.snap.hw.iter_mut().flat_map(|h| h.radios.iter_mut().flatten()).flat_map(|r| &mut r.networks) {
+            for s in n.stations.iter_mut().flatten() {
+                (s.rx_mbps, s.tx_mbps) = (None, None);
+            }
         }
     }
 
@@ -287,6 +344,21 @@ fn port_speeds(before: &Hardware, now: &mut Hardware) {
         if let Some(o) = old.iter().find(|o| o.name == p.name) {
             p.rx_mbps = mbps(o.rx_bytes, p.rx_bytes, seconds);
             p.tx_mbps = mbps(o.tx_bytes, p.tx_bytes, seconds);
+        }
+    }
+}
+
+/// The same for the Wi-Fi clients, each on its network.
+fn station_speeds(before: &Hardware, now: &mut Hardware) {
+    let seconds = now.at.saturating_duration_since(before.at).as_secs_f32();
+    let (Ok(old), Ok(new)) = (&before.radios, &mut now.radios) else { return };
+    for net in new.iter_mut().flat_map(|r| &mut r.networks) {
+        let Some(then) = old.iter().flat_map(|r| &r.networks).find(|n| n.device == net.device).and_then(|n| n.stations.as_ref().ok()) else { continue };
+        for s in net.stations.iter_mut().flatten() {
+            if let Some(o) = then.iter().find(|o| o.mac == s.mac) {
+                s.rx_mbps = mbps(o.rx_bytes, s.rx_bytes, seconds);
+                s.tx_mbps = mbps(o.tx_bytes, s.tx_bytes, seconds);
+            }
         }
     }
 }
@@ -428,7 +500,9 @@ pub fn parse_stations(v: &Value) -> Option<Vec<Station>> {
     let link = |v: &Value| v["rate"].as_f64().filter(|r| *r > 0.0).map(|r| r as f32 / 1000.0);
     let all = v["results"].as_array()?.iter().filter_map(|s| {
         let mac = s["mac"].as_str().filter(|m| valid_mac(m))?.to_uppercase();
-        Some(Station { mac, signal: dbm(&s["signal"]), rx_link: link(&s["rx"]), tx_link: link(&s["tx"]) })
+        // a driver that does not count leaves a zero
+        let bytes = |v: &Value| v["bytes"].as_u64().filter(|b| *b > 0);
+        Some(Station { mac, signal: dbm(&s["signal"]), rx_link: link(&s["rx"]), tx_link: link(&s["tx"]), rx_bytes: bytes(&s["rx"]), tx_bytes: bytes(&s["tx"]), rx_mbps: None, tx_mbps: None })
     });
     Some(all.collect())
 }
@@ -488,8 +562,16 @@ pub fn parse_docker_ps(text: &str) -> Vec<ContainerInfo> {
 }
 
 /// Average in milliseconds from the last line of `ping`: `round-trip min/avg/max = 16.4/17.0/17.5 ms`.
+/// Other systems write `min/avg/max/mdev = …`.
 pub fn parse_ping(text: &str) -> Option<f32> {
-    text.lines().find_map(|l| l.split_once("min/avg/max")?.1.split('/').nth(1)?.trim().parse().ok())
+    text.lines().find_map(|l| l.split_once("min/avg/max")?.1.split_once('=')?.1.split('/').nth(1)?.trim().parse().ok())
+}
+
+/// (total, free) bytes of the writable root from ubus `system info`, which counts in KiB.
+/// Releases before 22.03 do not tell.
+pub fn parse_root_disk(v: &Value) -> Option<(u64, u64)> {
+    let kib = |key: &str| v["root"][key].as_u64()?.checked_mul(1024);
+    kib("total").zip(kib("free")).filter(|(total, free)| *total > 0 && free <= total)
 }
 
 pub fn mac_key(mac: &str) -> String {
@@ -601,7 +683,9 @@ impl Client {
 
     pub fn snapshot(&self, with_docker: bool) -> Result<Snapshot, String> {
         let (hostname, model, release) = parse_board(&self.call("system", "board", json!({}))?);
-        let (uptime_s, load1, mem_total, mem_free) = parse_info(&self.call("system", "info", json!({}))?);
+        let info = self.call("system", "info", json!({}))?;
+        let (uptime_s, load1, mem_total, mem_free) = parse_info(&info);
+        let metrics = Metrics { disk: parse_root_disk(&info), ..Metrics::default() };
         let read = |path: &str| match self.call("file", "read", json!({"path": path})) {
             Ok(v) => v["data"].as_str().map(String::from),
             Err(e) if e == NO_DATA => Some(String::new()),
@@ -621,7 +705,7 @@ impl Client {
         let conntrack = if with_docker { self.exec("/bin/cat", &["/proc/net/nf_conntrack"]).ok() } else { None };
         // last, so that the slow questions above do not come between the counters and their time
         let (rx_bytes, tx_bytes) = self.wan_counters(&wan);
-        Ok(Snapshot { taken_ms: None, hostname, model, release, uptime_s, load1, mem_total, mem_free, leases, rx_bytes, tx_bytes, wan_ip, hw: None, temp_c, paused, containers, conntrack, conntrack_asked: with_docker, lan6, offload })
+        Ok(Snapshot { taken_ms: None, hostname, model, release, uptime_s, load1, mem_total, mem_free, leases, rx_bytes, tx_bytes, wan_ip, hw: None, temp_c, paused, containers, conntrack, conntrack_asked: with_docker, lan6, offload, metrics, history: None })
     }
 
     /// (received, sent) bytes of the WAN device. When the device changes, for example after a
@@ -1004,7 +1088,7 @@ fn mock_reply(req: &Value, started: Instant, st: &Mutex<MockState>) -> Value {
         _ if sid == NULL_SESSION => json!([6]),
         _ if s.broken.iter().any(|b| *b == format!("{obj} {method}") || args["path"] == **b) => json!([9]),
         ("system", "board") => json!([0, {"hostname": "mock-gateway", "model": "Mock x86 Gateway", "release": {"distribution": "OpenWrt", "version": "23.05.5", "description": "OpenWrt 23.05.5 (mock)"}}]),
-        ("system", "info") => json!([0, {"uptime": 3_650_000 + secs as u64, "load": [(0.42 * 65536.0) as u64, 20000, 15000], "memory": {"total": 16_200_000_000u64, "free": 9_000_000_000u64, "available": 11_000_000_000u64}}]),
+        ("system", "info") => json!([0, {"uptime": 3_650_000 + secs as u64, "load": [(0.42 * 65536.0) as u64, 20000, 15000], "memory": {"total": 16_200_000_000u64, "free": 9_000_000_000u64, "available": 11_000_000_000u64}, "root": {"total": 249_000, "free": 182_000, "used": 67_000, "avail": 182_000}}]),
         ("system", "reboot") => {
             s.log.push("reboot".into());
             json!([0, {}])
@@ -1080,10 +1164,14 @@ fn mock_reply(req: &Value, started: Instant, st: &Mutex<MockState>) -> Value {
             _ => json!([4]),
         },
         ("iwinfo", "assoclist") => {
-            let station = |mac: &str, signal: i32, rx: u32, tx: u32| json!({"mac": mac, "signal": signal, "noise": -95, "rx": {"rate": rx}, "tx": {"rate": tx}});
+            // the link rates, and bytes that grow: `down` and `up` are what the device moves a second
+            let station = |mac: &str, signal: i32, rx: u32, tx: u32, down: f64, up: f64| {
+                let bytes = |a_second: f64| 1_000_000 + (secs * a_second) as u64;
+                json!({"mac": mac, "signal": signal, "noise": -95, "rx": {"rate": rx, "bytes": bytes(up)}, "tx": {"rate": tx, "bytes": bytes(down)}})
+            };
             match args["device"].as_str() {
-                Some("phy0-ap0") => json!([0, {"results": [station("02:4C:AB:00:00:21", -78, 26_000, 52_000)]}]),
-                Some("phy1-ap0") => json!([0, {"results": [station("02:4C:AB:00:00:0A", -48, 1_080_600, 1_200_900), station("02:4C:AB:00:00:15", -66, 432_300, 648_500)]}]),
+                Some("phy0-ap0") => json!([0, {"results": [station("02:4C:AB:00:00:21", -78, 26_000, 52_000, 12_000.0, 2_000.0)]}]),
+                Some("phy1-ap0") => json!([0, {"results": [station("02:4C:AB:00:00:0A", -48, 1_080_600, 1_200_900, 3_000_000.0, 500_000.0), station("02:4C:AB:00:00:15", -66, 432_300, 648_500, 250_000.0, 40_000.0)]}]),
                 Some("phy1-ap1") => json!([0, {"results": []}]),
                 _ => json!([4]),
             }
@@ -1415,6 +1503,7 @@ mod tests {
     fn reads_the_ping_summary() {
         assert_eq!(parse_ping("64 bytes from 192.0.2.1\nround-trip min/avg/max = 16.426/17.036/17.466 ms\n"), Some(17.036));
         assert_eq!(parse_ping("5 packets transmitted, 0 packets received, 100% packet loss\n"), None);
+        assert_eq!(parse_ping("rtt min/avg/max/mdev = 9.1/10.5/12.0/0.4 ms\n"), Some(10.5));
     }
 
     /// An answer of the agent is whole: what it no longer knows must not stay on screen.
@@ -1559,7 +1648,11 @@ mod tests {
         assert_eq!(r.networks[1].stations, Ok(vec![]), "no clients is not unknown");
         // values the router does not know
         let s = parse_stations(&json!({"results": [{"mac": "02:00:00:00:00:01", "signal": 0, "rx": {"rate": 0}}, {"mac": "x"}]})).unwrap();
-        assert_eq!(s, [Station { mac: "02:00:00:00:00:01".into(), signal: None, rx_link: None, tx_link: None }]);
+        assert_eq!(s, [Station { mac: "02:00:00:00:00:01".into(), signal: None, rx_link: None, tx_link: None, rx_bytes: None, tx_bytes: None, rx_mbps: None, tx_mbps: None }]);
+        // Broadcom's driver on a Raspberry Pi measures no signal and says zero everywhere
+        let pi = json!({"mac": "02:00:00:00:00:01", "signal": 0, "signal_avg": 0, "noise": 0, "connected_time": 60, "rx": {"rate": 72200, "bytes": 5}, "tx": {"rate": 65000, "bytes": 6}});
+        let s = &parse_stations(&json!({"results": [pi]})).unwrap()[0];
+        assert_eq!((s.signal, s.rx_link, s.rx_bytes, s.tx_bytes, dbm(&json!(0))), (None, Some(72.2), Some(5), Some(6), None));
         let old = parse_radios(&json!({"radio0": {"config": {"hwmode": "11a", "channel": 44, "htmode": "HT40+"}}}));
         assert_eq!((old[0].band, old[0].channel.as_deref(), old[0].width_mhz, old[0].up), (Some("5 GHz"), Some("44"), Some(40), None));
     }
@@ -1600,6 +1693,41 @@ mod tests {
         assert_eq!(speed(&r), (None, Some(0.0)));
         r.update(snap(30, Some(99_000_000)), t);
         assert_eq!(speed(&r), (None, Some(0.0)), "no speed across a gap");
+    }
+
+    #[test]
+    fn station_speeds_need_two_readings_and_not_the_ports() {
+        let t = Instant::now();
+        let snap = |s: u64, down: u64| {
+            let results = json!({"results": [{"mac": "02:00:00:00:00:01", "rx": {"bytes": 500}, "tx": {"bytes": down}}]});
+            let network = WifiNetwork { device: "phy0-ap0".into(), ssid: String::new(), mode: "ap".into(), noise: None, stations: Ok(parse_stations(&results).unwrap()) };
+            let radio = Radio { name: "radio0".into(), up: None, band: None, channel: None, width_mhz: None, networks: vec![network] };
+            Snapshot { hw: Some(Hardware { ports: Err(Missing::Denied), radios: Ok(vec![radio]), wan_port: None, at: t + Duration::from_secs(s) }), ..Default::default() }
+        };
+        let speed = |r: &Real| { let s = &r.snap.hw.as_ref().unwrap().radios.as_ref().unwrap()[0].networks[0].stations.as_ref().unwrap()[0]; (s.rx_mbps, s.tx_mbps) };
+        let mut r = Real::new(snap(0, 1_000_000));
+        assert_eq!(speed(&r), (None, None));
+        r.update(snap(10, 11_000_000), t);
+        assert_eq!(speed(&r), (Some(0.0), Some(8.0)));
+        // the device joined again, then a long silence
+        r.update(snap(20, 100), t);
+        assert_eq!(speed(&r), (Some(0.0), None));
+        r.update(snap(60, 1_000), t);
+        assert_eq!(speed(&r), (None, None));
+        r.update(snap(70, 2_000), t);
+        r.missed();
+        assert_eq!(speed(&r), (None, None));
+        assert_eq!(parse_stations(&json!({"results": [{"mac": "02:00:00:00:00:01", "rx": {"bytes": 0}}]})).unwrap()[0].rx_bytes, None);
+    }
+
+    #[test]
+    fn the_root_storage_is_counted_in_kib() {
+        assert_eq!(parse_root_disk(&json!({"root": {"total": 100, "free": 40}})), Some((102_400, 40_960)));
+        for v in [json!({}), json!({"root": {"total": 0, "free": 0}}), json!({"root": {"total": 1, "free": 2}})] {
+            assert_eq!(parse_root_disk(&v), None, "{v}");
+        }
+        let c = logged_in(serve_mock("127.0.0.1:0").unwrap());
+        assert_eq!(c.snapshot(false).unwrap().metrics.disk, Some((249_000 * 1024, 182_000 * 1024)));
     }
 
     #[test]

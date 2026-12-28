@@ -1,6 +1,6 @@
 //! The agent's requests and answers. Nothing here needs a browser.
 use crate::clock::Instant;
-use crate::openwrt::{Cmd, ContainerInfo, Hardware, Lease, Missing, Port, Radio, Snapshot, Station, WifiNetwork};
+use crate::openwrt::{Cmd, ContainerInfo, Hardware, History, Lease, Metrics, Missing, Ping, Port, Radio, Snapshot, Station, Step, WifiNetwork};
 use crate::speedtest::{Event, Part, Report};
 use serde_json::{json, Value};
 use std::sync::OnceLock;
@@ -39,7 +39,7 @@ fn hardware(v: &Value) -> Option<Hardware> {
         tx_bytes: p["tx_bytes"].as_u64(),
         ..Default::default()
     };
-    let station = |s: &Value| Station { mac: text(&s["mac"]), signal: int(&s["signal"]), rx_link: mbps(&s["rx_link"]), tx_link: mbps(&s["tx_link"]) };
+    let station = |s: &Value| Station { mac: text(&s["mac"]), signal: int(&s["signal"]), rx_link: mbps(&s["rx_link"]), tx_link: mbps(&s["tx_link"]), rx_bytes: s["rx_bytes"].as_u64(), tx_bytes: s["tx_bytes"].as_u64(), rx_mbps: None, tx_mbps: None };
     let network = |n: &Value| WifiNetwork { device: text(&n["device"]), ssid: text(&n["ssid"]), mode: text(&n["mode"]), noise: int(&n["noise"]), stations: part(&n["stations"], station) };
     let radio = |r: &Value| Radio {
         name: text(&r["name"]),
@@ -50,6 +50,32 @@ fn hardware(v: &Value) -> Option<Hardware> {
         networks: r["networks"].as_array().into_iter().flatten().map(network).collect(),
     };
     Some(Hardware { ports: part(&v["ports"], port), radios: part(&v["radios"], radio), wan_port: v["wan_port"].as_str().map(String::from), at })
+}
+
+/// What an older agent does not send stays unknown.
+fn metrics(v: &Value) -> Metrics {
+    let pair = |v: &Value, a: &str, b: &str| v[a].as_u64().zip(v[b].as_u64());
+    let ping = |p: &Value| Some(Ping { host: p["host"].as_str()?.to_string(), ms: p["ms"].as_f64().map(|n| n as f32) });
+    Metrics {
+        cpu: v["cpu"].as_f64().map(|n| n as f32),
+        connections: pair(&v["connections"], "count", "max"),
+        disk: pair(&v["disk"], "total", "free"),
+        pings: v["pings"].as_array().into_iter().flatten().filter_map(ping).collect(),
+    }
+}
+
+/// `/api/history`. `None`: this is not such an answer.
+pub fn history(v: &Value) -> Option<History> {
+    let step = |s: &Value| Some(Step { age_s: s["age_s"].as_u64()?, rx: s["rx"].as_u64(), tx: s["tx"].as_u64(), up: s["up"].as_bool() });
+    let step_s = v["step_s"].as_u64().and_then(|n| u32::try_from(n).ok()).filter(|n| *n > 0)?;
+    Some(History { step_s, steps: v["steps"].as_array()?.iter().filter_map(step).collect() })
+}
+
+/// The history `seconds` after it was answered: every step is that much older, and those that
+/// are over a day old are gone.
+pub fn aged(history: &History, seconds: u64) -> History {
+    let older = |s: &Step| Some(Step { age_s: s.age_s.saturating_add(seconds), ..s.clone() }).filter(|s| s.age_s < 24 * 3600);
+    History { step_s: history.step_s, steps: history.steps.iter().filter_map(older).collect() }
 }
 
 /// `/api/snapshot`. `None`: this is not an answer of the agent.
@@ -84,6 +110,9 @@ pub fn snapshot(v: &Value) -> Option<Snapshot> {
         conntrack: v["conntrack"].as_str().map(String::from),
         // left out when it was not asked for; there but empty when it could not be read
         conntrack_asked: v.get("conntrack").is_some(),
+        metrics: metrics(&v["metrics"]),
+        // asked for on its own, see `history`
+        history: None,
     })
 }
 
@@ -189,6 +218,32 @@ mod tests {
         assert!(s.leases.is_none() && s.paused.is_none() && s.containers.is_none() && s.wan_ip.is_none());
         #[cfg(feature = "gui")]
         assert_eq!(crate::pages::router::from_openwrt(&s), crate::connect::Status::default());
+    }
+
+    #[test]
+    fn metrics_and_station_bytes_of_an_old_agent_are_unknown() {
+        let s = snapshot(&json!({"hostname": ""})).unwrap();
+        assert_eq!(s.metrics, Metrics::default());
+        let metrics = json!({"cpu": null, "connections": null, "disk": {"total": 5, "free": 0}, "pings": [{"host": "a", "ms": null}, {"ms": 1.0}]});
+        let m = snapshot(&json!({"hostname": "", "metrics": metrics})).unwrap().metrics;
+        assert_eq!((m.cpu, m.connections, m.disk, m.pings), (None, None, Some((5, 0)), vec![Ping { host: "a".into(), ms: None }]));
+        let station = |s: Value| {
+            let radios = json!([{"name": "radio0", "networks": [{"stations": [s]}]}]);
+            let s = snapshot(&json!({"hostname": "", "hw": {"taken_ms": 1, "radios": radios}})).unwrap();
+            let s = s.hw.unwrap().radios.unwrap()[0].networks[0].stations.clone().unwrap()[0].clone();
+            (s.rx_bytes, s.tx_bytes)
+        };
+        assert_eq!(station(json!({"mac": "x"})), (None, None));
+        assert_eq!(station(json!({"mac": "x", "rx_bytes": 7, "tx_bytes": 9})), (Some(7), Some(9)));
+    }
+
+    #[test]
+    fn the_history_grows_older_while_it_is_kept() {
+        assert_eq!((history(&json!({"error": "x"})), history(&json!({"step_s": 0, "steps": []}))), (None, None));
+        let v = json!({"step_s": 300, "steps": [{"age_s": 86_090, "rx": 1, "tx": 2, "up": true}, {"age_s": 10, "rx": null, "tx": null, "up": null}, {}]});
+        let h = history(&v).unwrap();
+        assert_eq!(h.steps, [Step { age_s: 86_090, rx: Some(1), tx: Some(2), up: Some(true) }, Step { age_s: 10, ..Default::default() }]);
+        assert_eq!(aged(&h, 400).steps, [Step { age_s: 410, ..Default::default() }]);
     }
 
     /// Ports keep their speeds while the agent repeats a reading.

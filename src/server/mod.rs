@@ -22,8 +22,10 @@
 mod api;
 mod cli;
 mod console;
+mod history;
 mod host;
 mod http;
+mod metrics;
 mod status;
 mod traffic_api;
 mod web;
@@ -55,6 +57,9 @@ pub struct Shared {
     pub status: Mutex<Status>,
     pub traffic: capture::Capture,
     api: api::State,
+    history: Mutex<history::Log>,
+    /// Uptime at our start and the id of this start of the router, for the history.
+    booted: (Option<f64>, String),
     guard: Mutex<Guard>,
     began: Instant,
 }
@@ -64,7 +69,10 @@ impl Shared {
     fn new(host: Host, password: String, port: u16) -> Shared {
         let traffic = capture::Capture::new(host.capture.clone(), &host.lan, port, capture::MAX_RUN);
         let speed = Mutex::new(Speed { url: speedtest::base_url(), plan: speedtest::Plan::default(), running: None, last: None });
-        Shared { speed, host, password, status: Mutex::default(), traffic, guard: Mutex::default(), api: Default::default(), began: Instant::now() }
+        let uptime = host.read("/proc/uptime").and_then(|t| t.split_whitespace().next()?.parse::<f64>().ok()).filter(|u| *u >= 0.0);
+        let boot = host.read("/proc/sys/kernel/random/boot_id").unwrap_or_default().trim().to_string();
+        let history = uptime.map(|now| history::load(&host, now, &boot)).unwrap_or_default();
+        Shared { speed, host, password, status: Mutex::default(), traffic, guard: Mutex::default(), api: Default::default(), history: Mutex::new(history), booted: (uptime, boot), began: Instant::now() }
     }
 }
 
@@ -91,6 +99,7 @@ fn handle(stream: TcpStream, from: IpAddr, sh: Arc<Shared>) {
         ("GET", p) if console::file(&sh.host, p).is_some_and(|f| f.send(&stream, query)) => {}
         ("GET", "/api/snapshot") => respond(&stream, 200, "application/json", sh.snapshot_json(query != "conntrack=0").to_string().as_bytes(), ""),
         ("GET", "/api/status") => respond(&stream, 200, "application/json", sh.status_json().to_string().as_bytes(), ""),
+        ("GET", "/api/history") => respond(&stream, 200, "application/json", sh.history_json().to_string().as_bytes(), ""),
         ("GET", p) if p.starts_with("/api/traffic/") => match sh.traffic_get(p, query) {
             Ok(r) => respond(&stream, 200, r.ctype, &r.body, &r.extra),
             Err((code, e)) => respond(&stream, code, "application/json", json!({"error": e}).to_string().as_bytes(), ""),
@@ -184,6 +193,8 @@ pub fn start(host: Host, password: String, listen: &str) -> Result<(SocketAddr, 
         std::thread::sleep(Duration::from_secs(5));
         slow.refresh(true);
     })?;
+    let measuring = sh.clone();
+    background(move || measuring.measure_on())?;
     let shared = sh.clone();
     background(move || accept(&listener, &shared))?;
     Ok((bound, sh))

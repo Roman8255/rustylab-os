@@ -131,7 +131,9 @@ and removal with `opkg` or `apk`. Everything about it: [docs/ROUTER.md](docs/ROU
 The agent refuses to listen on the network without a password. Every request is checked,
 commands only accept validated values, and POSTs must be JSON. The web console is lighter than
 the window app (overview, speed test, clients with pause, containers, quick actions).
-For live packet capture install `tcpdump` on the router (`opkg install tcpdump`); `--lan` picks the interface (default `br-lan`).
+The agent pings `1.1.1.1`, `8.8.8.8` and `9.9.9.9` about once a minute to show latency, also while nobody is watching.
+
+For live packet capture install `tcpdump` on the router (`apk add tcpdump`; older versions: `opkg install tcpdump`); `--lan` picks the interface (default `br-lan`).
 Run `rustylab-os --serve` on a Mac or Linux computer to try it locally (`--listen`, `--password`, `--wan`).
 
 ## Run
@@ -231,6 +233,7 @@ Everything above has a short script in `scripts/` (and a `make` name — run `ma
 | `scripts/e2e-package.sh [binary] [version…]` | Install, use, upgrade and remove them on real OpenWrt systems (Docker; `WEB=folder` takes a built console) |
 | `scripts/bundle-macos.sh` | macOS app `dist/RustyLab OS.app`, signed with `SIGN_IDENTITY` |
 | `scripts/deploy-router.sh root@host ['password'] [file]` | Install or upgrade the agent and browser console on an OpenWrt router; settings stay (`RUSTYLAB_WEB=no`: agent alone) |
+| `SSID=name scripts/pi-router.sh setup` | Make a Raspberry Pi on a cable a router: cable = internet, built-in Wi-Fi = new network `192.168.1.0/24`; `confirm` keeps it, else the old settings return |
 | `scripts/allow-speed-test.sh root@host` | Let the window app run the speed test and read ports and Wi-Fi on an OpenWrt router |
 | `scripts/virus-scan.sh [path…]` | Antivirus check with ClamAV (the source tree by default) |
 | `scripts/translate.sh [--check]` | Translate texts missing in `lang/` with Claude (`ant auth login` or `ANTHROPIC_API_KEY`, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart); `--check` only lists them |

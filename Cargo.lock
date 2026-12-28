@@ -2281,6 +2281,7 @@ dependencies = [
  "getrandom",
  "image",
  "js-sys",
+ "libc",
  "md-5",
  "num-bigint",
  "security-framework",

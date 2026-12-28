@@ -1,11 +1,11 @@
 //! `openwrt::Worker` in a browser: asks the agent this page came from.
 use super::api;
 use crate::clock::Instant;
-use crate::openwrt::{cmd_label, Cmd, Msg};
+use crate::openwrt::{cmd_label, Cmd, History, Msg};
 use crate::pages::messages::{NOTE, NO_REPLY};
 use crate::speedtest::Event;
 use serde_json::Value;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -25,6 +25,12 @@ const SPEED_MOST: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// The connection table is large: it comes with every fifth reading of the page that shows it.
 const TABLE_EVERY: u32 = 5;
+
+/// The day's history changes every five minutes; an agent that has none is asked no more often.
+const HISTORY_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// The latest history and when it came.
+type Kept = Rc<RefCell<Option<(History, Instant)>>>;
 
 /// Set by the window app: whether the open page shows the connection table.
 pub static TABLE_WANTED: AtomicBool = AtomicBool::new(false);
@@ -50,16 +56,30 @@ impl Worker {
         let since_table = Rc::new(Cell::new(0));
         let worker = Worker { rx, tx: tx.clone(), stop: stop.clone(), repaint: repaint.clone(), since_table: since_table.clone() };
         spawn_local(async move {
+            let (kept, mut asked) = (Kept::default(), None::<Instant>);
             while !stop.get() {
                 // Nothing is drawn in a hidden tab, so nobody would take the answers out.
                 if !hidden() {
+                    if asked.is_none_or(|t| t.elapsed() >= HISTORY_EVERY) {
+                        asked = Some(Instant::now());
+                        // beside the readings, which must not wait for it
+                        let kept = kept.clone();
+                        spawn_local(async move {
+                            if let Some(h) = ask("GET", "/api/history", None, READ_MS).await.ok().and_then(|v| api::history(&v)) {
+                                *kept.borrow_mut() = Some((h, Instant::now()));
+                            }
+                        });
+                    }
                     // on another page the count stays at the start, so it comes at once on return
                     let wanted = TABLE_WANTED.load(Ordering::Relaxed);
                     let n = since_table.get();
                     since_table.set(if wanted { (n + 1) % TABLE_EVERY } else { 0 });
                     let path = if wanted && n == 0 { "/api/snapshot" } else { "/api/snapshot?conntrack=0" };
                     let answer = ask("GET", path, None, READ_MS).await;
-                    let answer = answer.and_then(|v| api::snapshot(&v).ok_or_else(|| "the router's answer could not be read".into()));
+                    let mut answer = answer.and_then(|v| api::snapshot(&v).ok_or_else(|| "the router's answer could not be read".into()));
+                    if let Ok(snap) = &mut answer {
+                        snap.history = kept.borrow().as_ref().map(|(h, at)| api::aged(h, at.elapsed().as_secs()));
+                    }
                     if tx.send(Msg::Snapshot(answer)).is_err() {
                         break;
                     }

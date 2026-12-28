@@ -76,7 +76,8 @@ Built with `scripts/build-web.sh` (profile `web`, `opt-level = "s"`, without `wa
 ### 2. All other pages and actions (done)
 Every page the window app opens for a connected OpenWrt router: Overview, Clients, Docker, Hardware,
 Console, Speed (run by the router), Settings, Traffic, and the search over devices and containers.
-Proxy, Policy, Drive, Topology and Timeline exist only for the sample home and stay greyed.
+Proxy, Policy, Drive and Timeline exist only for the sample home and stay greyed. Topology shows
+the connected OpenWrt router's own devices (no floor plan).
 
 - `/api/snapshot` includes ports, Wi-Fi (read in the background, at most every 10 s) and the connection
   table. The table is large, so the browser asks for it only while Traffic is open, with every fifth reading

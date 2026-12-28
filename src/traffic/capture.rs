@@ -207,7 +207,7 @@ impl Source for Tcpdump {
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| match e.kind() {
-                std::io::ErrorKind::NotFound => "tcpdump is not installed (on OpenWrt: opkg update && opkg install tcpdump)".to_string(),
+                std::io::ErrorKind::NotFound => "tcpdump is not installed (on OpenWrt: apk add tcpdump, or opkg install tcpdump on older versions)".to_string(),
                 _ => format!("cannot start tcpdump: {e}"),
             })?;
         let (Some(out), Some(mut err)) = (child.stdout.take(), child.stderr.take()) else {
