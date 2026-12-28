@@ -190,6 +190,21 @@ fn add_task(ui: &mut Ui, st: &mut State) {
     }
 }
 
+/// Where an assistant reaches the console: the address the app connects to, in a browser the
+/// one the page came from. The sample home has a made-up one.
+fn endpoint_base(sample: bool, agent_url: &str) -> String {
+    if !sample {
+        #[cfg(target_arch = "wasm32")]
+        if let Some(origin) = crate::webapp::address::origin() {
+            return origin;
+        }
+        if !agent_url.trim().is_empty() {
+            return agent_url.trim().trim_end_matches('/').to_string();
+        }
+    }
+    "http://192.0.2.1:4180".into()
+}
+
 fn ai(ui: &mut Ui, st: &mut State, now: f64) {
     let p = pal(ui);
     let sample = json!({"available": true, "mcp": true, "password": true, "now": 0,
@@ -212,7 +227,7 @@ fn ai(ui: &mut Ui, st: &mut State, now: f64) {
                 muted(ui, "Set a password for the console first.");
             }
         });
-        let base = if st.sample || st.agent_url.trim().is_empty() { "http://192.0.2.1:4180" } else { st.agent_url.trim().trim_end_matches('/') };
+        let base = endpoint_base(st.sample, &st.agent_url);
         pad(ui, |ui| kv_copy(ui, "Endpoint", &format!("{base}/mcp")));
         pad(ui, |ui| kv_copy(ui, "Header", "Authorization: Bearer <token>"));
     });

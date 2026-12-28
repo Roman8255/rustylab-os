@@ -734,12 +734,12 @@ fn preset_bar(ui: &mut Ui, t: &mut TrafficState) {
 /// Says why a flow based tab is empty, with a way to the source bar.
 fn empty_flows(ui: &mut Ui, st: &mut State) {
     card(ui, |ui| {
-        muted(ui, match st.traffic.source {
+        let why = match st.traffic.source {
             Source::Sample => "No packets yet.",
             Source::Agent => "Nothing captured yet. Connect to the router agent and start capturing.",
             Source::File => "No connections. Open a .pcap file on the Packets tab.",
-        });
-        if link(ui, "Choose the data source").clicked() {
+        };
+        if crate::widgets_controls::empty_state(ui, crate::icons::Icon::Traffic, why, Some("Choose the data source")) {
             st.tab[st.module.idx()] = 0;
         }
     });
