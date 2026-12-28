@@ -110,6 +110,8 @@ pub fn dot(ui: &mut Ui, color: Color32) {
     ui.painter().circle_filled(r.center(), 3.5, color);
 }
 
+// `Danger` and `seg_outline` wait for the pages still to be ported
+#[allow(dead_code)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Variant {
     Primary,
@@ -177,7 +179,7 @@ pub fn seg(ui: &mut Ui, sel: &mut usize, labels: &[&str], full: bool) -> bool {
         x += w + gap;
         let resp = ui.interact(r, ui.scope_id().with(("seg", i, l)), Sense::click());
         if *sel == i {
-            thumb(ui, r, p.surface);
+            thumb(ui, r, p.seg_on);
         }
         let col = if *sel == i || resp.hovered() { p.ink } else { p.ink2 };
         ui.painter().text(r.center(), Align2::CENTER_CENTER, crate::i18n::tr(l), font.clone(), col);
@@ -193,6 +195,7 @@ pub fn seg(ui: &mut Ui, sel: &mut usize, labels: &[&str], full: bool) -> bool {
 
 /// The card-inset segmented control (`.u5-seg-outline`): equal parts, the chosen one in blue.
 /// Returns true when the selection changed.
+#[allow(dead_code)]
 pub fn seg_outline(ui: &mut Ui, sel: &mut usize, labels: &[&str]) -> bool {
     let p = pal(ui);
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 42.0), Sense::hover());
