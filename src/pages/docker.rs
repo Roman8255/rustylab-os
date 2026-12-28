@@ -2,17 +2,23 @@
 //! Three sources: the made-up sample home, the router agent (everything the page can show), and
 //! the router's own list over ubus, which is used while there is no agent's answer.
 use super::body;
+use super::kit;
 use crate::clock::Instant;
 use crate::i18n::{tr, trf};
+use crate::icons::Icon;
 use crate::openwrt::{protection, Cmd};
 use crate::sim::{hash, Sim};
 use crate::theme::{pal, Pal};
 use crate::widgets::*;
 use crate::State;
-use egui::{pos2, vec2, Align, Align2, Color32, FontId, Layout, Rect, Sense, Ui, UiBuilder};
+use egui::{pos2, vec2, Align, Align2, Color32, FontId, Layout, Rect, Response, Sense, Shape, Stroke, Ui, UiBuilder};
 use serde_json::{json, Value};
 use std::time::Duration;
 
+#[path = "docker_logo.rs"]
+mod logo;
+
+const NO_DOCKER: &str = "Docker is not available on this router.";
 const ACTION_PATH: &str = "/api/docker/action";
 /// How long a first press of Stop or Restart waits for the second.
 const ARMED: Duration = Duration::from_secs(5);
@@ -266,34 +272,19 @@ pub fn show(ui: &mut Ui, sim: &mut Sim, st: &mut State) {
     finish_actions(st, t);
     let mut pressed: Option<(String, &'static str)> = None;
     body(ui, |ui| {
+        let Some(rows) = &rows else {
+            missing(ui, sim, problem.as_deref());
+            return;
+        };
         if let Some(why) = &problem {
             ui.label(raw(super::messages::error(why), 13.0, p.bad));
             ui.add_space(6.0);
         }
-        let Some(rows) = &rows else {
-            muted(ui, if problem.is_some() { "Containers are not being reported right now." } else { "Loading…" });
-            return;
-        };
-        let running = rows.iter().filter(|r| r.run == Run::Running).count();
-        let cpu: Vec<f32> = rows.iter().filter_map(|r| r.cpu).collect();
-        let mem: Vec<u64> = rows.iter().filter_map(|r| r.mem).collect();
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 16.0;
-            ui.label(rt(trf("{} / {} running", &[&running.to_string(), &rows.len().to_string()]), 18.0, p.ink).strong());
-            if !cpu.is_empty() {
-                ui.label(raw(format!("CPU {:.1}%", cpu.iter().sum::<f32>()), 12.5, p.ink2));
-                ui.label(rt(trf("Memory {}", &[&mem_text(Some(mem.iter().sum()))]), 12.5, p.ink2));
-            }
-        });
-        ui.add_space(8.0);
-        ui.horizontal_wrapped(|ui| {
-            seg(ui, &mut st.docker.filter, &["All", "Running", "Stopped"], false);
-            crate::widgets_controls::search_field(ui, &mut st.docker_filter, "Filter containers", 220.0);
-        });
+        head(ui, st, rows);
         if let Some(e) = &st.docker.error {
             ui.label(raw(e.as_str(), 13.0, p.bad));
         }
-        ui.add_space(10.0);
+        ui.add_space(14.0);
         let q = st.docker_filter.trim().to_lowercase();
         let filter = st.docker.filter;
         let shown: Vec<&Row> = rows
@@ -301,13 +292,7 @@ pub fn show(ui: &mut Ui, sim: &mut Sim, st: &mut State) {
             .filter(|r| (filter != 1 || r.run == Run::Running) && (filter != 2 || r.run != Run::Running))
             .filter(|r| q.is_empty() || format!("{} {} {} {}", r.name, r.image, r.stack, r.ports).to_lowercase().contains(&q))
             .collect();
-        card(ui, |ui| {
-            if shown.is_empty() {
-                muted(ui, "No matching containers");
-            } else {
-                list(ui, st, source, &shown, &mut pressed);
-            }
-        });
+        list(ui, st, source, &shown, &mut pressed);
     });
 
     if let (Some(rows), Some(name)) = (&rows, st.docker.open.clone()) {
@@ -320,6 +305,77 @@ pub fn show(ui: &mut Ui, sim: &mut Sim, st: &mut State) {
     if let Some((name, action)) = pressed {
         press(sim, st, source, name, action, t);
     }
+}
+
+/// Title, the totals, then the filter and the search; the controls go below on a narrow page.
+fn head(ui: &mut Ui, st: &mut State, rows: &[Row]) {
+    let p = pal(ui);
+    let running = rows.iter().filter(|r| r.run == Run::Running).count();
+    let cpu: Vec<f32> = rows.iter().filter_map(|r| r.cpu).collect();
+    let mem: Vec<u64> = rows.iter().filter_map(|r| r.mem).collect();
+    let totals = |ui: &mut Ui| {
+        ui.spacing_mut().item_spacing.x = 16.0;
+        ui.label(rt("Containers", 16.0, p.ink).strong());
+        ui.label(raw(trf("{} / {} running", &[&running.to_string(), &rows.len().to_string()]), 12.5, p.ok).strong());
+        if !cpu.is_empty() {
+            ui.label(raw(format!("CPU {:.1}%", cpu.iter().sum::<f32>()), 12.5, p.ink2));
+            ui.label(raw(trf("Memory {}", &[&mem_text(Some(mem.iter().sum()))]), 12.5, p.ink2));
+        }
+    };
+    let labels = ["All", "Running", "Stopped"];
+    if ui.available_width() >= 860.0 {
+        ui.horizontal(|ui| {
+            ui.set_min_height(32.0);
+            totals(ui);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                crate::widgets_controls::search_field(ui, &mut st.docker_filter, "Filter containers", 220.0);
+                seg(ui, &mut st.docker.filter, &labels, false);
+            });
+        });
+    } else {
+        ui.horizontal_wrapped(totals);
+        ui.add_space(8.0);
+        ui.horizontal_wrapped(|ui| {
+            seg(ui, &mut st.docker.filter, &labels, false);
+            crate::widgets_controls::search_field(ui, &mut st.docker_filter, "Filter containers", 220.0);
+        });
+    }
+}
+
+/// Without a list: what is missing, and what the router does tell about itself.
+fn missing(ui: &mut Ui, sim: &Sim, problem: Option<&str>) {
+    kit::section_head(ui, "Containers", "", |_| {});
+    let Some(problem) = problem else {
+        card(ui, |ui| muted(ui, "Loading…"));
+        return;
+    };
+    let size = |b: u64| super::router::size(Some(b));
+    let free = |free: u64, all: u64| trf("{} free of {}", &[&size(free), &size(all)]);
+    let mut facts = Vec::new();
+    if let Some(s) = sim.real.as_ref().map(|r| &r.snap) {
+        if !s.model.is_empty() {
+            facts.push(("Router", s.model.clone()));
+        }
+        if !s.release.is_empty() {
+            facts.push(("System", s.release.clone()));
+        }
+        if let Some(cpu) = s.metrics.cpu {
+            facts.push(("CPU load", format!("{cpu:.0}%")));
+        }
+        if s.mem_total > 0 {
+            facts.push(("Memory", free(s.mem_free, s.mem_total)));
+        }
+        if let Some((all, left)) = s.metrics.disk {
+            facts.push(("Storage", free(left, all)));
+        }
+    }
+    let (title, why) = if problem == NO_DOCKER {
+        (NO_DOCKER, tr("Containers show up here once Docker runs on the router."))
+    } else {
+        ("Containers are not being reported right now.", super::messages::error(problem))
+    };
+    kit::unavailable(ui, Icon::Box, title, &why, &facts);
 }
 
 /// Takes in the agent's answer to an action.
@@ -383,28 +439,86 @@ fn press(sim: &mut Sim, st: &mut State, source: Source, name: String, action: &'
     }
 }
 
-/// The buttons of one container, from right to left.
-fn actions(ui: &mut Ui, st: &State, source: Source, r: &Row, pressed: &mut Option<(String, &'static str)>) {
+/// What a button of its own drawing shows.
+#[derive(Clone, Copy)]
+enum Glyph {
+    Refresh,
+    Play,
+    Stop,
+    Open,
+}
+
+/// A quiet square button of a table row. `name` is its tooltip and accessible name.
+fn row_button(ui: &mut Ui, glyph: Glyph, name: &str) -> Response {
+    let p = pal(ui);
+    let (r, resp) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
+    let text = tr(name);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &text));
+    let hot = resp.hovered() && ui.is_enabled();
+    let open = matches!(glyph, Glyph::Open);
+    if hot {
+        ui.painter().rect_filled(r, 6.0, if open { p.blue_soft } else { p.selected });
+    }
+    let color = if open { p.blue } else if hot { p.ink } else { p.ink2 };
+    let c = r.center();
+    match glyph {
+        Glyph::Refresh => crate::icons::draw(ui.painter(), Icon::Refresh, r.shrink(7.0), color),
+        Glyph::Play => crate::icons::draw(ui.painter(), Icon::Play, r.shrink(7.0), color),
+        Glyph::Stop => {
+            ui.painter().rect_filled(Rect::from_center_size(c, vec2(9.0, 9.0)), 2.0, color);
+        }
+        Glyph::Open => {
+            let stroke = Stroke::new(1.3, color);
+            let at = |x: f32, y: f32| pos2(c.x + x, c.y + y);
+            ui.painter().add(Shape::line(vec![at(-1.0, -4.0), at(-5.0, -4.0), at(-5.0, 5.0), at(4.0, 5.0), at(4.0, 1.0)], stroke));
+            ui.painter().add(Shape::line(vec![at(1.0, -5.0), at(5.0, -5.0), at(5.0, -1.0)], stroke));
+            ui.painter().line_segment([at(5.0, -5.0), at(-1.0, 1.0)], stroke);
+        }
+    }
+    focus_ring(ui, r, 6.0, &resp);
+    resp.on_hover_text(text).on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// The buttons of one container, from right to left: icons in the table, words in the details.
+/// A press waiting for its second one is always written out.
+fn actions(ui: &mut Ui, st: &State, source: Source, r: &Row, icons: bool, pressed: &mut Option<(String, &'static str)>) {
     let locked = protection(&r.name) == "locked";
     let busy = st.docker.busy.is_some();
     let armed = |a: &str| st.docker.armed.as_ref().is_some_and(|x| x.0 == r.name && x.1 == a);
-    let mut one = |ui: &mut Ui, text: &str, action: &'static str, primary: bool, on: bool| {
-        let resp = ui.add_enabled_ui(on && !busy, |ui| button(ui, text, primary)).inner;
+    let url = web_url(st, source, &r.ports);
+    let open = |ui: &mut Ui, clicked: bool| {
+        if let Some(url) = url.as_ref().filter(|_| clicked) {
+            ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+        }
+    };
+    if icons {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        // the place stays empty without a web page, so that the other buttons line up
+        if url.is_some() {
+            let clicked = row_button(ui, Glyph::Open, "Open web UI").clicked();
+            open(ui, clicked);
+        } else {
+            ui.add_space(32.0);
+        }
+    }
+    let mut one = |ui: &mut Ui, text: &str, action: &'static str, glyph: Glyph, look: Variant, on: bool| {
+        let resp = ui.add_enabled_ui(on && !busy, |ui| if icons && !armed(action) { row_button(ui, glyph, text) } else { button_as(ui, text, look) }).inner;
         let resp = if !on { resp.on_disabled_hover_text(tr("The management entry is protected.")) } else { resp };
         if resp.clicked() {
             *pressed = Some((r.name.clone(), action));
         }
     };
+    let stop = if armed("stop") { Variant::Danger } else { Variant::Secondary };
+    let restart = if armed("restart") { Variant::Danger } else { Variant::Secondary };
     if r.run == Run::Stopped {
-        one(ui, "Start", "start", true, true);
+        one(ui, "Start", "start", Glyph::Play, Variant::Primary, true);
     } else {
-        one(ui, if armed("stop") { "Confirm stop" } else { "Stop" }, "stop", false, !locked);
+        one(ui, if armed("stop") { "Confirm stop" } else { "Stop" }, "stop", Glyph::Stop, stop, !locked);
     }
-    one(ui, if armed("restart") { "Confirm restart" } else { "Restart" }, "restart", false, !locked);
-    if let Some(url) = web_url(st, source, &r.ports) {
-        if link(ui, "Open").on_hover_text(tr("Open web UI")).clicked() {
-            ui.ctx().open_url(egui::OpenUrl::new_tab(url));
-        }
+    one(ui, if armed("restart") { "Confirm restart" } else { "Restart" }, "restart", Glyph::Refresh, restart, !locked);
+    if !icons && url.is_some() {
+        let clicked = button(ui, "Open", false).on_hover_text(tr("Open web UI")).clicked();
+        open(ui, clicked);
     }
 }
 
@@ -414,65 +528,121 @@ fn cell(ui: &Ui, rect: Rect, text: &str, size: f32, color: Color32) {
     ui.painter().text(pos2(rect.left(), rect.center().y), Align2::LEFT_CENTER, text, FontId::proportional(size), color);
 }
 
+/// The same against the right edge.
+fn cell_right(ui: &Ui, rect: Rect, text: &str, size: f32, color: Color32) {
+    ui.painter().text(pos2(rect.right(), rect.center().y), Align2::RIGHT_CENTER, text, FontId::proportional(size), color);
+}
+
+fn state_badge(ui: &mut Ui, run: Run) {
+    let p = pal(ui);
+    let (fg, bg) = state_colors(&p, run);
+    badge(ui, state_text(run), fg, bg);
+}
+
+/// The network the ports are on, when there is no list of them.
+fn ports_text(r: &Row) -> String {
+    let ports = short_ports(&r.ports);
+    match ports.as_str() {
+        "" if r.network == "host" => r.network.clone(),
+        "" => "—".into(),
+        _ => ports,
+    }
+}
+
+/// Picture, name and image, as the first column.
+fn name_cell(ui: &Ui, rect: Rect, r: &Row) {
+    let p = pal(ui);
+    let tile = Rect::from_min_size(pos2(rect.left(), rect.center().y - 15.0), vec2(30.0, 30.0));
+    logo::draw(ui.painter(), tile, &r.name, &r.image, &p);
+    let text = Rect::from_min_max(pos2(tile.right() + 12.0, rect.top()), rect.max);
+    let mid = rect.center().y;
+    cell(ui, Rect::from_min_max(pos2(text.left(), mid - 18.0), pos2(text.right(), mid)), &r.name, 13.5, p.ink);
+    let image = fit(ui, &r.image, 11.0, text.width() - 8.0);
+    ui.painter().text(pos2(text.left(), mid + 9.0), Align2::LEFT_CENTER, image, FontId::monospace(11.0), p.ink3);
+}
+
 fn list(ui: &mut Ui, st: &mut State, source: Source, rows: &[&Row], pressed: &mut Option<(String, &'static str)>) {
     let p = pal(ui);
     let width = ui.available_width();
+    let none = |ui: &mut Ui| {
+        ui.add_space(24.0);
+        ui.vertical_centered(|ui| muted(ui, "No matching containers"));
+        ui.add_space(24.0);
+    };
     if width < 860.0 {
-        for r in rows {
-            ui.horizontal(|ui| {
-                dot(ui, state_colors(&p, r.run).0);
-                if ui.add(egui::Label::new(raw(r.name.as_str(), 14.0, p.ink).strong()).truncate().sense(Sense::click())).clicked() {
+        card(ui, |ui| {
+            if rows.is_empty() {
+                none(ui);
+            }
+            for (i, r) in rows.iter().enumerate() {
+                if i > 0 {
+                    hline(ui);
+                }
+                let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 42.0), Sense::click());
+                if resp.clicked() {
                     st.docker.open(&r.name);
                 }
-            });
-            ui.add(egui::Label::new(raw(r.image.as_str(), 12.0, p.ink3)).truncate());
-            let load = if r.run == Run::Running && r.cpu.is_some() { format!("{} · {}", cpu_text(r.cpu), mem_text(r.mem)) } else { tr(state_text(r.run)) };
-            ui.label(raw(format!("{load} · {} · {}", short_ports(&r.ports), uptime(&r.status)), 12.0, p.ink2));
-            ui.horizontal_wrapped(|ui| {
-                actions(ui, st, source, r, pressed);
-                if link(ui, "Details").clicked() {
-                    st.docker.open(&r.name);
-                }
-            });
-            hline(ui);
-        }
+                let figures = Rect::from_min_max(pos2(rect.right() - 68.0, rect.top()), rect.max);
+                name_cell(ui, Rect::from_min_max(rect.min, pos2(figures.left(), rect.bottom())), r);
+                let live = r.run == Run::Running;
+                cell_right(ui, Rect::from_min_max(figures.min, pos2(figures.right(), figures.center().y)), &cpu_text(r.cpu.filter(|_| live)), 12.0, p.ink);
+                cell_right(ui, Rect::from_min_max(pos2(figures.left(), figures.center().y), figures.max), &mem_text(r.mem.filter(|_| live)), 11.0, p.ink3);
+                ui.horizontal_wrapped(|ui| {
+                    state_badge(ui, r.run);
+                    ui.label(raw(format!("{} · {}", ports_text(r), uptime(&r.status)), 12.0, p.ink3));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| actions(ui, st, source, r, true, pressed));
+                });
+            }
+        });
         return;
     }
-    // shares of the width; the buttons get the rest
-    const COLUMNS: [(&str, f32); 6] = [("Name", 0.24), ("Status", 0.09), ("CPU", 0.07), ("Memory", 0.09), ("Port mappings", 0.10), ("Uptime", 0.11)];
+    const COLUMNS: [(&str, f32, bool); 7] = [("Name", 0.32, false), ("Status", 0.10, false), ("CPU", 0.08, true), ("Memory", 0.10, true), ("Port mappings", 0.13, false), ("Uptime", 0.15, false), ("Actions", 0.12, true)];
+    let inner = width - 24.0;
     let split = |rect: Rect| {
-        let mut x = rect.left();
-        COLUMNS.map(|(_, share)| {
-            let r = Rect::from_min_size(pos2(x, rect.top()), vec2(width * share, rect.height()));
-            x = r.right();
+        let mut x = rect.left() + 12.0;
+        COLUMNS.map(|(_, share, right)| {
+            // right aligned figures keep clear of the next column
+            let gap = if right && share < 0.12 { 20.0 } else { 0.0 };
+            let r = Rect::from_min_size(pos2(x, rect.top()), vec2(inner * share - gap, rect.height()));
+            x += inner * share;
             r
         })
     };
-    let (head, _) = ui.allocate_exact_size(vec2(width, 22.0), Sense::hover());
-    for (r, (name, _)) in split(head).into_iter().zip(COLUMNS) {
-        cell(ui, r, &tr(name), 12.0, p.ink3);
+    let (head, _) = ui.allocate_exact_size(vec2(width, 26.0), Sense::hover());
+    for (r, (name, _, right)) in split(head).into_iter().zip(COLUMNS) {
+        if right {
+            cell_right(ui, r, &tr(name), 11.5, p.ink3);
+        } else {
+            cell(ui, r, &tr(name), 11.5, p.ink3);
+        }
     }
+    ui.spacing_mut().item_spacing.y = 0.0;
     hline(ui);
+    if rows.is_empty() {
+        none(ui);
+    }
     for r in rows {
-        let (rect, resp) = ui.allocate_exact_size(vec2(width, 46.0), Sense::click());
+        let (rect, resp) = ui.allocate_exact_size(vec2(width, 52.0), Sense::click());
         if resp.hovered() {
             ui.painter().rect_filled(rect, 8.0, p.hover);
         }
         if resp.clicked() {
             st.docker.open(&r.name);
         }
-        let [name, state, cpu, mem, ports, up] = split(rect);
-        cell(ui, Rect::from_min_max(name.min, pos2(name.right(), name.center().y + 4.0)), &r.name, 13.5, p.ink);
-        cell(ui, Rect::from_min_max(pos2(name.left(), name.center().y - 4.0), name.max), &r.image, 11.5, p.ink3);
-        cell(ui, state, &tr(state_text(r.run)), 12.5, state_colors(&p, r.run).0);
+        let [name, state, cpu, mem, ports, up, buttons] = split(rect);
+        name_cell(ui, name, r);
+        let mut child = ui.new_child(UiBuilder::new().id_salt(("docker_state", &r.name)).max_rect(state).layout(Layout::left_to_right(Align::Center)));
+        state_badge(&mut child, r.run);
         let live = r.run == Run::Running;
-        cell(ui, cpu, &cpu_text(r.cpu.filter(|_| live)), 12.5, p.ink);
-        cell(ui, mem, &mem_text(r.mem.filter(|_| live)), 12.5, p.ink);
-        cell(ui, ports, &short_ports(&r.ports), 12.0, p.ink2);
+        cell_right(ui, cpu, &cpu_text(r.cpu.filter(|_| live)), 12.5, p.ink);
+        cell_right(ui, mem, &mem_text(r.mem.filter(|_| live)), 12.5, p.ink);
+        cell(ui, ports, &ports_text(r), 12.0, p.ink2);
         cell(ui, up, &uptime(&r.status), 12.0, p.ink3);
-        let rest = Rect::from_min_max(pos2(up.right(), rect.top()), rect.max);
-        let mut child = ui.new_child(UiBuilder::new().id_salt(("docker_actions", &r.name)).max_rect(rest).layout(Layout::right_to_left(Align::Center)));
-        actions(&mut child, st, source, r, pressed);
+        // a written-out confirmation may need more than the column
+        let room = Rect::from_min_max(pos2(up.center().x, buttons.top()), buttons.max);
+        let mut child = ui.new_child(UiBuilder::new().id_salt(("docker_actions", &r.name)).max_rect(room).layout(Layout::right_to_left(Align::Center)));
+        actions(&mut child, st, source, r, true, pressed);
+        hline(ui);
     }
 }
 
@@ -481,7 +651,7 @@ fn details(ui: &mut Ui, sim: &Sim, st: &mut State, source: Source, r: &Row, pres
     let screen = ui.ctx().content_rect().size();
     let phone = screen.x < 600.0;
     let width = if phone { screen.x - 24.0 } else { (screen.x - 80.0).min(760.0) };
-    let height = if phone { screen.y - 40.0 } else { (screen.y - 80.0).min(620.0) };
+    let height = if phone { screen.y - 40.0 } else { (screen.y - 80.0).min(660.0) };
     let caddy = r.name.to_lowercase().contains("caddy");
     if st.docker.tab > 2 && !caddy {
         st.docker.tab = 0;
@@ -493,14 +663,30 @@ fn details(ui: &mut Ui, sim: &Sim, st: &mut State, source: Source, r: &Row, pres
         ui.horizontal(|ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 close = button(ui, "Close", false).clicked();
-                actions(ui, st, source, r, pressed);
+                // on a phone the buttons get a row of their own
+                if !phone {
+                    actions(ui, st, source, r, false, pressed);
+                }
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    dot(ui, state_colors(&p, r.run).0);
-                    ui.add(egui::Label::new(raw(r.name.as_str(), 17.0, p.ink).strong()).truncate());
+                    let (tile, _) = ui.allocate_exact_size(vec2(34.0, 34.0), Sense::hover());
+                    logo::draw(ui.painter(), tile, &r.name, &r.image, &p);
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 1.0;
+                        ui.horizontal(|ui| {
+                            let name = fit(ui, &r.name, 16.0, (ui.available_width() - 90.0).max(60.0));
+                            ui.label(raw(name, 16.0, p.ink).strong());
+                            state_badge(ui, r.run);
+                        });
+                        let about = if r.ports.is_empty() { r.image.clone() } else { format!("{}  {}", r.image, r.ports) };
+                        ui.add(egui::Label::new(raw(about, 11.5, p.ink3)).truncate());
+                    });
                 });
             });
         });
-        ui.add(egui::Label::new(raw(r.image.as_str(), 12.0, p.ink3)).truncate());
+        if phone {
+            ui.horizontal_wrapped(|ui| actions(ui, st, source, r, false, pressed));
+        }
+        ui.add_space(6.0);
         if protection(&r.name) == "locked" {
             muted(ui, "Management entry. It cannot be stopped or restarted here.");
         } else if protection(&r.name) == "guarded" {
@@ -510,14 +696,19 @@ fn details(ui: &mut Ui, sim: &Sim, st: &mut State, source: Source, r: &Row, pres
             ui.label(raw(e.as_str(), 13.0, p.bad));
         }
         ui.add_space(6.0);
+        tiles(ui, st, source, r);
         let mut tabs = vec!["Trend", "Config", "Logs"];
         if caddy {
             tabs.push("Routes");
         }
-        seg(ui, &mut st.docker.tab, &tabs, false);
-        if !r.id.is_empty() {
-            ui.label(raw(format!("ID {}", r.id), 11.0, p.ink3));
-        }
+        ui.horizontal(|ui| {
+            seg(ui, &mut st.docker.tab, &tabs, false);
+            if !r.id.is_empty() && ui.available_width() > 110.0 {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(raw(format!("ID {}", r.id), 11.0, p.ink3)));
+            }
+        });
+        ui.add_space(4.0);
+        hline(ui);
         ui.add_space(6.0);
         if source == Source::Router {
             muted(ui, "Details need the router agent. Set its address in Settings.");
@@ -533,6 +724,28 @@ fn details(ui: &mut Ui, sim: &Sim, st: &mut State, source: Source, r: &Row, pres
     if close || modal.should_close() {
         st.docker.open = None;
     }
+}
+
+/// The figures of the chosen container, at the head of its details.
+fn tiles(ui: &mut Ui, st: &mut State, source: Source, r: &Row) {
+    let live = r.run == Run::Running;
+    let limit = match source {
+        Source::Sample => Some(tr("No limit")),
+        // the same answer the Config tab shows
+        Source::Agent => match st.agent.get(&format!("/api/docker/inspect?name={}", r.name), Duration::from_secs(30)) {
+            crate::agent::Reply::Ready(v) if v["available"] != false => Some(v["mem_limit"].as_u64().map_or_else(|| tr("No limit"), |m| mem_text(Some(m)))),
+            _ => None,
+        },
+        Source::Router => None,
+    };
+    let network = if r.network.is_empty() { "—".into() } else { r.network.clone() };
+    let ports = if r.ports.is_empty() { "—".into() } else { short_ports(&r.ports) };
+    kit::stat_tiles(ui, &[
+        ("CPU", cpu_text(r.cpu.filter(|_| live)), String::new()),
+        ("Memory", mem_text(r.mem.filter(|_| live)), limit.map(|l| format!("{}: {l}", tr("Memory limit"))).unwrap_or_default()),
+        ("Network mode", network, ports),
+        ("Uptime", uptime(&r.status), r.stack.clone()),
+    ]);
 }
 
 /// The answer of the agent, or what to show instead of it.
@@ -641,7 +854,10 @@ fn config(ui: &mut Ui, st: &mut State, source: Source, r: &Row) {
         hline(ui);
         ui.label(rt(trf(title, &[&items.len().to_string()]), 12.5, p.ink2).strong());
         for item in &items {
-            ui.add(egui::Label::new(raw(item.as_str(), 12.0, p.ink).monospace()).wrap());
+            egui::Frame::new().fill(p.subtle).corner_radius(6).inner_margin(egui::Margin::symmetric(10, 4)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.add(egui::Label::new(raw(item.as_str(), 12.0, p.ink).monospace()).wrap());
+            });
         }
     }
 }
