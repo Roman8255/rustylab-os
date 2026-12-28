@@ -641,7 +641,7 @@ fn dots_move_only_on_lines_with_a_known_speed() {
 fn topology_labels_stay_in_their_boxes() {
     fn boxes(s: &Shape, out: &mut Vec<Rect>) {
         match s {
-            Shape::Rect(r) if r.rect.height() == 46.0 => out.push(r.rect),
+            Shape::Rect(r) if r.fill == theme::LIGHT.surface && r.rect.height() > 20.0 && r.rect.height() < 63.0 && r.rect.width() > 60.0 => out.push(r.rect),
             Shape::Vec(v) => v.iter().for_each(|s| boxes(s, out)),
             _ => {}
         }
@@ -665,7 +665,7 @@ fn topology_labels_stay_in_their_boxes() {
         live.update(Ok(status), start + std::time::Duration::from_secs(1));
         st.rt = Some((None, live));
         let screen = page(&mut sim, &mut st, Module::Topology, 0);
-        assert!(screen.shown().contains("Upload 792 Mbps  /  Download 888 Mbps") || lang != 0, "{}", screen.shown());
+        assert!(screen.shown().contains("792 Mbps") && screen.shown().contains("888 Mbps"), "{}", screen.shown());
         let all_texts = screen.texts();
         for (i, a) in all_texts.iter().enumerate() {
             for b in &all_texts[i + 1..] {
@@ -704,4 +704,24 @@ fn columns_nobody_can_fill_are_left_out() {
         assert!(m == Module::Overview || !shown.contains("Live rate"), "{m:?}: {shown}");
         assert!(shown.contains("Signal") || m == Module::Overview, "{m:?}: {shown}");
     }
+}
+
+#[test]
+fn topology_groups_open_close_and_lead_to_the_device() {
+    let (mut sim, mut st) = (Sim::new(), State { sample: true, ..State::default() });
+    let name = sim.devices.iter().find(|d| d.ap == 1).unwrap().name;
+    let mut screen = page(&mut sim, &mut st, Module::Topology, 0);
+    // a whole home starts with closed groups
+    assert!(!screen.shown().contains(name), "{}", screen.shown());
+    for (press, shown) in [("Expand all", true), ("Collapse all", false), ("Expand all", true)] {
+        screen.click(&mut sim, &mut st, press);
+        screen.settle(&mut sim, &mut st);
+        assert_eq!(screen.shown().contains(name), shown, "{press}: {}", screen.shown());
+    }
+    screen.click(&mut sim, &mut st, name);
+    screen.settle(&mut sim, &mut st);
+    assert!(st.topology.spot.is_some());
+    screen.click(&mut sim, &mut st, "Details");
+    screen.settle(&mut sim, &mut st);
+    assert!(st.module == Module::Clients && st.cl_sel.is_some_and(|i| sim.devices[i].name == name));
 }
