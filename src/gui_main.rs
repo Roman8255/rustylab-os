@@ -54,7 +54,7 @@ impl Module {
             Module::Docker => &["Containers"],
             Module::Drive => &["Shared storage"],
             Module::Console => &["Console"],
-            Module::Settings => &["Gateway settings"],
+            Module::Settings => &["General", "Firewall", "Broadband WAN", "LAN & DHCP", "Custom DNS", "Port forwarding", "Exposure & notifications", "VPN", "SQM traffic shaping", "Scheduled tasks", "AI access", "System"],
         }
     }
     pub fn icon(self) -> Icon {
@@ -114,6 +114,7 @@ pub struct State {
     pub proxy_chart: usize,
     pub docker: pages::docker::View,
     pub proxy: pages::proxy::View,
+    pub net: pages::settings_net::View,
     pub dr_path: Vec<&'static str>,
     pub speed: SpeedPhase,
     pub speed_where: usize,
@@ -176,7 +177,7 @@ impl Default for State {
         State {
             module: Module::Overview, tab: [0; 13], dark: false, theme_pref: 1, live: true,
             search_open: false, search: String::new(), search_sel: 0, settings_focus: None, lang: 0, ov_wan: 0, ov_band: 0, cl_filter: 0, cl_query: String::new(),
-            cl_sel: None, route_client: None, route_mac: None, agent: Default::default(), safety: Default::default(), agent_url: String::new(), agent_pass: String::new(), proxy_chart: 0, docker: Default::default(), proxy: Default::default(), dr_path: vec![], speed: SpeedPhase::Idle, speed_where: 0,
+            cl_sel: None, route_client: None, route_mac: None, agent: Default::default(), safety: Default::default(), agent_url: String::new(), agent_pass: String::new(), proxy_chart: 0, docker: Default::default(), proxy: Default::default(), net: Default::default(), dr_path: vec![], speed: SpeedPhase::Idle, speed_where: 0,
             speed_start: false, speed_trace: Default::default(), remember: true, reconnect: false, keychain: false, speed_note: None, toast: None, confirm: None, tl_pos: 1.0,
             zone: [[true, true, true, true], [false, true, true, true], [false, false, true, true], [false, false, false, true]],
             notify: [true, true, false], gw_name: String::new(), hostname: String::new(),
@@ -753,7 +754,8 @@ impl App {
         icons::logo(ui.painter(), Rect::from_center_size(pos2(bar.left() + theme::RAIL_W / 2.0, bar.center().y), vec2(23.0, 23.0)));
         let tabs = pages::router::tabs(&self.st, self.st.module);
         let mi = self.st.module.idx();
-        let tabs_end = top_tabs(ui, bar, &mut self.st.tab[mi], tabs);
+        // the settings have their own side list
+        let tabs_end = if self.st.module == Module::Settings { top_tabs(ui, bar, &mut 0, &["Gateway settings"]) } else { top_tabs(ui, bar, &mut self.st.tab[mi], tabs) };
         // right actions
         let right = Rect::from_min_max(pos2(tabs_end + 8.0, bar.top()), pos2(bar.right() - 12.0, bar.bottom()));
         let right_start = ui.scope_builder(UiBuilder::new().max_rect(right), |ui| {

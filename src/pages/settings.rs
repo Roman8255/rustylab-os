@@ -143,6 +143,15 @@ fn router_card(ui: &mut Ui, st: &mut State) {
 }
 
 pub fn show(ui: &mut Ui, _sim: &mut Sim, st: &mut State) {
+    super::settings_net::frame(ui, st, |ui, st| {
+        let tab = st.tab[crate::Module::Settings.idx()];
+        if !super::settings_net::show(ui, st, tab) {
+            general(ui, st);
+        }
+    });
+}
+
+fn general(ui: &mut Ui, st: &mut State) {
     let p = pal(ui);
     let now = ui.ctx().input(|i| i.time);
     body(ui, |ui| {
