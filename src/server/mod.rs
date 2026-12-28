@@ -47,6 +47,7 @@ pub struct Shared {
     pub password: String,
     pub status: Mutex<Status>,
     pub traffic: capture::Capture,
+    api: api::State,
 }
 
 fn handle(stream: TcpStream, sh: Arc<Shared>) {
@@ -87,6 +88,8 @@ fn handle(stream: TcpStream, sh: Arc<Shared>) {
                 Ok(()) => (200, json!({"ok": true})),
                 Err(e) => (400, json!({"ok": false, "error": e})),
             };
+            // also after a failure: part of it may have been done
+            sh.api.changed();
             // capture changes nothing on the router, so no costly re-read for it
             if code == 200 && p != "/api/traffic" {
                 sh.refresh(true);
@@ -106,7 +109,7 @@ pub fn start(host: Host, password: String, listen: &str) -> Result<(SocketAddr, 
     let listener = TcpListener::bind(addr).map_err(|e| format!("cannot listen on {addr}: {e}"))?;
     let bound = listener.local_addr().map_err(|e| e.to_string())?;
     let traffic = capture::Capture::new(host.capture.clone(), &host.lan, bound.port(), capture::MAX_RUN);
-    let sh = Arc::new(Shared { speed: Mutex::new(Speed { url: speedtest::base_url(), plan: speedtest::Plan::default(), running: None, last: None }), host, password, status: Mutex::new(Status::default()), traffic });
+    let sh = Arc::new(Shared { speed: Mutex::new(Speed { url: speedtest::base_url(), plan: speedtest::Plan::default(), running: None, last: None }), host, password, status: Mutex::new(Status::default()), traffic, api: Default::default() });
     sh.refresh(true);
     let sampler = sh.clone();
     std::thread::spawn(move || {

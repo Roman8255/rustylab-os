@@ -96,3 +96,9 @@ dialog::backdrop{background:rgba(0,0,0,.35)}
  #plist .src,#plist .dst,#plist .info{grid-column:1/-1}#plist .dst::before{content:"to "}#plist .src::before{content:"from "}#plist .src::before,#plist .dst::before{color:var(--ink3)}#plist .info{color:var(--ink2)}
 }
 @media(prefers-reduced-motion:no-preference){.detail:modal{animation:up .18s ease-out}@keyframes up{from{transform:translateY(24px);opacity:0}}}
+/* lists the network and system pages draw */
+.card>button{margin-top:10px}
+.radio+.radio{margin-top:14px}.net{padding:8px 0 4px 15px}.entry{padding:7px 0;border-top:1px solid var(--hair);overflow-wrap:anywhere}.entry:first-child{border:0}.entry.bad{color:var(--bad)}.addr{overflow-wrap:anywhere}
+.head{display:flex;justify-content:space-between;flex-wrap:wrap;gap:4px 12px}.badge{font-size:12px;border-radius:10px;padding:2px 8px;background:var(--subtle);color:var(--ink2)}.badge.on{background:color-mix(in srgb,var(--ok) 14%,transparent);color:var(--ok)}
+.radio{overflow-x:auto}.dot.fair{background:var(--warn)}.dot.poor{background:var(--bad)}#system .bar input{flex:1 1 220px}#syslog{padding:4px 14px}
+@media(max-width:700px){.tablist{gap:14px;overflow-x:auto;scrollbar-width:none;padding-bottom:2px}}
