@@ -253,7 +253,8 @@ fn toolbar(ui: &mut Ui, st: &mut State, all: &[Value], status: &Value) {
     let on_band = bands(all);
     let order: Vec<usize> = [0, 1].into_iter().chain(4..4 + on_band.len()).chain([2, 3]).collect();
     let labels: Vec<String> = order.iter().map(|&f| {
-        let name = match f { 0 => tr("All"), 1 => tr("Online"), 2 => tr("Wired"), 3 => tr("Controlled"), n => on_band[n - 4].to_string() };
+        let name = match f { 0 => tr("All"), 1 => tr("Online"), // a router that tells no ports cannot say who is on a cable
+            2 => tr(if all.iter().any(|c| c["port"].is_u64()) { "Wired" } else { "Home network" }), 3 => tr("Controlled"), n => on_band[n - 4].to_string() };
         format!("{name} {}", chosen(all, status, f, "", 2).len())
     }).collect();
     if !order.contains(&st.cl_filter) { st.cl_filter = 0; }
@@ -269,7 +270,7 @@ fn toolbar(ui: &mut Ui, st: &mut State, all: &[Value], status: &Value) {
             }
         }
     };
-    let wide = ui.available_width() > 1000.0;
+    let wide = ui.available_width() > 1300.0;
     ui.horizontal(|ui| {
         let names: Vec<&str> = labels.iter().map(String::as_str).collect();
         if seg_raw(ui, &mut at, &names) { st.cl_filter = order[at]; }
