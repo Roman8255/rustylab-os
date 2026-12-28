@@ -159,6 +159,23 @@ mod tests {
     }
 
     #[test]
+    fn the_snapshot_has_the_connection_table_unless_told_otherwise() {
+        let (addr, sh, _) = up("snapshot-table", "pw");
+        let read = |path: &str| crate::webapp::api::snapshot(&get_json(addr, path)).unwrap();
+        let file = sh.host.root.join("proc/net/nf_conntrack");
+        let line = "ipv4 2 tcp 6 100 ESTABLISHED src=192.0.2.10 dst=203.0.113.5 sport=50000 dport=443 use=1\n";
+        // too large, and a part of a table would give wrong sums
+        std::fs::write(&file, line.repeat((1 << 20) / line.len() + 1)).unwrap();
+        let s = read("/api/snapshot");
+        assert_eq!((s.conntrack, s.conntrack_asked), (None, true));
+        // not asked for is not the same as not readable
+        assert!(!read("/api/snapshot?conntrack=0").conntrack_asked);
+        let (addr, sh, _) = up("snapshot-table-small", "pw");
+        std::fs::write(sh.host.root.join("proc/net/nf_conntrack"), line).unwrap();
+        assert_eq!(crate::webapp::api::snapshot(&get_json(addr, "/api/snapshot")).unwrap().conntrack.as_deref(), Some(line));
+    }
+
+    #[test]
     fn a_bare_machine_says_unknown_not_zero() {
         let mut h = host("bare", Box::new(crate::server::SysRunner), Default::default());
         h.root = "/nonexistent/rustylab".into();

@@ -1,12 +1,14 @@
-//! Interfaces, ports, Wi-Fi and the firewall rules made here.
+//! Interfaces, ports, Wi-Fi and the firewall rules made here, and the ports and Wi-Fi as the
+//! window app knows them (`openwrt::Hardware`, a part of `/api/snapshot`).
 
 use super::{lock, reason, ubus, unavailable, Answer, Cache};
-use crate::openwrt;
+use crate::openwrt::{self, Hardware, Missing, Port, Station, WifiNetwork, HARDWARE_EVERY};
 use crate::server::host::valid_mac;
 use crate::server::http::Reply;
 use crate::server::{Host, Shared};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -22,6 +24,9 @@ pub(super) struct State {
     counted: Mutex<Option<(Instant, HashMap<String, Counters>)>>,
     wireless: Cache<Value>,
     pub(super) firewall: Cache<Value>,
+    /// The window app's reading, when its counters were read, and whether one is under way.
+    hardware: Mutex<Option<(Instant, Value)>>,
+    reading: AtomicBool,
 }
 
 /// Received and sent bytes.
@@ -268,6 +273,76 @@ fn client(c: &Value, names: &HashMap<String, String>) -> Option<Value> {
     Some(json!({"name": names.get(&mac), "signal_dbm": dbm(&c["signal"]), "rx_mbps": rate("rx"), "tx_mbps": rate("tx"), "connected_s": c["connected_time"].as_u64(), "mac": mac}))
 }
 
+// ---- the window app's reading
+
+/// The latest reading, `null` while there is none. It is renewed apart from the request, as
+/// often as the window app reads it and only while somebody asks: the once-a-second reading
+/// must not wait for a slow or hanging command.
+pub(super) fn hardware(sh: &Arc<Shared>) -> Value {
+    let kept = &sh.api.network;
+    let latest = lock(&kept.hardware).clone();
+    let age = latest.as_ref().map(|(at, _)| at.elapsed());
+    if age.is_none_or(|a| a >= HARDWARE_EVERY) && !kept.reading.swap(true, Ordering::SeqCst) {
+        let own = sh.clone();
+        let started = crate::server::background(move || {
+            let hw = openwrt::read_hardware(|object, method, args| ask(&own.host, object, method, args));
+            let v = hardware_json(&hw, hw.at.saturating_duration_since(own.began).as_millis() as u64);
+            *lock(&own.api.network.hardware) = Some((hw.at, v));
+            own.api.network.reading.store(false, Ordering::SeqCst);
+        });
+        if started.is_err() {
+            kept.reading.store(false, Ordering::SeqCst);
+        }
+    }
+    // after a long pause the old one would pass for current
+    latest.filter(|_| age.is_some_and(|a| a < HARDWARE_EVERY * 3)).map_or(Value::Null, |(_, v)| v)
+}
+
+/// One ubus call on this machine, with the same reasons as over the network. What a command
+/// printed is not passed on.
+fn ask(h: &Host, object: &str, method: &str, args: Value) -> Result<Value, Missing> {
+    // a name that is no interface is never used as an argument
+    if args["device"].as_str().is_some_and(|d| !valid_ifname(d)) {
+        return Err(Missing::Failed);
+    }
+    let run = |list: &[&str]| h.runner.run_limited("ubus", list, Duration::from_secs(5), 1 << 20);
+    let text = args.to_string();
+    let mut list = vec!["call", object, method];
+    if args != json!({}) {
+        list.push(&text);
+    }
+    match run(&list) {
+        Ok(out) => serde_json::from_str::<Value>(&out).ok().filter(Value::is_object).ok_or(Missing::Failed),
+        Err(e) if e.contains("Permission denied") || e.contains("Access denied") => Err(Missing::Denied),
+        // no `ubus` at all: not OpenWrt
+        Err(e) if e.starts_with("ubus: No such file") => Err(Missing::NotInstalled),
+        // `ubus` says the same for a missing service and for a device it knows nothing about
+        Err(e) if e.contains("Not found") && !run(&["list", object]).is_ok_and(|l| l.lines().any(|l| l == object)) => Err(Missing::NotInstalled),
+        Err(_) => Err(Missing::Failed),
+    }
+}
+
+/// Read back by `webapp::api::snapshot`.
+fn hardware_json(hw: &Hardware, taken_ms: u64) -> Value {
+    fn part<T>(all: &Result<Vec<T>, Missing>, one: impl Fn(&T) -> Value) -> Value {
+        match all {
+            Ok(all) => all.iter().map(one).collect(),
+            Err(why) => json!({"missing": match why {
+                Missing::NotInstalled => "not_installed",
+                Missing::Denied => "denied",
+                Missing::Failed => "failed",
+            }}),
+        }
+    }
+    let port = |p: &Port| json!({"name": p.name, "link": p.link, "speed_mbps": p.speed.map(|s| s.0), "full_duplex": p.speed.map(|s| s.1), "rx_bytes": p.rx_bytes, "tx_bytes": p.tx_bytes});
+    let station = |s: &Station| json!({"mac": s.mac, "signal": s.signal, "rx_link": s.rx_link, "tx_link": s.tx_link});
+    let network = |n: &WifiNetwork| json!({"device": n.device, "ssid": n.ssid, "mode": n.mode, "noise": n.noise, "stations": part(&n.stations, station)});
+    json!({
+        "taken_ms": taken_ms, "wan_port": hw.wan_port, "ports": part(&hw.ports, port),
+        "radios": part(&hw.radios, |r| json!({"name": r.name, "up": r.up, "band": r.band, "channel": r.channel, "width_mhz": r.width_mhz, "networks": r.networks.iter().map(network).collect::<Vec<_>>()})),
+    })
+}
+
 // ---- firewall
 
 fn firewall(h: &Host) -> Value {
@@ -481,6 +556,60 @@ mod tests {
         assert_eq!(fake.ran("uci delete firewall.rustylab_pause_024CAB00000A"), 1);
         let _ = fake.on("uci show firewall", "firewall.@defaults[0]=defaults\n");
         assert_eq!(get_json(addr, "/api/firewall")["rules"], json!([]));
+    }
+
+    /// What the browser makes of `/api/snapshot` once ports and Wi-Fi have been read.
+    fn browser_reading(addr: std::net::SocketAddr) -> (Hardware, Value) {
+        for _ in 0..500 {
+            let v = get_json(addr, "/api/snapshot");
+            if let Some(hw) = crate::webapp::api::snapshot(&v).unwrap().hw {
+                return (hw, v);
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("ports and Wi-Fi never arrived");
+    }
+
+    #[test]
+    fn the_browser_gets_ports_and_wifi_as_the_window_app_reads_them() {
+        let fake = router();
+        let (addr, sh) = fake.serve("api-hw");
+        let (hw, v) = browser_reading(addr);
+        let direct = openwrt::read_hardware(|o, m, a| ask(&sh.host, o, m, a));
+        assert_eq!((&hw.ports, &hw.radios, &hw.wan_port), (&direct.ports, &direct.radios, &direct.wan_port));
+        assert!(hw.ports.as_ref().unwrap().iter().any(|p| p.name == "eth1" && p.speed == Some((100, false)) && p.rx_bytes.is_some()));
+        let radios = hw.radios.as_ref().unwrap();
+        assert!(radios.iter().any(|r| r.band == Some("2.4 GHz") && r.networks.iter().any(|n| n.noise == Some(-95) && n.stations.as_ref().is_ok_and(|s| !s.is_empty()))));
+        assert!(!v.to_string().contains("sample-"), "a password got out");
+
+        // the same reading again, not asked for anew: the same moment for the browser
+        let asked = fake.ran("ubus call network.device status");
+        let (again, _) = browser_reading(addr);
+        assert_eq!((again.at, fake.ran("ubus call network.device status")), (hw.at, asked));
+    }
+
+    #[test]
+    fn the_browser_is_told_why_a_part_is_missing() {
+        // not OpenWrt
+        let (addr, _) = Fake::default().serve("api-hw-none");
+        let (hw, _) = browser_reading(addr);
+        assert_eq!((hw.ports.err(), hw.radios.err()), (Some(Missing::NotInstalled), Some(Missing::NotInstalled)));
+        // refused, broken, and a router without iwinfo
+        let status = r#"ubus call iwinfo assoclist {"device":"phy0-ap0"}"#;
+        let fake = router()
+            .fail("ubus call network.device status", "Command failed: Permission denied")
+            .fail(status, "Command failed: Not found")
+            .fail("ubus list iwinfo", "Command failed: Not found");
+        let (addr, _) = fake.serve("api-hw-why");
+        let (hw, _) = browser_reading(addr);
+        assert_eq!(hw.ports.err(), Some(Missing::Denied));
+        assert!(hw.radios.unwrap().iter().flat_map(|r| &r.networks).filter(|n| !n.device.is_empty()).all(|n| n.stations == Err(Missing::NotInstalled)));
+        // there is iwinfo, it only knows nothing about this device
+        let fake = router().fail(status, "Command failed: Not found").on("ubus list iwinfo", "iwinfo\n");
+        let (addr, _) = fake.serve("api-hw-device");
+        let (hw, _) = browser_reading(addr);
+        let stations: Vec<_> = hw.radios.unwrap().into_iter().flat_map(|r| r.networks).filter(|n| n.device == "phy0-ap0").map(|n| n.stations).collect();
+        assert_eq!(stations, [Err(Missing::Failed)]);
     }
 
     #[test]
