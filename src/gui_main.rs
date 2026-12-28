@@ -122,6 +122,7 @@ pub struct State {
     pub drive: pages::drive::View,
     pub topology: pages::topology_flow::View,
     pub net: pages::settings_net::View,
+    pub hardware: pages::hardware::View,
     pub speed: SpeedPhase,
     pub speed_where: usize,
     pub speed_start: bool,
@@ -185,7 +186,7 @@ impl Default for State {
         State {
             module: Module::Overview, tab: [0; 13], dark: false, theme_pref: 1, live: true,
             search_open: false, search: String::new(), search_sel: 0, settings_focus: None, lang: 0, ov_wan: 0, ov_band: 0, cl_filter: 0, cl_query: String::new(),
-            cl_sel: None, route_client: None, route_mac: None, agent: Default::default(), safety: Default::default(), ops: Default::default(), events: Default::default(), control: Default::default(), agent_url: String::new(), agent_pass: String::new(), proxy_chart: 0, docker: Default::default(), proxy: Default::default(), net: Default::default(), drive: Default::default(), topology: Default::default(), speed: SpeedPhase::Idle, speed_where: 0,
+            cl_sel: None, route_client: None, route_mac: None, agent: Default::default(), safety: Default::default(), ops: Default::default(), events: Default::default(), control: Default::default(), agent_url: String::new(), agent_pass: String::new(), proxy_chart: 0, docker: Default::default(), proxy: Default::default(), hardware: Default::default(), net: Default::default(), drive: Default::default(), topology: Default::default(), speed: SpeedPhase::Idle, speed_where: 0,
             speed_start: false, speed_page: Default::default(), speed_trace: Default::default(), remember: true, reconnect: false, keychain: false, speed_note: None, toast: None, confirm: None, tl_pos: 1.0,
             zone: [[true, true, true, true], [false, true, true, true], [false, false, true, true], [false, false, false, true]],
             notify: [true, true, false], gw_name: String::new(), hostname: String::new(),

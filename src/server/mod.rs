@@ -268,6 +268,8 @@ pub fn start(host: Host, password: String, listen: &str) -> Result<(SocketAddr, 
     background(move || api::watch_disks(&disks))?;
     let containers = sh.clone();
     background(move || api::docker::watch(&containers))?;
+    let ported = sh.clone();
+    background(move || api::hardware::watch(&ported))?;
     let proxied = sh.clone();
     background(move || api::proxy::watch(&proxied))?;
     let piloted = sh.clone();

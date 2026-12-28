@@ -60,6 +60,10 @@ pub fn show(ui: &mut egui::Ui, sim: &mut Sim, st: &mut State) {
         if st.module == Module::Drive && st.agent.is_on() {
             return drive::show(ui, st);
         }
+        // history, sensors, scan and services come from the agent
+        if st.module == Module::Hardware && st.agent.is_on() {
+            return hardware::show(ui, sim, st, tab);
+        }
         return router::real(ui, sim, st);
     }
     match st.module {
