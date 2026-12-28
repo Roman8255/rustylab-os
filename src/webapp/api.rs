@@ -39,7 +39,7 @@ fn hardware(v: &Value) -> Option<Hardware> {
         tx_bytes: p["tx_bytes"].as_u64(),
         ..Default::default()
     };
-    let station = |s: &Value| Station { mac: text(&s["mac"]), signal: int(&s["signal"]), rx_link: mbps(&s["rx_link"]), tx_link: mbps(&s["tx_link"]) };
+    let station = |s: &Value| Station { mac: text(&s["mac"]), signal: int(&s["signal"]), rx_link: mbps(&s["rx_link"]), tx_link: mbps(&s["tx_link"]), rx_bytes: None, tx_bytes: None, rx_mbps: None, tx_mbps: None };
     let network = |n: &Value| WifiNetwork { device: text(&n["device"]), ssid: text(&n["ssid"]), mode: text(&n["mode"]), noise: int(&n["noise"]), stations: part(&n["stations"], station) };
     let radio = |r: &Value| Radio {
         name: text(&r["name"]),
@@ -84,6 +84,8 @@ pub fn snapshot(v: &Value) -> Option<Snapshot> {
         conntrack: v["conntrack"].as_str().map(String::from),
         // left out when it was not asked for; there but empty when it could not be read
         conntrack_asked: v.get("conntrack").is_some(),
+        metrics: Default::default(),
+        history: None,
     })
 }
 

@@ -97,6 +97,12 @@ pub struct Station {
     /// Mbps the radio link allows right now, from and to the device.
     pub rx_link: Option<f32>,
     pub tx_link: Option<f32>,
+    /// Bytes the access point has received from and sent to the device since it joined.
+    pub rx_bytes: Option<u64>,
+    pub tx_bytes: Option<u64>,
+    /// Mbps since the reading before, as the access point sees it, filled in by [`Real`].
+    pub rx_mbps: Option<f32>,
+    pub tx_mbps: Option<f32>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -165,6 +171,46 @@ pub struct Snapshot {
     pub lan6: Vec<Ipv6Addr>,
     /// Whether flow offloading is on; `None` when the firewall could not be read.
     pub offload: Option<bool>,
+    pub metrics: Metrics,
+    /// Asked for now and then; `None` when this reading does not carry it.
+    pub history: Option<History>,
+}
+
+/// What only the agent measures. `None` means not measured, never zero.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Metrics {
+    /// Processor use in percent since the reading before.
+    pub cpu: Option<f32>,
+    /// Connections the router tracks now, and the most it can.
+    pub connections: Option<(u64, u64)>,
+    /// Bytes of the router's storage: in all and free.
+    pub disk: Option<(u64, u64)>,
+    /// Round trip to fixed hosts on the internet; `ms` is `None` when the host did not answer.
+    pub pings: Vec<Ping>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ping {
+    pub host: String,
+    pub ms: Option<f32>,
+}
+
+/// Internet traffic of the last day in equal steps, oldest first.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct History {
+    pub step_s: u32,
+    pub steps: Vec<Step>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Step {
+    /// Seconds between the end of this step and the moment the answer was made.
+    pub age_s: u64,
+    /// Bytes received and sent; `None` where nothing was measured.
+    pub rx: Option<u64>,
+    pub tx: Option<u64>,
+    /// Whether the internet connection was up; `None` where that is not known.
+    pub up: Option<bool>,
 }
 
 /// Things the UI can ask the router to do.
@@ -239,6 +285,9 @@ impl Real {
             snap.conntrack = self.snap.conntrack.take();
         }
         self.last = Some((snap.rx_bytes, snap.tx_bytes, at));
+        if snap.history.is_none() {
+            snap.history = self.snap.history.take();
+        }
         self.had_containers |= snap.containers.is_some();
         self.had_hw |= snap.hw.is_some();
         self.snap = snap;
@@ -428,7 +477,7 @@ pub fn parse_stations(v: &Value) -> Option<Vec<Station>> {
     let link = |v: &Value| v["rate"].as_f64().filter(|r| *r > 0.0).map(|r| r as f32 / 1000.0);
     let all = v["results"].as_array()?.iter().filter_map(|s| {
         let mac = s["mac"].as_str().filter(|m| valid_mac(m))?.to_uppercase();
-        Some(Station { mac, signal: dbm(&s["signal"]), rx_link: link(&s["rx"]), tx_link: link(&s["tx"]) })
+        Some(Station { mac, signal: dbm(&s["signal"]), rx_link: link(&s["rx"]), tx_link: link(&s["tx"]), rx_bytes: None, tx_bytes: None, rx_mbps: None, tx_mbps: None })
     });
     Some(all.collect())
 }
@@ -621,7 +670,7 @@ impl Client {
         let conntrack = if with_docker { self.exec("/bin/cat", &["/proc/net/nf_conntrack"]).ok() } else { None };
         // last, so that the slow questions above do not come between the counters and their time
         let (rx_bytes, tx_bytes) = self.wan_counters(&wan);
-        Ok(Snapshot { taken_ms: None, hostname, model, release, uptime_s, load1, mem_total, mem_free, leases, rx_bytes, tx_bytes, wan_ip, hw: None, temp_c, paused, containers, conntrack, conntrack_asked: with_docker, lan6, offload })
+        Ok(Snapshot { taken_ms: None, hostname, model, release, uptime_s, load1, mem_total, mem_free, leases, rx_bytes, tx_bytes, wan_ip, hw: None, temp_c, paused, containers, conntrack, conntrack_asked: with_docker, lan6, offload, metrics: Metrics::default(), history: None })
     }
 
     /// (received, sent) bytes of the WAN device. When the device changes, for example after a
@@ -1559,7 +1608,7 @@ mod tests {
         assert_eq!(r.networks[1].stations, Ok(vec![]), "no clients is not unknown");
         // values the router does not know
         let s = parse_stations(&json!({"results": [{"mac": "02:00:00:00:00:01", "signal": 0, "rx": {"rate": 0}}, {"mac": "x"}]})).unwrap();
-        assert_eq!(s, [Station { mac: "02:00:00:00:00:01".into(), signal: None, rx_link: None, tx_link: None }]);
+        assert_eq!(s, [Station { mac: "02:00:00:00:00:01".into(), signal: None, rx_link: None, tx_link: None, rx_bytes: None, tx_bytes: None, rx_mbps: None, tx_mbps: None }]);
         let old = parse_radios(&json!({"radio0": {"config": {"hwmode": "11a", "channel": 44, "htmode": "HT40+"}}}));
         assert_eq!((old[0].band, old[0].channel.as_deref(), old[0].width_mhz, old[0].up), (Some("5 GHz"), Some("44"), Some(40), None));
     }

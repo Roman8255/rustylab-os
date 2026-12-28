@@ -1225,7 +1225,7 @@ mod tests {
     fn a_connected_router_shows_who_is_on_its_wifi() {
         use openwrt::{Hardware, Lease, Radio, Station, WifiNetwork};
         let lease = |name: &str, mac: &str| Lease { hostname: name.into(), ip: "192.0.2.5".into(), mac: mac.into() };
-        let station = Station { mac: "02:00:00:00:00:0A".into(), signal: Some(-50), rx_link: None, tx_link: None };
+        let station = Station { mac: "02:00:00:00:00:0A".into(), signal: Some(-50), rx_link: None, tx_link: None, rx_bytes: None, tx_bytes: None, rx_mbps: None, tx_mbps: None };
         let net = WifiNetwork { device: "phy0-ap0".into(), ssid: "Console".into(), mode: "ap".into(), noise: None, stations: Ok(vec![station]) };
         let radio = Radio { name: "radio0".into(), up: Some(true), band: Some("5 GHz"), channel: Some("36".into()), width_mhz: Some(80), networks: vec![net] };
         let snap = openwrt::Snapshot {

@@ -4,13 +4,14 @@
 use super::body;
 use crate::i18n::trf;
 use crate::icons;
-use crate::connect::worker::{Live, HISTORY};
+use crate::connect::worker::Live;
 use crate::connect::{Client, Kind, Status};
 use crate::openwrt::{Cmd, Hardware, Snapshot};
 use crate::sim::Sim;
 use crate::theme::pal;
 use crate::widgets::*;
 use crate::{Module, State};
+use super::router_chart::chart;
 use egui::{pos2, vec2, Rect, Sense, Ui};
 
 fn speed(v: Option<f32>) -> String {
@@ -89,26 +90,6 @@ pub fn tabs(st: &State, m: Module) -> &'static [&'static str] {
     let all = m.tabs();
     // the floor plan needs rooms, which no router knows
     if matches!(m, Module::Clients | Module::Topology) && !st.sample { &all[..1] } else { all }
-}
-
-fn chart(ui: &mut Ui, live: &Live, height: f32) {
-    let p = pal(ui);
-    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
-    let top = live.hist.iter().flat_map(|(u, d)| [*u, *d]).flatten().fold(1.0f32, f32::max);
-    let (mid, half) = (r.center().y, r.height() / 2.0);
-    let painter = ui.painter();
-    painter.line_segment([pos2(r.left(), mid), pos2(r.right(), mid)], egui::Stroke::new(1.0_f32, p.hairline));
-    let step = r.width() / HISTORY as f32;
-    // newest on the right; a missing measurement leaves a gap
-    for (age, (up, down)) in live.hist.iter().rev().enumerate() {
-        let x = r.right() - step * (age as f32 + 0.5);
-        if let Some(u) = up {
-            painter.rect_filled(Rect::from_min_max(pos2(x - 1.0, mid - half * (u / top)), pos2(x + 1.0, mid)), 0.0, p.up);
-        }
-        if let Some(d) = down {
-            painter.rect_filled(Rect::from_min_max(pos2(x - 1.0, mid), pos2(x + 1.0, mid + half * (d / top))), 0.0, p.down);
-        }
-    }
 }
 
 /// An OpenWrt reading in the same shape as the other routers'. An answer that has to be there
@@ -467,6 +448,7 @@ fn dashboard(ui: &mut Ui, sim: &Sim, st: &mut State) {
         let cpu = extra("Processor").zip(extra("Memory used")).map(|(c, m)| format!("{c}  {m}"));
         let load = s.load1.zip(s.mem_total.zip(s.mem_free)).filter(|(_, (t, _))| *t > 0).map(|(l, (t, f))| format!("{l:.2}  {:.0}% / {}", (1.0 - f as f64 / t as f64) * 100.0, size(Some(t))));
         kv(ui, if cpu.is_some() { "CPU / memory" } else { "Load / memory" }, raw_val(ui, cpu.or(load).unwrap_or_else(missing)));
+        super::router_stats::rows(ui, snap);
         if let Some(temp) = extra("Optics temperature").or_else(|| snap.and_then(|s| s.temp_c).map(|t| format!("{t:.0}°C"))) {
             kv(ui, "Temperature", raw_val(ui, temp));
         }
@@ -564,6 +546,7 @@ fn dashboard(ui: &mut Ui, sim: &Sim, st: &mut State) {
             ui.add_space(8.0);
             hline(ui);
             ui.add_space(14.0);
+            super::router_devices::traffic(ui, snap, list);
             title(ui, "Devices");
             ui.add_space(8.0);
             client_table(ui, &list.iter().collect::<Vec<_>>(), snap.and_then(|s| s.paused.as_deref()), false, cmds);
