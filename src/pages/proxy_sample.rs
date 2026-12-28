@@ -49,9 +49,17 @@ impl Sample {
             json!([(up as f32 * at(1)) as u64, (down as f32 * at(2)) as u64])
         }).collect();
         let flows = json!({"history": history, "total": conns.len(), "proxy_up_rate": rate(true, "up_rate"), "proxy_down_rate": rate(true, "down_rate"), "conns": conns});
+        let land = |key: &str, gb: f64, proxy: bool| {
+            let mut r = row(key, gb, proxy);
+            r["proxied"] = json!(if proxy { (gb * 1e9) as u64 * days } else { 0 });
+            r["domains"] = json!([{"key": "cdn.example-video.net", "bytes": (gb * 6e8) as u64 * days}]);
+            r
+        };
         let traffic = json!({"window": window, "since_s": days * 86400, "proxy_up": 1_800_000_000u64 * days, "proxy_down": 16_200_000_000u64 * days,
             "direct_up": 2_700_000_000u64 * days, "direct_down": 24_300_000_000u64 * days,
-            "countries": [row("?", 6.0, false), row("AT", 8.0, true), row("DE", 4.1, true), row("NL", 2.9, true)],
+            "countries": [land("?", 6.0, false), land("AT", 8.0, true), land("DE", 4.1, true), land("NL", 2.9, true)],
+            "past": {"up": 90_000_000u64 * days, "down": 800_000_000u64 * days},
+            "apps": [{"key": "Video", "bytes": 9_000_000_000u64 * days}, {"key": "Cloud", "bytes": 6_500_000_000u64 * days}, {"key": "Development", "bytes": 2_200_000_000u64 * days}],
             "domains": [row("cdn.example-video.net", 9.0, true), row("files.example-cloud.io", 6.5, false), row("git.example-code.org", 2.2, true)],
             "rules": [row("DOMAIN-SUFFIX", 11.0, true), row("GEOIP", 6.5, false)],
             "exits": [row("DIRECT", 24.0, false), row("Vienna 02", 12.0, true), row("Home relay", 1.0, true)],
@@ -60,7 +68,9 @@ impl Sample {
         let pilot = json!({"configured": true, "mode": PILOT.get(self.mode), "checked_s": 24,
             "lanes": [{"group": "Main", "now": sim.groups.first().and_then(|g| g.nodes.get(g.sel)), "delay": 38, "locked": self.locked}],
             "events": [{"age_s": 5400, "kind": "switch", "group": "Main", "from": "Fast nodes", "to": "Auto", "reason": "the node does not answer", "applied": true}]});
-        Data { status: Some(status), flows: Some(flows), traffic: Some(traffic), pilot: Some(pilot), problem: None }
+        let nikki = json!({"version": "sample", "synced": true, "rules": ["DOMAIN-SUFFIX,example.org,DIRECT", "DOMAIN,files.example-cloud.io,Main"],
+            "names": [{"domain": "nas.home.arpa", "a": "192.0.2.5", "aaaa": ""}]});
+        Data { status: Some(status), flows: Some(flows), traffic: Some(traffic), pilot: Some(pilot), nikki: Some(nikki), problem: None }
     }
 
     pub(super) fn confirmed(&mut self, sim: &mut Sim, ask: &Ask) {
@@ -68,6 +78,7 @@ impl Sample {
             Ask::Mode(m) => sim.proxy_mode = MODES.iter().position(|x| x == m).unwrap_or(1),
             Ask::CloseAll => self.closed = (0..sim.conns.len()).collect(),
             Ask::Managed => self.mode = 1,
+            Ask::Nikki(_) | Ask::NameAdd(..) | Ask::NameDelete(_) => {}
         }
     }
 
