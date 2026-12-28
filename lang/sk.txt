@@ -1848,3 +1848,14 @@ No client is weak. => Žiadny klient nemá slabý signál.
 All {} => Všetci {}
 Weak {} => Slabí {}
 Wireless client signal => Signál bezdrôtových klientov
+# Time machine
+Filter devices => Filtrovať zariadenia
+Only this device => Iba toto zariadenie
+IP => IP
+Event => Udalosť
+{} entries => Záznamy: {}
+Got address => Dostalo adresu
+Lease ended => Prenájom skončil
+New address => Nová adresa
+Measured for {} => Namerané: {}
+All events => Všetky udalosti
