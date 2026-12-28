@@ -34,8 +34,9 @@ INFO="$(on_router '. /etc/openwrt_release
   if command -v apk >/dev/null; then m=apk; else m=ipk; fi
   if [ -s /lib/apk/packages/rustylab-agent.list ] || [ -s /usr/lib/opkg/info/rustylab-agent.list ]; then p=yes; else p=no; fi
   if [ -s /lib/apk/packages/rustylab-web.list ] || [ -s /usr/lib/opkg/info/rustylab-web.list ]; then w=yes; else w=no; fi
-  echo "$DISTRIB_ARCH $m $p $w $(uname -m)"' </dev/null)"
-read -r ARCH KIND PACKAGED WEBPKG MACHINE <<EOF
+  v="$([ $m = apk ] || opkg list-installed rustylab-agent | cut -d" " -f3)"
+  echo "$DISTRIB_ARCH $m $p $w $(uname -m) $v"' </dev/null)"
+read -r ARCH KIND PACKAGED WEBPKG MACHINE INSTALLED <<EOF
 $INFO
 EOF
 [ -n "${MACHINE:-}" ] || { echo "$HOST does not look like an OpenWrt router." >&2; exit 1; }
@@ -62,6 +63,8 @@ case "$FILE" in
     version="$(basename "$FILE")"
     version="${version#rustylab-agent_}"
     version="${version%_"$ARCH.$KIND"}"
+    # opkg leaves a package of the installed version as it is, also when it was built anew
+    if [ "$KIND" = ipk ] && [ "$INSTALLED" = "$version" ]; then add="$add --force-reinstall"; fi
     web="$(dirname "$FILE")/rustylab-web_${version}_$all.$KIND"
     if [ "$WEB" = no ]; then
       web=

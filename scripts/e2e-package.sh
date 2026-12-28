@@ -29,11 +29,18 @@ fi
 cp "$DIR"/web/* "$DIR/web2/"
 echo '// second version' >> "$DIR/web2/boot.js"
 sed 's/?v=[0-9a-f]*/?v=e2e2/' "$DIR/web/index.html" > "$DIR/web2/index.html"
+# and a third: the second version built anew, with another program and console but the same number
+mkdir -p "$DIR/web3" "$DIR/anew"
+cp "$DIR"/web2/* "$DIR/web3/"
+echo '// built anew' >> "$DIR/web3/boot.js"
+sed 's/?v=e2e2/?v=e2e3/' "$DIR/web2/index.html" > "$DIR/web3/index.html"
 cp "$BIN" "$DIR/pkg/old-program"
 # the second version has another program: one more byte at the end, which it does not mind
 { cat "$BIN"; echo; } > "$DIR/newer"
 ARCHS="$ARCH" OUT="$DIR/pkg" WEB="$DIR/web" scripts/package-openwrt.sh "$FAMILY" "$BIN"
 ARCHS="$ARCH" OUT="$DIR/pkg" WEB="$DIR/web2" PACKAGE_RELEASE=2 scripts/package-openwrt.sh "$FAMILY" "$DIR/newer"
+{ cat "$DIR/newer"; echo; } > "$DIR/newest"
+ARCHS="$ARCH" OUT="$DIR/anew" WEB="$DIR/web3" PACKAGE_RELEASE=2 scripts/package-openwrt.sh "$FAMILY" "$DIR/newest"
 cp docker/package-test-old.init "$DIR/pkg/old.init"
 
 # "ssh" for install.sh: runs the command in the container named as host instead
@@ -66,6 +73,8 @@ installer() {
   no_console() { in_box "$box" '[ -z "$(ls /usr/share/rustylab/web 2>/dev/null)" ]'; }
   has_web_package() { in_box "$box" 'ls /lib/apk/packages/rustylab-web.list /usr/lib/opkg/info/rustylab-web.list 2>/dev/null | grep -q .'; }
   # the program alone, over the running one; without the console first, then with it
+  # (only the first install here changes the program: procd does not restart for an identical one,
+  # and /proc/…/exe of the one still running then reads as deleted)
   RUSTYLAB_WEB=no install "$DIR/newer" || return 1
   [ "$(value)" = '4190 e2e "only" $pass -rw-------' ] || { echo "FAIL: install.sh lost settings: $(value)"; return 1; }
   in_box "$box" 'sleep 1; [ "$(readlink /proc/$(pgrep -f "^/usr/bin/rustylab-os --serve")/exe)" = /usr/bin/rustylab-os ] && [ ! -e /etc/rustylab/agent.env ]' ||
@@ -89,6 +98,18 @@ installer() {
   ! has_web_package && no_console || { echo "FAIL: RUSTYLAB_WEB=no did not remove the console"; return 1; }
   install "$DIR/pkg" || return 1
   has_web_package && files "$DIR/web2" || { echo "FAIL: install.sh did not bring the console back"; return 1; }
+  # program <file> : the box has this program and runs it
+  program() {
+    docker exec "$box" cat /usr/bin/rustylab-os | cmp -s - "$1" &&
+      in_box "$box" 'sleep 1; [ "$(readlink /proc/$(pgrep -f "^/usr/bin/rustylab-os --serve")/exe)" = /usr/bin/rustylab-os ]'
+  }
+  # the same version, built anew: over agent and console, then over an agent alone
+  install "$DIR/anew" || return 1
+  program "$DIR/newest" && files "$DIR/web3" || { echo "FAIL: a build of the same version did not replace both"; return 1; }
+  RUSTYLAB_WEB=no install "$DIR/pkg" || return 1
+  program "$DIR/newer" && no_console || { echo "FAIL: a build of the same version did not replace the agent alone"; return 1; }
+  install "$DIR/anew" || return 1
+  program "$DIR/newest" && files "$DIR/web3" || { echo "FAIL: agent of the same version stayed under a newer console"; return 1; }
   # a new agent without its console: refused while one is installed
   mkdir -p "$DIR/$version.bare" && cp "$DIR"/pkg/rustylab-agent_* "$DIR/$version.bare/"
   ! install "$DIR/$version.bare" 2>/dev/null || { echo "FAIL: install.sh upgraded the agent without its console"; return 1; }
