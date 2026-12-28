@@ -1,4 +1,4 @@
-//! The history of the ports, a sample each 30 s for six hours, kept like that of the WAN
+//! for six hours, kept like that of the WAN
 //! (`server::wan`), as JSON lines: `{"b": boot, "s": slot, "w": wall, "p": {port: [rx, tx]}}`.
 //!
 //! Every sample goes to `/tmp` (memory), so it survives a restart of the agent. Once an hour
@@ -41,6 +41,8 @@ pub(super) struct History {
     before: BTreeMap<u64, Row>,
     /// The first slot of this start that is not on flash yet.
     unsaved: u64,
+    /// The first slot that is not in the file in memory yet.
+    kept: u64,
 }
 
 pub(super) fn valid_port(s: &str) -> bool {
@@ -113,8 +115,11 @@ impl History {
     pub(super) fn save(&mut self, h: &Host, now: f64, wall: u64, boot: Option<&str>) {
         let Some(boot) = boot else { return };
         let slot = now as u64 / STEP_S;
-        if let Some(row) = self.rows.get(&slot) {
-            keep(&h.root.join(TMP), &line(boot, slot, None, row), || self.rows.iter().map(|(s, r)| line(boot, *s, None, r)).collect());
+        // a slot filled afterwards goes in too
+        let new: String = self.rows.range(self.kept..).map(|(s, r)| line(boot, *s, None, r)).collect();
+        if !new.is_empty() {
+            keep(&h.root.join(TMP), &new, || self.rows.iter().map(|(s, r)| line(boot, *s, None, r)).collect());
+            self.kept = slot + 1;
         }
         let Some((&first, _)) = self.rows.range(self.unsaved..).next() else { return };
         // lines on flash are not corrected later: wait for the clock to be set
@@ -163,6 +168,8 @@ impl History {
                     let Some(slot) = v["s"].as_u64().filter(|s| *s <= current) else { continue };
                     if flash {
                         self.unsaved = self.unsaved.max(slot + 1);
+                    } else {
+                        self.kept = self.kept.max(slot + 1);
                     }
                     if slot + KEPT > current {
                         self.rows.insert(slot, row);
@@ -178,16 +185,16 @@ impl History {
     }
 }
 
-/// The file in memory: one more line, or written anew when it has grown too large. A link
+/// The file in memory: more lines, or written anew when it has grown too large. A link
 /// planted in its place is not written through.
-fn keep(path: &Path, line: &str, all: impl FnOnce() -> String) {
-    let usable = std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && m.len() + line.len() as u64 <= FILE_BYTES);
+fn keep(path: &Path, lines: &str, all: impl FnOnce() -> String) {
+    let usable = std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && m.len() + lines.len() as u64 <= FILE_BYTES);
     if usable {
-        let _ = std::fs::OpenOptions::new().append(true).open(path).and_then(|mut f| f.write_all(line.as_bytes()));
+        let _ = std::fs::OpenOptions::new().append(true).open(path).and_then(|mut f| f.write_all(lines.as_bytes()));
         return;
     }
     let mut text = all();
-    // half full at most, so that it is not written anew at every line
+    // three quarters full at most, so that it is not written anew at every line
     while text.len() as u64 > FILE_BYTES * 3 / 4 {
         let cut = text.len() / 4;
         let Some(end) = text.as_bytes()[cut..].iter().position(|b| *b == b'\n') else { break };
@@ -295,6 +302,8 @@ mod tests {
         run(&mut history, &h, 600, 630, "a");
         let all = samples(&history, 630.0, WALL);
         assert_eq!((all.len(), all.iter().filter(|s| !s.is_null()).count()), (21, 5));
+        // the filled slot is there after a restart of the agent too
+        assert_eq!(samples(&loaded(&h, 630.0, "a"), 630.0, WALL), all);
     }
 
     #[test]
