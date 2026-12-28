@@ -1,18 +1,26 @@
-//! The window app's link to a router agent that captures for it. Plain HTTP, own thread.
+//! The window app's link to a router agent that captures for it. Plain HTTP, own thread; in a
+//! browser `fetch` to the agent the page came from (`webapp/traffic.rs`). What is asked and how
+//! the answers are read is the same, and here.
 use super::capture::Preset;
-use super::RawPacket;
+use super::{pcap, Flow, Proto, RawPacket, Transport};
+use serde_json::{json, Value};
 use std::net::Ipv6Addr;
 use std::sync::mpsc;
+use std::time::Duration;
 native! {
-    use super::pcap;
-    use serde_json::{json, Value};
     use std::io::Read;
     use std::sync::mpsc::RecvTimeoutError;
-    use std::time::Duration;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum RemoteCmd { Start(Preset), Stop, Clear }
+pub enum RemoteCmd {
+    Start(Preset),
+    Stop,
+    Clear,
+    /// The router's connection table, for when nothing is captured. Only the browser asks:
+    /// the window app reads it over ubus.
+    Table,
+}
 
 #[derive(Debug)]
 pub enum RemoteMsg {
@@ -28,6 +36,8 @@ pub enum RemoteMsg {
     Refused(String),
     /// The agent could not be reached or refused.
     Error(String),
+    /// The router's connection table, or why it cannot be read.
+    Table(Result<Vec<Flow>, String>),
 }
 
 /// Dropping the handle ends the thread (capture on the router keeps its own limits).
@@ -36,21 +46,118 @@ pub struct Remote {
     tx: mpsc::Sender<RemoteCmd>,
 }
 
-native! {
-const POLL: Duration = Duration::from_secs(1);
+/// Pause between two polls.
+pub(crate) const POLL: Duration = Duration::from_secs(1);
 /// Packets asked for at once. With the agent's 1600-byte snap length the answer stays
 /// well below `MAX_PCAP`.
-const BATCH: usize = 2000;
-const MAX_PCAP: u64 = 4 << 20;
+pub(crate) const BATCH: usize = 2000;
+pub(crate) const MAX_PCAP: u64 = 4 << 20;
 const MAX_JSON: u64 = 64 << 10;
 
-} // native
+/// What a start with a preset says, when the agent would ignore the preset.
+pub(crate) const TOO_OLD: &str = "the agent is too old for capture presets";
+pub(crate) const BAD_ANSWER: &str = "bad answer from the agent";
+
+/// The body of `POST /api/traffic`. `Table` is not sent this way.
+pub(crate) fn command_body(cmd: RemoteCmd) -> Value {
+    match cmd {
+        RemoteCmd::Start(Preset::All) => json!({"action": "start"}),
+        RemoteCmd::Start(p) => json!({"action": "start", "preset": p.kind(), "value": p.value()}),
+        RemoteCmd::Stop => json!({"action": "stop"}),
+        RemoteCmd::Clear | RemoteCmd::Table => json!({"action": "clear"}),
+    }
+}
+
+/// Why the agent did not answer with what was asked.
+pub(crate) fn refusal(code: u16, body: &str) -> String {
+    match code {
+        401 => "the agent refused the password".into(),
+        404 => "no traffic inspector at this address (is the agent up to date?)".into(),
+        _ => serde_json::from_str::<Value>(body)
+            .ok()
+            .and_then(|v| v["error"].as_str().map(String::from))
+            .unwrap_or_else(|| format!("the agent answered HTTP {code}")),
+    }
+}
+
+/// `/api/traffic/status`, and the number the agent's next packet will get. `since` is the
+/// number this reader goes on from.
+pub(crate) fn status(v: &Value, since: &mut u64) -> Result<(RemoteMsg, u64), String> {
+    let Some(running) = v["running"].as_bool() else { return Err(BAD_ANSWER.into()) };
+    let newest = v["next_seq"].as_u64().unwrap_or(0);
+    if newest < *since {
+        *since = 0; // the agent was restarted and counts from the start again
+    }
+    let word = |k: &str| v["preset"][k].as_str().unwrap_or("");
+    let preset = Preset::parse(word("kind"), word("value")).ok();
+    let home6 = v["home6"].as_array().into_iter().flatten().filter_map(|a| a.as_str()?.parse().ok()).take(16).collect();
+    Ok((RemoteMsg::Status { running, error: v["error"].as_str().map(String::from), preset, home6, offload: v["offload"] == true }, newest))
+}
+
+/// What `/api/traffic/pcap` is asked next.
+pub(crate) fn pcap_path(since: u64) -> String {
+    format!("/api/traffic/pcap?since={since}&limit={BATCH}")
+}
+
+/// An answer of `/api/traffic/pcap` with its headers `X-Next-Seq` and `X-Missed`: the messages
+/// it makes, and whether more packets are waiting.
+pub(crate) fn batch(data: &[u8], next: Option<&str>, missed: Option<&str>, newest: u64, since: &mut u64) -> Result<(Vec<RemoteMsg>, bool), String> {
+    let next: u64 = next.and_then(|h| h.parse().ok()).ok_or(BAD_ANSWER)?;
+    let missed: u64 = missed.and_then(|h| h.parse().ok()).unwrap_or(0);
+    if data.len() as u64 > MAX_PCAP {
+        return Err("the agent's answer is too large".into());
+    }
+    let packets = pcap::from_bytes(data, BATCH)?;
+    let more = next > *since && next < newest;
+    *since = next;
+    let mut out = Vec::new();
+    if missed > 0 {
+        out.push(RemoteMsg::Missed(missed));
+    }
+    if !packets.is_empty() {
+        out.push(RemoteMsg::Packets(packets));
+    }
+    Ok((out, more))
+}
+
+/// `/api/traffic/flows`, as far as it is the router's connection table. `None`: the agent
+/// answers from captured packets, which this reader gets by itself.
+pub(crate) fn table(v: &Value) -> Option<Result<Vec<Flow>, String>> {
+    if let Some(e) = v["error"].as_str() {
+        return Some(Err(e.into()));
+    }
+    let Some(list) = v["flows"].as_array() else { return Some(Err(BAD_ANSWER.into())) };
+    (v["source"] == "conntrack").then(|| Ok(list.iter().filter_map(flow).collect()))
+}
+
+/// One connection of the agent's answer; a count that is not there stays unknown.
+fn flow(v: &Value) -> Option<Flow> {
+    let ip = |k: &str| v[k].as_str()?.parse().ok();
+    let port = |k: &str| v[k].as_u64().and_then(|p| u16::try_from(p).ok()).unwrap_or(0);
+    let text = |k: &str| v[k].as_str().unwrap_or("");
+    let transport = [Transport::Tcp, Transport::Udp, Transport::Icmp].into_iter().find(|t| t.label() == text("transport"));
+    Some(Flow {
+        local: ip("local")?,
+        local_port: port("local_port"),
+        remote: ip("remote")?,
+        remote_port: port("remote_port"),
+        transport: transport.unwrap_or_default(),
+        proto: Proto::ALL.into_iter().find(|p| p.label() == text("proto")).unwrap_or_default(),
+        name: v["name"].as_str().map(String::from),
+        up: v["up"].as_u64(),
+        down: v["down"].as_u64(),
+        packets: v["packets"].as_u64(),
+        state: text("state").into(),
+    })
+}
 
 impl Remote {
-    /// The browser has no threads; capture there is not built yet.
+    /// In a browser: the agent the page came from, which the browser signs in to by itself.
     #[cfg(target_arch = "wasm32")]
-    pub fn start(_url: String, _password: String, _repaint: impl Fn() + Send + 'static) -> Remote {
-        let ((tx, _), (_, rx)) = (mpsc::channel(), mpsc::channel());
+    pub fn start(_url: String, _password: String, repaint: impl Fn() + 'static) -> Remote {
+        let (tx, cmd_rx) = mpsc::channel();
+        let (msg_tx, rx) = mpsc::sync_channel(16);
+        crate::webapp::traffic::run(cmd_rx, msg_tx, repaint);
         Remote { rx, tx }
     }
 
@@ -100,12 +207,11 @@ fn base_url(url: &str) -> Result<String, String> {
 
 fn explain(e: crate::http::Error) -> String {
     match e {
-        crate::http::Error::Status(401, _) => "the agent refused the password".into(),
-        crate::http::Error::Status(404, _) => "no traffic inspector at this address (is the agent up to date?)".into(),
-        crate::http::Error::Status(code, r) => read_json(r)
-            .ok()
-            .and_then(|v| v["error"].as_str().map(String::from))
-            .unwrap_or_else(|| format!("the agent answered HTTP {code}")),
+        crate::http::Error::Status(code, r) => {
+            let mut body = Vec::new();
+            let _ = r.into_reader().take(MAX_JSON).read_to_end(&mut body);
+            refusal(code, &String::from_utf8_lossy(&body))
+        }
         e => format!("cannot reach the agent: {e}"),
     }
 }
@@ -137,55 +243,37 @@ impl Link {
     }
 
     fn command(&self, cmd: RemoteCmd) -> Result<(), String> {
-        let body = match cmd {
-            RemoteCmd::Start(Preset::All) => json!({"action": "start"}),
-            RemoteCmd::Start(p) => {
-                // an agent without presets would ignore them and capture everything
+        match cmd {
+            RemoteCmd::Table => return Ok(()),
+            // an agent without presets would ignore them and capture everything
+            RemoteCmd::Start(p) if p != Preset::All => {
                 if read_json(self.get("/api/traffic/status")?)?["preset"].is_null() {
-                    return Err("the agent is too old for capture presets".into());
+                    return Err(TOO_OLD.into());
                 }
-                json!({"action": "start", "preset": p.kind(), "value": p.value()})
             }
-            RemoteCmd::Stop => json!({"action": "stop"}),
-            RemoteCmd::Clear => json!({"action": "clear"}),
-        };
+            _ => {}
+        }
         self.agent
             .post(&format!("{}/api/traffic", self.base))
             .set("Authorization", &self.auth)
-            .send_json(body)
+            .send_json(command_body(cmd))
             .map(|_| ())
             .map_err(explain)
     }
 
     /// Status, then new packets. The second value says that more are waiting.
     fn poll(&mut self, send: &impl Fn(RemoteMsg) -> bool) -> Result<bool, String> {
-        let v = read_json(self.get("/api/traffic/status")?)?;
-        let Some(running) = v["running"].as_bool() else { return Err("bad answer from the agent".into()) };
-        let newest = v["next_seq"].as_u64().unwrap_or(0);
-        if newest < self.since {
-            self.since = 0; // the agent was restarted and counts from the start again
-        }
-        let word = |k: &str| v["preset"][k].as_str().unwrap_or("");
-        let preset = Preset::parse(word("kind"), word("value")).ok();
-        let home6 = v["home6"].as_array().into_iter().flatten().filter_map(|a| a.as_str()?.parse().ok()).take(16).collect();
-        send(RemoteMsg::Status { running, error: v["error"].as_str().map(String::from), preset, home6, offload: v["offload"] == true });
+        let (msg, newest) = status(&read_json(self.get("/api/traffic/status")?)?, &mut self.since)?;
+        send(msg);
 
-        let r = self.get(&format!("/api/traffic/pcap?since={}&limit={BATCH}", self.since))?;
-        let next: u64 = r.header("X-Next-Seq").and_then(|h| h.parse().ok()).ok_or("bad answer from the agent")?;
-        let missed: u64 = r.header("X-Missed").and_then(|h| h.parse().ok()).unwrap_or(0);
+        let r = self.get(&pcap_path(self.since))?;
+        let next = r.header("X-Next-Seq").map(String::from);
+        let missed = r.header("X-Missed").map(String::from);
         let mut data = Vec::new();
         r.into_reader().take(MAX_PCAP + 1).read_to_end(&mut data).map_err(|e| format!("cannot reach the agent: {e}"))?;
-        if data.len() as u64 > MAX_PCAP {
-            return Err("the agent's answer is too large".into());
-        }
-        let packets = pcap::from_bytes(&data, BATCH)?;
-        let more = next > self.since && next < newest;
-        self.since = next;
-        if missed > 0 {
-            send(RemoteMsg::Missed(missed));
-        }
-        if !packets.is_empty() {
-            send(RemoteMsg::Packets(packets));
+        let (messages, more) = batch(&data, next.as_deref(), missed.as_deref(), newest, &mut self.since)?;
+        for m in messages {
+            send(m);
         }
         Ok(more)
     }
@@ -257,6 +345,35 @@ mod tests {
     }
 
     #[test]
+    fn the_connection_table_is_read_as_the_agent_wrote_it() {
+        let flow = json!({"local": "192.0.2.10", "local_port": 5000, "remote": "198.51.100.20", "remote_port": 443, "transport": "TCP",
+            "proto": "TLS", "name": null, "up": 1200, "down": null, "packets": null, "state": "ESTABLISHED", "hostname": "x"});
+        let got = table(&json!({"source": "conntrack", "error": null, "flows": [flow, {"local": "nonsense"}]})).unwrap().unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!((got[0].transport, got[0].proto, got[0].remote_port), (Transport::Tcp, Proto::Tls, 443));
+        assert_eq!((got[0].up, got[0].down, got[0].packets, got[0].name.as_deref()), (Some(1200), None, None, None));
+        assert!(table(&json!({"source": "capture", "error": null, "flows": []})).is_none());
+        assert_eq!(table(&json!({"source": "conntrack", "error": "no table", "flows": []})), Some(Err("no table".into())));
+        assert_eq!(table(&Value::Null), Some(Err(BAD_ANSWER.into())));
+    }
+
+    #[test]
+    fn answers_that_are_not_the_agents_are_refused() {
+        let mut since = 7;
+        assert!(status(&json!({"error": "x"}), &mut since).is_err());
+        let (_, newest) = status(&json!({"running": true, "next_seq": 3}), &mut since).unwrap();
+        assert_eq!((newest, since), (3, 0), "the agent started again");
+        let empty = crate::traffic::pcap::to_bytes([]);
+        assert!(batch(&empty, None, None, 3, &mut since).is_err());
+        let (messages, more) = batch(&empty, Some("2"), Some("4"), 3, &mut since).unwrap();
+        assert!(matches!(messages.as_slice(), [RemoteMsg::Missed(4)]) && more && since == 2);
+        assert!(batch(&vec![0; MAX_PCAP as usize + 1], Some("3"), None, 3, &mut since).is_err());
+        assert_eq!(refusal(401, ""), "the agent refused the password");
+        assert_eq!(refusal(400, r#"{"error":"stop it first"}"#), "stop it first");
+        assert_eq!(refusal(500, "<html>"), "the agent answered HTTP 500");
+    }
+
+    #[test]
     fn addresses() {
         assert_eq!(base_url("192.168.1.1").unwrap(), "http://192.168.1.1:4180");
         assert_eq!(base_url(" router.lan:8000/ ").unwrap(), "http://router.lan:8000");
@@ -281,7 +398,7 @@ mod tests {
             match m {
                 RemoteMsg::Packets(p) => got.extend(p),
                 RemoteMsg::Error(e) | RemoteMsg::Refused(e) => panic!("{e}"),
-                RemoteMsg::Status { .. } => {}
+                RemoteMsg::Status { .. } | RemoteMsg::Table(_) => {}
                 RemoteMsg::Missed(n) => panic!("missed {n}"),
             }
             got.len() >= 3

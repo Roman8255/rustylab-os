@@ -92,6 +92,7 @@ pub(super) fn packets(ui: &mut Ui, st: &mut State) {
         ui.set_width(ui.available_width());
         let p = pal(ui);
         source_bar(ui, st);
+        let web = st.web;
         let t = &mut st.traffic;
         let gone = t.refresh_shown();
         t.arrow_keys(ui);
@@ -100,7 +101,10 @@ pub(super) fn packets(ui: &mut Ui, st: &mut State) {
             // fields as tall as the button beside them
             ui.spacing_mut().interact_size.y = 32.0;
             ui.add(TextEdit::singleline(&mut t.filter_text).hint_text(tr("Display filter, e.g. dns or port 443")).desired_width((ui.available_width() - 420.0).clamp(220.0, 460.0)).min_size(vec2(0.0, 32.0)));
-            ui.add(TextEdit::singleline(&mut t.save_path).hint_text(tr("Save to file, e.g. ~/capture.pcap")).desired_width(220.0).min_size(vec2(0.0, 32.0)));
+            // a browser chooses itself where a download goes
+            if !web {
+                ui.add(TextEdit::singleline(&mut t.save_path).hint_text(tr("Save to file, e.g. ~/capture.pcap")).desired_width(220.0).min_size(vec2(0.0, 32.0)));
+            }
             if button(ui, "Save as .pcap", false).clicked() {
                 t.save_file();
             }

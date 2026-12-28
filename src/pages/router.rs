@@ -132,7 +132,7 @@ pub fn from_openwrt(s: &Snapshot) -> Status {
 /// Before the first reading, pages the router may still fill stay open.
 pub fn available(sim: &Sim, st: &State, m: Module) -> bool {
     if st.web {
-        return m == Module::Overview;
+        return matches!(m, Module::Overview | Module::Traffic);
     }
     // the speed test measures from this computer when no router can; the traffic inspector
     // opens capture files and connects to the agent by itself

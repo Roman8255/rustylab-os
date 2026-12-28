@@ -1007,12 +1007,14 @@ mod tests {
             for m in Module::ALL {
                 st.go(m, 0);
                 pages::router::leave_empty_page(&sim, &mut st);
-                assert_eq!(st.module, Module::Overview, "{m:?}");
+                let open = matches!(m, Module::Overview | Module::Traffic);
+                assert_eq!(st.module, if open { m } else { Module::Overview }, "{m:?}");
             }
+            st.go(Module::Overview, 0);
             let text = texts(&mut sim, &mut st);
             assert!(!text.contains("Settings") && text.contains("studio") == shown, "{text}");
             for item in search::items(&sim, &st) {
-                assert!(matches!(item.action, search::Action::Page(Module::Overview, _) | search::Action::ToggleTheme | search::Action::ToggleLive), "{:?}", item.action);
+                assert!(matches!(item.action, search::Action::Page(Module::Overview | Module::Traffic, _) | search::Action::ToggleTheme | search::Action::ToggleLive), "{:?}", item.action);
             }
         }
     }
