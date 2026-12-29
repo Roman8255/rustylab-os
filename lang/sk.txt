@@ -1959,3 +1959,6 @@ the network name needs 1 to 32 characters => názov siete musí mať 1 až 32 zn
 the Wi-Fi password needs 8 to 63 characters without accents => heslo na Wi-Fi musí mať 8 až 63 znakov bez diakritiky
 the country is two capital letters => krajina sú dve veľké písmená
 nothing would change => nič by sa nezmenilo
+type the gateway of the other router => zadajte bránu druhého routra
+This router has no Wi-Fi. Use Bridge instead. => Tento router nemá Wi-Fi. Použite radšej Bridge.
+Router setup changed => Nastavenie routra zmenené

@@ -132,8 +132,15 @@ impl Now {
         }
     }
 
+    /// An internet port that is taken out of use: this is an access point or bridge.
+    fn set_aside(&self) -> bool {
+        self.wan().is_some() && self.wan_off()
+    }
+
     /// Why this router cannot be turned into an access point or bridge, or back.
     fn cannot_switch(&self) -> Option<&'static str> {
+        // no internet line: there is no port to move, only DHCP and the address change
+        self.wan()?;
         if self.network.iter().any(|s| s.kind == "bridge-vlan") {
             Some("The home network uses VLAN filtering. Change the mode in LuCI.")
         } else if self.bridge().is_none() {
@@ -342,11 +349,16 @@ fn home(now: &Now, mode: &str, want: &Value, net: &mut Edits) -> Result<(Ipv4Add
     if given_ip.is_some() {
         net.set("network", lan, "proto", "static");
     }
-    if mode == "router" {
+    let asks = given_ip.is_none() && lan.get("proto") == "dhcp";
+    // behind another router it has to know the way out, or it is likely to take that one's address
+    if mode != "router" && !now.dhcp_off() && !asks && text(want, "gateway").is_none() && lan.get("gateway").is_empty() {
+        return Err("type the gateway of the other router".into());
+    }
+    if mode == "router" && now.set_aside() {
         // left over from being an access point: they would send the traffic back into the home
         net.delete("network", lan, "gateway");
         net.delete("network", lan, "dns");
-    } else {
+    } else if mode != "router" {
         let (gateway, dns) = way_out(want, address, prefix)?;
         if want.get("gateway").is_some() {
             if gateway.is_empty() {
@@ -416,7 +428,8 @@ fn pool(now: &Now, want: &Value, address: Ipv4Addr, prefix: u8, dhcp: &mut Edits
         dhcp.set("dhcp", p, "ignore", "0");
     }
     for key in ["dhcpv6", "ra"] {
-        if p.get(key) == "disabled" {
+        // switched off by being an access point; else somebody wanted it off
+        if now.set_aside() && p.get(key) == "disabled" {
             dhcp.set("dhcp", p, key, "server");
         }
     }
@@ -426,6 +439,12 @@ fn pool(now: &Now, want: &Value, address: Ipv4Addr, prefix: u8, dhcp: &mut Edits
 /// Turns the internet port into one more home port, or back.
 fn switch(now: &Now, mode: &str, net: &mut Edits, dhcp: &mut Edits) -> Result<(), String> {
     let away = mode != "router";
+    if now.wan().is_none() {
+        if let Some(p) = now.pool().filter(|_| away) {
+            dhcp.set("dhcp", p, "ignore", "1");
+        }
+        return Ok(());
+    }
     // a router that is one already keeps its ports and its internet line as they are
     if !away && !now.wan_off() {
         return Ok(());
@@ -474,6 +493,8 @@ fn wifi(now: &Now, mode: &str, want: &Value, out: &mut Edits) -> Result<(), Stri
     if now.radios().next().is_none() {
         return Err("This router has no Wi-Fi.".into());
     }
+    // without `on` what is switched off stays off, and no network is added
+    let enable = want["on"] == true;
     if want["on"] == false {
         for a in now.radios().filter_map(|r| now.ap(&r.id)) {
             out.set("wireless", a, "disabled", "1");
@@ -496,16 +517,19 @@ fn wifi(now: &Now, mode: &str, want: &Value, out: &mut Edits) -> Result<(), Stri
     for r in now.radios() {
         let six = r.get("band") == "6g";
         let ap = now.ap(&r.id);
+        if ap.is_none() && !enable {
+            continue;
+        }
         let has_key = ap.is_some_and(|a| !a.get("key").is_empty());
         let old = ap.map_or("", |a| a.get("encryption"));
         let guarded = old.starts_with("psk") || old.starts_with("sae") || old.starts_with("wpa");
         // never a network that is open to everyone
-        if key.is_none() && !(has_key && guarded) {
+        if enable && key.is_none() && !(has_key && guarded) {
             return Err("type a Wi-Fi password".into());
         }
         // a network that signs in against a server keeps doing so until a password is typed
         let encryption = match () {
-            () if six && !old.starts_with("sae") => Some("sae"),
+            () if six && !old.starts_with("sae") && (enable || key.is_some()) => Some("sae"),
             () if key.is_some() && !(old.starts_with("psk2") || old.starts_with("sae")) => Some("psk2"),
             () => None,
         };
@@ -534,10 +558,10 @@ fn wifi(now: &Now, mode: &str, want: &Value, out: &mut Edits) -> Result<(), Stri
         if let Some(k) = key {
             out.set("wireless", a, "key", k);
         }
-        if a.get("disabled") == "1" {
+        if enable && a.get("disabled") == "1" {
             out.set("wireless", a, "disabled", "0");
         }
-        if r.get("disabled") == "1" {
+        if enable && r.get("disabled") == "1" {
             out.set("wireless", r, "disabled", "0");
         }
         if let Some(c) = country {
@@ -558,7 +582,10 @@ fn plan(now: &Now, body: &Value) -> Result<[(&'static str, Edits); 3], String> {
     let (address, prefix) = home(now, mode, &body["lan"], &mut net)?;
     if mode == "router" {
         internet(now, &body["wan"], &mut net)?;
-        pool(now, &body["dhcp"], address, prefix, &mut dhcp)?;
+        // a range that nobody touched is left alone, however unusual it is
+        if now.set_aside() || !body["dhcp"].is_null() || !body["lan"].is_null() {
+            pool(now, &body["dhcp"], address, prefix, &mut dhcp)?;
+        }
     }
     wifi(now, mode, &body["wifi"], &mut wireless)?;
     Ok([("dhcp", dhcp), ("wireless", wireless), ("network", net)])

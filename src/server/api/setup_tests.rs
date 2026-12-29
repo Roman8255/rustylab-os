@@ -61,7 +61,7 @@ fn planned(n: &Now, body: Value) -> Result<Vec<String>, String> {
 #[test]
 fn an_access_point_joins_the_ports_and_stops_dhcp() {
     let body = json!({"mode": "ap", "lan": {"ip": "192.168.0.2", "netmask": "255.255.255.0", "gateway": "192.168.0.1", "dns": "192.168.0.1"},
-        "wifi": {"ssid": "Home net", "key": "a long passphrase"}});
+        "wifi": {"on": true, "ssid": "Home net", "key": "a long passphrase"}});
     assert_eq!(planned(&usual(), body).unwrap(), [
         "dhcp.lan.ignore=1", "dhcp.lan.dhcpv6=disabled", "dhcp.lan.ra=disabled",
         "wireless.default_radio0.ssid=Home net", "wireless.default_radio0.encryption=psk2", "wireless.default_radio0.key=a long passphrase", "wireless.radio0.disabled=0",
@@ -75,7 +75,7 @@ fn an_access_point_joins_the_ports_and_stops_dhcp() {
 #[test]
 fn a_bridge_switches_the_wifi_off_and_a_router_takes_its_port_back() {
     let n = usual();
-    let got = planned(&n, json!({"mode": "bridge", "wifi": {"ssid": "ignored"}})).unwrap();
+    let got = planned(&n, json!({"mode": "bridge", "lan": {"gateway": "192.168.1.254"}, "wifi": {"ssid": "ignored"}})).unwrap();
     assert!(got.contains(&"wireless.default_radio0.disabled=1".to_string()) && !got.iter().any(|l| l.contains("ignored")), "{got:?}");
 
     let ap = now(
@@ -123,7 +123,8 @@ fn bad_input_is_refused() {
     no(json!({"mode": "router", "wifi": {"ssid": "x", "key": "short"}}), "8 to 63");
     no(json!({"mode": "router", "wifi": {"ssid": "a name that is far longer than thirty two bytes", "key": "a long passphrase"}}), "32");
     // the network is open now: it does not stay so
-    no(json!({"mode": "router", "wifi": {"ssid": "Home"}}), "type a Wi-Fi password");
+    no(json!({"mode": "router", "wifi": {"on": true, "ssid": "Home"}}), "type a Wi-Fi password");
+    no(json!({"mode": "ap"}), "gateway of the other router");
     no(json!({"mode": "router", "wifi": {"ssid": "Home", "key": "a long passphrase", "country": "sk"}}), "country");
 }
 
@@ -170,4 +171,25 @@ fn nothing_is_written_without_a_yes_and_nothing_to_change_says_so() {
     let v = send(addr, "/api/setup", json!({"mode": "router", "token": token}));
     assert!(v.1["error"].as_str().unwrap().contains("nothing would change"), "{v:?}");
     assert_eq!(fake.ran("uci -c"), 0);
+}
+
+#[test]
+fn a_router_keeps_what_was_not_asked_about() {
+    let n = now(
+        &NETWORK.replace("network.cfg030f15=device", "network.lan.dns='192.168.1.53'\nnetwork.lan.gateway='192.168.1.254'\nnetwork.cfg030f15=device"),
+        // an unusual range that does not fit, IPv6 switched off on purpose
+        &DHCP.replace("limit='150'", "limit='900'").replace("ra='server'", "ra='disabled'"),
+        "wireless.radio0=wifi-device\nwireless.a=wifi-iface\nwireless.a.device='radio0'\nwireless.a.mode='ap'\nwireless.a.network='lan'\nwireless.a.ssid='Home'\nwireless.a.encryption='psk2'\nwireless.a.key='sample-key'\nwireless.radio1=wifi-device\nwireless.radio1.disabled='1'\nwireless.b=wifi-iface\nwireless.b.device='radio1'\nwireless.b.mode='ap'\nwireless.b.network='lan'\nwireless.b.ssid='Home-5G'\nwireless.b.encryption='sae'\nwireless.b.key='sample-key'\n",
+    );
+    assert_eq!(planned(&n, json!({"mode": "router", "wifi": {"key": "a long passphrase"}})).unwrap(), ["wireless.a.key=a long passphrase", "wireless.b.key=a long passphrase"]);
+}
+
+#[test]
+fn a_box_without_an_internet_port_only_changes_dhcp_and_address() {
+    let alone = NETWORK.lines().filter(|l| !l.starts_with("network.wan")).collect::<Vec<_>>().join("\n");
+    let n = now(&alone, DHCP, "");
+    assert_eq!(n.cannot_switch(), None);
+    assert_eq!(planned(&n, json!({"mode": "router", "dhcp": {"start": "50"}})).unwrap(), ["dhcp.lan.start=50"]);
+    let got = planned(&n, json!({"mode": "bridge", "lan": {"ip": "192.168.0.2", "gateway": "192.168.0.1"}})).unwrap();
+    assert!(got.contains(&"dhcp.lan.ignore=1".to_string()) && !got.iter().any(|l| l.contains("wan")), "{got:?}");
 }

@@ -130,6 +130,26 @@ fn reverted_on_request() {
 }
 
 #[test]
+fn a_longer_window_survives_a_restart_and_an_old_record_keeps_the_usual_one() {
+    let (h, f) = router("window");
+    let p = apply_within(&h, &both(), &[], 180).unwrap();
+    let h2 = again(&h.root, &f);
+    uptime(&h2, 1100);
+    resume(&h2);
+    assert_eq!(status(&h2).unwrap().remaining, 80);
+    keep(&h2, &p.id).unwrap();
+
+    // written by the version before, which did not say how long
+    let (h, _) = router("window-old");
+    apply(&h, &both(), &[]).unwrap();
+    let path = h.root.join(DIR).join("pending.json");
+    let mut record: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    record.as_object_mut().unwrap().remove("window");
+    std::fs::write(&path, record.to_string()).unwrap();
+    assert_eq!(status(&h).unwrap().remaining, WINDOW);
+}
+
+#[test]
 fn a_restarted_agent_keeps_the_change_until_the_time_is_up() {
     let (h, f) = router("restart");
     let p = apply(&h, &both(), &["firewall"]).unwrap();

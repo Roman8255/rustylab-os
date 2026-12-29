@@ -124,20 +124,26 @@ fn pick(form: &mut Form, was: &Form, v: &Value, mode: usize) {
     }
     if mode == 0 {
         // a home of its own again, apart from the network it was part of
-        (form.ip, form.mask, form.gateway, form.dns) = ("192.168.1.1".into(), "255.255.255.0".into(), String::new(), String::new());
+        let ip = if was.ip.starts_with("192.168.1.") { "192.168.2.1" } else { "192.168.1.1" };
+        (form.ip, form.mask, form.gateway, form.dns) = (ip.into(), "255.255.255.0".into(), String::new(), String::new());
         form.dhcp = true;
     } else if was.mode == 0 && v["upstream"].is_object() {
         // the address it has from the other router is known to work there
         let s = |k: &str| text(&v["upstream"], k).to_string();
         (form.ip, form.mask, form.gateway, form.dns) = (s("ip"), s("netmask"), s("gateway"), s("dns"));
     }
-    if mode == 1 {
+    if mode == 1 && v["wifi"]["available"] == true {
         form.wifi = true;
     }
 }
 
+/// A radio that has no network of the home yet: switching it on needs a name.
+fn unnamed(v: &Value) -> bool {
+    list(&v["wifi"], "radios").iter().any(|r| text(r, "ssid").is_empty())
+}
+
 /// What to send: only what differs.
-fn body(form: &Form, was: &Form) -> Value {
+fn body(form: &Form, was: &Form, v: &Value) -> Value {
     let mode = MODES[form.mode.min(2)].0;
     let mut out = json!({"mode": mode});
     let changed = |a: &str, b: &str| a.trim() != b.trim();
@@ -182,22 +188,28 @@ fn body(form: &Form, was: &Form) -> Value {
             out["dhcp"] = dhcp.into();
         }
     }
-    let wifi_changed = form.wifi != was.wifi || changed(&form.country, &was.country) || form.ssid != was.ssid || !form.key.is_empty();
-    // an access point sends its Wi-Fi also when nothing was typed, so that every radio gets it
-    if form.mode != 2 && (wifi_changed || (form.mode == 1 && was.mode != 1)) {
-        let mut wifi = json!({"on": form.wifi});
+    // an access point switches its Wi-Fi on, a router only when the switch was touched
+    let on = form.wifi != was.wifi || (form.mode == 1 && was.mode != 1 && form.wifi);
+    if form.mode != 2 && v["wifi"]["available"] == true {
+        let mut wifi = Map::new();
+        if on {
+            wifi.insert("on".into(), form.wifi.into());
+        }
         if form.wifi {
-            if !form.ssid.is_empty() {
-                wifi["ssid"] = form.ssid.clone().into();
+            // one name for all only when it was typed: two bands may have two names
+            if !form.ssid.is_empty() && (form.ssid != was.ssid || (on && unnamed(v))) {
+                wifi.insert("ssid".into(), form.ssid.clone().into());
             }
             if !form.key.is_empty() {
-                wifi["key"] = form.key.clone().into();
+                wifi.insert("key".into(), form.key.clone().into());
             }
-            if !form.country.trim().is_empty() {
-                wifi["country"] = form.country.trim().to_uppercase().into();
+            if changed(&form.country, &was.country) && !form.country.trim().is_empty() {
+                wifi.insert("country".into(), form.country.trim().to_uppercase().into());
             }
         }
-        out["wifi"] = wifi;
+        if !wifi.is_empty() {
+            out["wifi"] = wifi.into();
+        }
     }
     out
 }
@@ -216,6 +228,12 @@ fn lacking(form: &Form, v: &Value, body: &Value, web: bool) -> Option<&'static s
                 _ => "The internet port of this router cannot be told. Change the mode in LuCI.",
             });
         }
+    }
+    if mode_of(v) == 0 && form.mode != 0 && form.gateway.trim().is_empty() {
+        return Some("type the gateway of the other router");
+    }
+    if form.mode == 1 && mode_of(v) != 1 && v["wifi"]["available"] != true {
+        return Some("This router has no Wi-Fi. Use Bridge instead.");
     }
     if body["wifi"]["on"] == true {
         if form.ssid.is_empty() {
@@ -436,7 +454,7 @@ pub fn show(ui: &mut Ui, st: &mut State) {
         ui.add_space(12.0);
     }
 
-    let request = body(&f, &was);
+    let request = body(&f, &was, &v);
     let empty = nothing(&request, &was);
     let why = if empty { None } else { lacking(&f, &v, &request, web) };
     let mut apply = false;
@@ -534,6 +552,9 @@ pub fn follow(ctx: &egui::Context, st: &mut State) {
         }
         // settled: kept, or taken back; the address that answers is the right one
         if pending == Some(false) && (seen || spent > Duration::from_secs(20)) {
+            if st.agent_url == new {
+                router_moved(st, &old, &new);
+            }
             st.net.setup.moving = None;
             st.net.setup.form = None;
             return;
@@ -580,6 +601,29 @@ pub fn follow(ctx: &egui::Context, st: &mut State) {
     }
 }
 
+/// The change was kept: the other ways to the router go to the new address too.
+fn router_moved(st: &mut State, old: &str, new: &str) {
+    // the name or address alone, whatever scheme and port stand around it
+    fn host(a: &str) -> &str {
+        let a = a.trim();
+        let a = a.split_once("://").map_or(a, |(_, rest)| rest);
+        a.split(['/', ':']).next().unwrap_or("")
+    }
+    let (from, to) = (host(old).to_string(), host(new).to_string());
+    if from.is_empty() || to.is_empty() {
+        return;
+    }
+    if host(&st.rt_host) == from {
+        st.rt_host = st.rt_host.replacen(&from, &to, 1);
+    }
+    if host(&st.ow_url) == from {
+        st.ow_url = st.ow_url.replacen(&from, &to, 1);
+        if matches!(st.rt, Some((None, _))) && !st.ow_pass.is_empty() {
+            st.ow_connect = Some(true);
+        }
+    }
+}
+
 /// Where the router went, for the dialog that asks to keep the change.
 pub fn hint(view: &View) -> Option<String> {
     let new = view.moving.as_ref().map(|m| &m.new).filter(|n| !n.is_empty())?;
@@ -604,12 +648,12 @@ mod tests {
         let v = router();
         let was = fill(&v);
         let mut f = was.clone();
-        assert!(nothing(&body(&f, &was), &was));
+        assert!(nothing(&body(&f, &was, &v), &was));
         f.limit = "80".into();
-        assert_eq!(body(&f, &was), json!({"mode": "router", "dhcp": {"limit": "80"}}));
+        assert_eq!(body(&f, &was, &v), json!({"mode": "router", "dhcp": {"limit": "80"}}));
         f = was.clone();
         f.key = "a long passphrase".into();
-        assert_eq!(body(&f, &was), json!({"mode": "router", "wifi": {"on": true, "ssid": "Home", "key": "a long passphrase"}}));
+        assert_eq!(body(&f, &was, &v), json!({"mode": "router", "wifi": {"key": "a long passphrase"}}));
     }
 
     #[test]
@@ -618,12 +662,12 @@ mod tests {
         let was = fill(&v);
         let mut f = was.clone();
         pick(&mut f, &was, &v, 1);
-        assert_eq!(body(&f, &was), json!({"mode": "ap", "lan": {"ip": "192.168.0.57", "gateway": "192.168.0.1", "dns": "192.168.0.1"}, "wifi": {"on": true, "ssid": "Home"}}));
+        assert_eq!(body(&f, &was, &v), json!({"mode": "ap", "lan": {"ip": "192.168.0.57", "gateway": "192.168.0.1", "dns": "192.168.0.1"}, "wifi": {"on": true}}));
         // back again: as if nothing had been picked
         pick(&mut f, &was, &v, 0);
-        assert!(nothing(&body(&f, &was), &was));
+        assert!(nothing(&body(&f, &was, &v), &was));
         pick(&mut f, &was, &v, 2);
-        assert!(body(&f, &was)["wifi"].is_null());
+        assert!(body(&f, &was, &v)["wifi"].is_null());
         assert_eq!(moved("http://192.168.1.1:4180/", &f.ip), "http://192.168.0.57:4180");
     }
 
@@ -634,11 +678,18 @@ mod tests {
         let was = fill(&v);
         let mut f = was.clone();
         pick(&mut f, &was, &v, 1);
-        assert_eq!(lacking(&f, &v, &body(&f, &was), false), Some("type a Wi-Fi password"));
-        assert!(lacking(&f, &v, &body(&f, &was), true).unwrap().contains("window app"));
+        assert_eq!(lacking(&f, &v, &body(&f, &was, &v), false), Some("type a Wi-Fi password"));
+        assert!(lacking(&f, &v, &body(&f, &was, &v), true).unwrap().contains("window app"));
         v["cannotSwitch"] = "The home network uses VLAN filtering. Change the mode in LuCI.".into();
         f.key = "a long passphrase".into();
-        assert!(lacking(&f, &v, &body(&f, &was), false).unwrap().contains("VLAN"));
+        assert!(lacking(&f, &v, &body(&f, &was, &v), false).unwrap().contains("VLAN"));
+    }
+
+    #[test]
+    fn a_kept_change_moves_the_router_address_too() {
+        let mut st = State { ow_url: "http://192.168.1.1".into(), rt_host: "192.168.1.10".into(), ..State::default() };
+        router_moved(&mut st, "http://192.168.1.1:4180", "http://192.168.0.57:4180");
+        assert_eq!((st.ow_url.as_str(), st.rt_host.as_str()), ("http://192.168.0.57", "192.168.1.10"));
     }
 
     #[test]
