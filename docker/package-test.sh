@@ -192,7 +192,8 @@ move() {
   token="$(api "$1" POST /api/confirm '{"op":"config.apply","target":"setup"}' | jsonfilter -e '@.token')"
   [ -n "$token" ] || fail "no confirmation token"
   sleep 1
-  api "$1" POST /api/setup "{\"mode\":\"router\",\"lan\":{\"ip\":\"$2\"},\"token\":\"$token\"}" > "$LOG"
+  # not waited for: the answer may never arrive, the address it was asked at goes away
+  api "$1" POST /api/setup "{\"mode\":\"router\",\"lan\":{\"ip\":\"$2\"},\"token\":\"$token\"}" > /tmp/moved 2>&1 &
   until_true "no console at the new address $2" answers "$2:4181"
   [ "$(api "$2" GET /api/safety | jsonfilter -e '@.pending')" = true ] || fail "nothing waits to be kept at $2"
 }
