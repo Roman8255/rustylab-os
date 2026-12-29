@@ -48,7 +48,8 @@ if [ -d "$FILE" ]; then
   [ -n "$FILE" ] || FILE="$DIR/rustylab-os"
 fi
 [ -f "$FILE" ] || {
-  echo "Nothing for this router ($ARCH, .$KIND) in ${DIR:-$FILE}. Build it first: scripts/package-openwrt.sh" >&2
+  echo "Nothing for this router ($ARCH, .$KIND) in ${DIR:-$FILE}. Build it first: scripts/build-package.sh" >&2
+  echo "Supported are x86_64, aarch64_generic and aarch64_cortex-a53, -a72 and -a76." >&2
   exit 1
 }
 

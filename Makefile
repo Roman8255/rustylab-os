@@ -1,5 +1,5 @@
 # Short names for the scripts in scripts/. Run `make help`.
-.PHONY: help bundle-macos run demo build build-app build-agent build-web test test-docker test-capture start-agent stop-agent start-mock stop-mock status screenshot screenshots docker-test docker-shot docker-agent docker-openwrt openwrt-up package-router package-openwrt test-package allow-speed-test virus-scan translate clean pi-router pi-router-confirm
+.PHONY: help bundle-macos run demo build build-app build-agent build-web test test-docker test-capture start-agent stop-agent start-mock stop-mock status screenshot screenshots docker-test docker-shot docker-agent docker-openwrt openwrt-up package-router package-openwrt build-package test-package allow-speed-test virus-scan translate clean pi-router pi-router-confirm
 
 help:
 	@echo "make pi-router       make a Pi on a cable a router (SSID=name), then make pi-router-confirm"
@@ -22,6 +22,7 @@ help:
 	@echo "make bundle-macos    macOS app -> dist/ (SIGN_IDENTITY keeps the Keychain quiet)"
 	@echo "make package-router  static agent for a router -> dist/rustylab-os (Docker)"
 	@echo "make package-openwrt  OpenWrt packages (agent and browser console) for all routers -> dist/ (Docker)"
+	@echo "make build-package   the same, with nothing to set: then scripts/deploy-router.sh root@..."
 	@echo "make test-package    install, use and remove them on real OpenWrt systems (Docker)"
 	@echo "make allow-speed-test HOST=root@192.168.1.1   let the speed test run on a router"
 	@echo "make virus-scan      antivirus check of the source (ClamAV)"
@@ -52,6 +53,7 @@ openwrt-up:     ; @scripts/openwrt-up.sh
 bundle-macos:   ; @scripts/bundle-macos.sh
 package-router: ; @scripts/package-router.sh
 package-openwrt: ; @scripts/package-openwrt.sh all
+build-package:  ; @scripts/build-package.sh
 test-package:   ; @scripts/e2e-package.sh
 allow-speed-test: ; @scripts/allow-speed-test.sh $(HOST)
 virus-scan:     ; @scripts/virus-scan.sh

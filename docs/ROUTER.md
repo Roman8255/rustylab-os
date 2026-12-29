@@ -25,7 +25,7 @@ It is optional, about 1.8 MB, and needs the agent of exactly the same version.
 From a computer with this repository (picks the fitting package; over SSH):
 
 ```sh
-scripts/package-openwrt.sh all                                 # or put the files of a release into dist/
+scripts/build-package.sh                                       # or put the files of a release into dist/
 scripts/deploy-router.sh root@192.168.1.1 'choose-a-password'
 ```
 

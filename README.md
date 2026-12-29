@@ -100,7 +100,7 @@ Both are the same Rust program. The agent is built without the window code:
 
 ```sh
 cargo build --profile agent --no-default-features        # small agent for this computer (try-out)
-scripts/package-openwrt.sh all                            # OpenWrt packages (.ipk and .apk) -> dist/
+scripts/build-package.sh                                  # OpenWrt packages for all routers -> dist/
 scripts/deploy-router.sh root@192.168.1.1 'choose-a-password'   # install the fitting one
 ```
 
@@ -228,6 +228,7 @@ Everything above has a short script in `scripts/` (and a `make` name — run `ma
 | `scripts/docker.sh test\|shot\|agent\|openwrt\|mock\|real\|down` | Docker shortcuts |
 | `scripts/openwrt-up.sh [--keep]` | OpenWrt in Docker and the window app connected to it, in one command |
 | `scripts/package-router.sh [target]` | Build the static router binary in Docker → `dist/rustylab-os` |
+| `scripts/build-package.sh` | Build the packages for all supported routers with nothing to set: release number counted up, wasm tools installed, Docker Desktop started on a Mac |
 | `scripts/package-openwrt.sh [x86_64\|aarch64\|all] [binary]` | Pack the agent and the browser console for OpenWrt → `dist/*.ipk`, `dist/*.apk` (Docker; `WEB=no` without the console, `WEB=folder` with a built one) |
 | `scripts/check-package.sh [folder]` | Check contents, owners and modes of these packages (Docker) |
 | `scripts/e2e-package.sh [binary] [version…]` | Install, use, upgrade and remove them on real OpenWrt systems (Docker; `WEB=folder` takes a built console) |
