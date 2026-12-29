@@ -73,6 +73,14 @@ source, but not with the kernel's connection table, which has no packets.
 * Limits, each stated on the page when reached: 256 KB of stream data, 5000 packets or 8 MB of
   frames, 500 marked packets, 100 requests.
 
+## Marks in the packet list
+
+A TCP packet that was sent again, came out of order or repeats an acknowledgment is marked in
+the list, and `retransmission`, `out-of-order` and `duplicate-ack` filter for them. They are
+judged as the packets arrive, by the same rules as in "Follow stream", for the last 2048
+directions of connections. A capture that starts in the middle of a connection cannot mark
+what repeats packets from before it.
+
 ## Safety and limits
 
 * Capture is off until started by hand, lives only in memory, and stops by itself after

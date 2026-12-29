@@ -49,6 +49,7 @@ An address or a network => Eine Adresse oder ein Netz
 Part of a name => Teil eines Namens
 A field that differs from a value => Ein Feld, das von einem Wert abweicht
 A flag that is set => Ein gesetztes Flag
+Packets sent again or asked for again => Erneut gesendete oder erneut angeforderte Pakete
 Terms joined with and, or, not and brackets => Ausdrücke, verbunden mit and, or, not und Klammern
 Right-click a field of a packet to filter by it. => Ein Rechtsklick auf ein Paketfeld filtert danach.
 # --- Übersicht ---
