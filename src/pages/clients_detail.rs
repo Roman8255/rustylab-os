@@ -17,7 +17,7 @@ pub(super) fn show(ui: &mut Ui, sim: &mut Sim, st: &mut State, c: &Value, status
         ui.add_space(10.0);
         head(ui, sim, st, c, status);
         ui.add_space(14.0);
-        path(ui, st, c, ping.as_ref());
+        path(ui, sim, st, c, ping.as_ref());
         ui.add_space(12.0);
         traffic(ui, sim, st, c);
         ui.add_space(12.0);
@@ -98,7 +98,7 @@ fn head(ui: &mut Ui, sim: &mut Sim, st: &mut State, c: &Value, status: &Value) {
 
 /// The way from the internet to the device, drawn like the topology: the internet at the left,
 /// the same router, device pictures and links with dots.
-fn path(ui: &mut Ui, st: &State, c: &Value, ping: Option<&Value>) {
+fn path(ui: &mut Ui, sim: &Sim, st: &State, c: &Value, ping: Option<&Value>) {
     let online = c["online"] == true;
     let access = match c["wifi"]["signal_dbm"].as_i64() {
         Some(dbm) => format!("{} · {dbm} dBm", band_text(c)),
@@ -114,9 +114,10 @@ fn path(ui: &mut Ui, st: &State, c: &Value, ping: Option<&Value>) {
     card(ui, |ui| {
         let p = pal(ui);
         let dark = ui.visuals().dark_mode;
-        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 96.0), Sense::hover());
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 110.0), Sense::hover());
         let xs = [r.left() + r.width() * 0.12, r.center().x, r.right() - r.width() * 0.12];
-        let y = r.top() + 22.0;
+        // room above for the antennas of the router
+        let y = r.top() + 36.0;
 
         let id = ui.id().with(("client-path", text(c, "mac")));
         let before = ui.data(|d| d.get_temp::<Flow>(id));
@@ -158,7 +159,8 @@ fn path(ui: &mut Ui, st: &State, c: &Value, ping: Option<&Value>) {
         let globe = Rect::from_center_size(pos2(xs[0], y), vec2(40.0, 40.0));
         ui.painter().rect_filled(globe, 10.0, p.subtle);
         icons::draw(ui.painter(), Icon::Globe, globe.shrink(7.0), p.ink2);
-        gateway_art(ui, pos2(xs[1], y), 1.0);
+        let (ports, antennas) = super::super::router::drawn(sim, st);
+        gateway_art(ui, pos2(xs[1], y), &ports, antennas, 1.0);
         let device = Rect::from_center_size(pos2(xs[2], y), vec2(36.0, 36.0));
         icons::device_glyph(ui.painter(), device, super::super::router::glyph_of(&name), dark);
 

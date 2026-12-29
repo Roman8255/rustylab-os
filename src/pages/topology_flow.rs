@@ -56,6 +56,9 @@ struct Device {
 struct Input {
     gateway: String,
     gateway_sub: String,
+    /// LAN ports of the drawn gateway and its antennas, as on the overview.
+    ports: Vec<bool>,
+    antennas: usize,
     wan: Rates,
     group: usize,
     aps: Vec<String>,
@@ -129,7 +132,8 @@ fn sample(sim: &Sim, st: &State) -> Input {
         };
         Device { name: d.name.into(), ip: d.ip.into(), mac: d.mac.clone(), kind: Some(d.kind), ap: d.ap.checked_sub(1).filter(|i| *i < sim.aps.len()), link_key: link_key.into(), link, rates: (Some(u), Some(dn)) }
     });
-    Input { gateway: st.title().into(), gateway_sub: "10.0.0.1".into(), wan: (Some(up), Some(down)), group: 0, aps: sim.aps.iter().map(|a| a.name.into()).collect(), devices: devices.collect() }
+    let (ports, antennas) = super::router::drawn(sim, st);
+    Input { gateway: st.title().into(), gateway_sub: "10.0.0.1".into(), ports, antennas, wan: (Some(up), Some(down)), group: 0, aps: sim.aps.iter().map(|a| a.name.into()).collect(), devices: devices.collect() }
 }
 
 pub fn show_sample(ui: &mut Ui, sim: &mut Sim, st: &mut State) {
@@ -162,7 +166,10 @@ pub fn real(ui: &mut Ui, sim: &Sim, st: &mut State) {
         let name = if c.name.is_empty() { c.ip.clone() } else { c.name.clone() };
         Device { kind: guess(&c.name), name, ip: c.ip.clone(), mac: c.mac.clone(), ap: None, link_key, link, rates }
     });
+    let (ports, antennas) = super::router::drawn(sim, st);
     let input = Input {
+        ports,
+        antennas,
         gateway: s.model.clone().unwrap_or_else(|| "Router".into()),
         gateway_sub: s.wan_ip.clone().unwrap_or_else(|| "—".into()),
         wan: live.rate(),
@@ -175,7 +182,7 @@ pub fn real(ui: &mut Ui, sim: &Sim, st: &mut State) {
 
 enum Look {
     Internet,
-    Gateway,
+    Gateway { ports: Vec<bool>, antennas: usize },
     Ap,
     /// Icon of the group and whether it is the smart-home (orange) one.
     Group(icons::Icon, bool),
@@ -219,7 +226,7 @@ fn tree(input: &Input, view: &View) -> Vec<Node> {
         nodes.len() - 1
     };
     let internet = add(&mut nodes, "internet".into(), None, tr("Internet"), String::new(), Look::Internet, input.wan);
-    let gateway = add(&mut nodes, "gateway".into(), Some(internet), input.gateway.clone(), input.gateway_sub.clone(), Look::Gateway, input.wan);
+    let gateway = add(&mut nodes, "gateway".into(), Some(internet), input.gateway.clone(), input.gateway_sub.clone(), Look::Gateway { ports: input.ports.clone(), antennas: input.antennas }, input.wan);
     let gateway_open = !view.flipped.contains("gateway");
     nodes[gateway].toggle = Some(("gateway".into(), gateway_open));
     if !gateway_open {
@@ -294,7 +301,9 @@ fn tree(input: &Input, view: &View) -> Vec<Node> {
 const ICON: f32 = 40.0;
 const TITLE_MAX: f32 = 144.0;
 /// Width of the gateway's chassis.
-const CHASSIS: f32 = 88.0;
+const CHASSIS: f32 = 100.0;
+/// How far the antennas of the gateway reach above the room of an icon.
+const ANTENNAS: f32 = 16.0;
 
 fn rate(v: Option<f32>) -> String {
     super::router_devices::rate(v)
@@ -323,7 +332,7 @@ fn size(ui: &Ui, n: &Node) -> egui::Vec2 {
     }
     let text = text_width(ui, &n.title, 12.0).min(TITLE_MAX).max(text_width(ui, &n.sub, 11.0));
     let sub = if n.sub.is_empty() { 0.0 } else { 14.0 };
-    let art = if matches!(n.look, Look::Gateway) { CHASSIS } else { ICON };
+    let art = if matches!(n.look, Look::Gateway { .. }) { CHASSIS } else { ICON };
     vec2(text.max(rates).max(art).ceil() + 4.0, ICON + 4.0 + 15.0 + sub + line)
 }
 
@@ -334,7 +343,7 @@ fn layout(ui: &Ui, nodes: &mut [Node], vertical: bool) -> Rect {
     let depth = |look: &Look| {
         let at = match look {
             Look::Internet => [92.0, 58.0],
-            Look::Gateway => [310.0, 204.0],
+            Look::Gateway { .. } => [310.0, 204.0],
             Look::Ap => [555.0, 374.0],
             Look::Group(..) => if has_ap { [795.0, 540.0] } else { [590.0, 374.0] },
             Look::Device(_) => if has_ap { [1075.0, 716.0] } else { [880.0, 560.0] },
@@ -375,6 +384,9 @@ fn layout(ui: &Ui, nodes: &mut [Node], vertical: bool) -> Rect {
     for (i, n) in nodes.iter_mut().enumerate() {
         n.anchor = if vertical { pos2(across[i], depth(&n.look)) } else { pos2(depth(&n.look), across[i]) };
         n.rect = Rect::from_min_size(n.anchor - vec2(sizes[i].x / 2.0, ICON / 2.0), sizes[i]);
+        if matches!(n.look, Look::Gateway { antennas: 1.., .. }) {
+            n.rect.min.y -= ANTENNAS;
+        }
         bounds = bounds.union(n.rect);
     }
     bounds
@@ -387,7 +399,7 @@ fn fork(ui: &Ui, n: &Node, vertical: bool) -> egui::Pos2 {
     }
     let out = match n.look {
         Look::Internet => 28.0,
-        Look::Gateway => 56.0,
+        Look::Gateway { .. } => 56.0,
         Look::Group(..) => card_width(ui, n) / 2.0,
         _ => 36.0,
     };
@@ -400,7 +412,7 @@ fn entry(ui: &Ui, n: &Node, vertical: bool) -> egui::Pos2 {
         return n.anchor - vec2(0.0, ICON / 2.0 - 4.0);
     }
     let into = match n.look {
-        Look::Gateway => 46.0,
+        Look::Gateway { .. } => 46.0,
         Look::Group(..) => card_width(ui, n) / 2.0,
         _ => 34.0,
     };
@@ -488,7 +500,7 @@ fn node_of(ui: &mut Ui, n: &Node, vertical: bool, lit: bool, fade: f32) {
             ui.painter().rect_filled(icon, 10.0, f(p.subtle));
             icons::draw(ui.painter(), icons::Icon::Globe, icon.shrink(7.0), f(p.ink2));
         }
-        Look::Gateway => gateway_art(ui, n.anchor, fade),
+        Look::Gateway { ref ports, antennas } => gateway_art(ui, n.anchor, ports, antennas, fade),
         Look::Ap => ap_art(ui, n.anchor, fade),
         Look::Device(kind) => icons::device_glyph(ui.painter(), icon.shrink(2.0), kind, ui.visuals().dark_mode),
         Look::Group(..) => {}
@@ -511,28 +523,14 @@ fn node_of(ui: &mut Ui, n: &Node, vertical: bool, lit: bool, fade: f32) {
     }
 }
 
-/// Body and ports of the hardware pictures: dark in both themes, as the things themselves are.
+/// Body of the hardware pictures: dark in both themes, as the things themselves are.
 const BODY: Color32 = Color32::from_rgb(38, 41, 48);
 const LID: Color32 = Color32::from_rgb(58, 62, 72);
-const SOCKET: Color32 = Color32::from_rgb(160, 166, 178);
 
-/// The gateway: a low wide box with a vented lid and a row of sockets.
-pub(super) fn gateway_art(ui: &Ui, at: egui::Pos2, fade: f32) {
-    let f = |c: Color32| c.gamma_multiply(fade);
-    let body = Rect::from_center_size(at, vec2(CHASSIS, 34.0));
-    ui.painter().rect_filled(body, 6.0, f(BODY));
-    let lid = Rect::from_min_size(body.min, vec2(CHASSIS, 14.0));
-    ui.painter().rect_filled(lid, 6.0, f(LID));
-    for i in 0..13 {
-        let x = lid.left() + 9.0 + i as f32 * 5.8;
-        ui.painter().vline(x, lid.y_range().shrink(3.0), Stroke::new(1.2, f(BODY)));
-    }
-    // centred as a group
-    for i in 0..5 {
-        let socket = Rect::from_center_size(at + vec2((i as f32 - 2.0) * 13.0, 7.0), vec2(9.0, 8.0));
-        ui.painter().rect_filled(socket, 1.5, f(SOCKET));
-        ui.painter().rect_filled(socket.shrink(1.8), 0.5, f(BODY));
-    }
+/// The gateway, drawn as on the overview with its ports and antennas.
+pub(super) fn gateway_art(ui: &Ui, at: egui::Pos2, ports: &[bool], antennas: usize, fade: f32) {
+    let scale = CHASSIS / super::overview::CASE.x;
+    super::overview::router_art(ui.painter(), at, scale, ports, antennas, None, ui.visuals().dark_mode, fade);
 }
 
 /// An access point: a narrow box standing upright, with its light.
@@ -809,7 +807,7 @@ mod part_tests {
     #[test]
     fn a_partly_measured_group_moves_but_shows_no_total() {
         let device = |n: u8, rates| Device { name: format!("d{n}"), ip: format!("10.0.0.{n}"), mac: n.to_string(), kind: None, ap: None, link_key: "wifi".into(), link: "Wi-Fi".into(), rates };
-        let input = Input { gateway: "r".into(), gateway_sub: String::new(), wan: (None, None), group: 1, aps: Vec::new(), devices: vec![device(2, (Some(1.0), Some(8.0))), device(3, (None, None))] };
+        let input = Input { gateway: "r".into(), gateway_sub: String::new(), ports: Vec::new(), antennas: 0, wan: (None, None), group: 1, aps: Vec::new(), devices: vec![device(2, (Some(1.0), Some(8.0))), device(3, (None, None))] };
         let nodes = tree(&input, &View::default());
         let group = nodes.iter().find(|n| matches!(n.look, Look::Group(..))).unwrap();
         assert_eq!((group.rates, group.flow), ((None, None), (Some(1.0), Some(8.0))));

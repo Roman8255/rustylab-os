@@ -446,6 +446,42 @@ pub(super) fn glyph_of(name: &str) -> icons::Kind {
     }
 }
 
+type Ports = [crate::openwrt::Port];
+
+/// The LAN ports the router reports, if it does.
+fn sockets_of(snap: Option<&crate::openwrt::Snapshot>) -> Option<&Ports> {
+    snap.and_then(|s| s.hw.as_ref()).and_then(|h| h.ports.as_ref().ok()).filter(|p| !p.is_empty()).map(Vec::as_slice)
+}
+
+/// One entry per port to draw, `true` with something plugged in.
+fn lit_ports(sockets: Option<&Ports>, clients: &[Client]) -> Vec<bool> {
+    // without any word on how devices are connected, the ports are unknown: draw none
+    match sockets {
+        Some(all) => all.iter().map(|p| p.link == Some(true)).collect(),
+        None => {
+            let known = if clients.iter().any(|c| c.link.starts_with("LAN")) { 4 } else { 0 };
+            (1..=known).map(|n| clients.iter().any(|c| c.link == format!("LAN{n}"))).collect()
+        }
+    }
+}
+
+/// The Wi-Fi networks the router sends out: one antenna each.
+fn access_points(snap: Option<&crate::openwrt::Snapshot>) -> usize {
+    let radios = snap.and_then(|s| s.hw.as_ref()).and_then(|h| h.radios.as_ref().ok());
+    radios.map_or(0, |all| all.iter().flat_map(|r| &r.networks).filter(|n| n.mode == "ap").count())
+}
+
+/// What the picture of the router shows, the same on every page: its ports and antennas.
+pub(super) fn drawn(sim: &Sim, st: &State) -> (Vec<bool>, usize) {
+    if st.sample {
+        return (vec![true; 6], 2);
+    }
+    let Some((kind, live)) = &st.rt else { return (Vec::new(), 0) };
+    let snap = if kind.is_none() { sim.real.as_ref().map(|r| &r.snap) } else { None };
+    let clients = live.status.as_ref().and_then(|s| s.clients.as_deref()).unwrap_or_default();
+    (lit_ports(sockets_of(snap), clients), access_points(snap))
+}
+
 /// The overview of a connected router, laid out like the sample one but holding only what
 /// the router reported.
 fn dashboard(ui: &mut Ui, sim: &Sim, st: &mut State) {
@@ -473,17 +509,9 @@ fn dashboard(ui: &mut Ui, sim: &Sim, st: &mut State) {
     let mut left = |ui: &mut Ui, settings: &mut bool, speed_test: &mut bool, proxy_page: &mut bool| {
         compact(ui);
         ui.add_space(14.0);
-        // without any word on how devices are connected, the ports are unknown: draw none
-        let sockets = snap.and_then(|s| s.hw.as_ref()).and_then(|h| h.ports.as_ref().ok()).filter(|p| !p.is_empty());
-        let ports: Vec<bool> = match sockets {
-            Some(all) => all.iter().map(|p| p.link == Some(true)).collect(),
-            None => {
-                let known = if list.iter().any(|c| c.link.starts_with("LAN")) { 4 } else { 0 };
-                (1..=known).map(|n| list.iter().any(|c| c.link == format!("LAN{n}"))).collect()
-            }
-        };
-        let radios = snap.and_then(|s| s.hw.as_ref()).and_then(|h| h.radios.as_ref().ok());
-        let points = radios.map_or(0, |all| all.iter().flat_map(|r| &r.networks).filter(|n| n.mode == "ap").count());
+        let sockets = sockets_of(snap);
+        let ports = lit_ports(sockets, list);
+        let points = access_points(snap);
         super::overview::chassis(ui, t, &ports, points);
         ui.vertical_centered(|ui| {
             ui.label(raw(s.model.clone().unwrap_or_else(|| crate::i18n::tr("Router")), 12.0, p.ink3));
