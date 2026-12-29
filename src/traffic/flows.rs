@@ -139,6 +139,8 @@ pub struct Store {
     heads: Heads,
     /// What each TCP direction sent so far.
     marks: Marks,
+    /// The same for QUIC handshakes split over several packets.
+    quic: Heads,
     /// Public IPv6 /64s seen to be on the home link.
     home: HashSet<Prefix>,
     /// Aggregates over every packet taken in, kept or dropped. The agent serves none of it,
@@ -169,6 +171,7 @@ impl Store {
             flow_names: Names::new(),
             heads: Heads::default(),
             marks: Marks::default(),
+            quic: Heads::default(),
             home: HashSet::new(),
             #[cfg(any(feature = "gui", test))]
             insight: Insight::default(),
@@ -200,6 +203,13 @@ impl Store {
         if matches!(d.proto, Proto::Tls | Proto::Quic | Proto::Http) {
             if let (Some(name), Some((key, _, _))) = (&d.server_name, ends(&d, |ip| self.at_home(ip))) {
                 self.flow_names.learn(key, name);
+            }
+        }
+        // Before the statistics, so that they count the name too.
+        if let (Some(crypto), Some((key, from, to))) = (d.quic.take(), ends(&d, |ip| self.at_home(ip))) {
+            if let Some(name) = self.quic.push_crypto(from, to, &crypto) {
+                self.flow_names.learn(key, &name);
+                d.server_name = Some(name);
             }
         }
         #[cfg(any(feature = "gui", test))]
@@ -270,6 +280,7 @@ impl Store {
         self.flow_names.clear();
         self.heads.clear();
         self.marks.clear();
+        self.quic.clear();
         self.home.clear();
         #[cfg(any(feature = "gui", test))]
         self.insight.clear();

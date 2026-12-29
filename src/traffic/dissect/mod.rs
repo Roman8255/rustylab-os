@@ -68,7 +68,7 @@ pub fn layers(frame: &[u8]) -> Vec<Layer> {
 /// The server name in the start of a TCP stream: a ClientHello that is one TLS record,
 /// or the head of an HTTP request. Half a name is never returned.
 pub(crate) fn server_name(stream: &[u8]) -> Option<String> {
-    let mut p = Parser { f: stream, ip_end: None, d: Decoded::default(), layers: None };
+    let mut p = Parser { f: stream, ip_end: None, d: Decoded::default(), layers: None, over_quic: false };
     if stream.first() == Some(&22) {
         let _ = p.tls(0);
     } else {
@@ -78,7 +78,7 @@ pub(crate) fn server_name(stream: &[u8]) -> Option<String> {
 }
 
 fn parse(frame: &[u8], layers: Option<Vec<Layer>>) -> Parser<'_> {
-    let mut p = Parser { f: frame, ip_end: None, d: Decoded::default(), layers };
+    let mut p = Parser { f: frame, ip_end: None, d: Decoded::default(), layers, over_quic: false };
     // `None` only means "the frame ended early".
     let _ = p.ethernet();
     p
@@ -105,6 +105,8 @@ struct Parser<'a> {
     d: Decoded,
     /// `None` when nobody asked for the layer tree.
     layers: Option<Vec<Layer>>,
+    /// The handshake came out of QUIC, not over TCP.
+    over_quic: bool,
 }
 
 impl<'a> Parser<'a> {

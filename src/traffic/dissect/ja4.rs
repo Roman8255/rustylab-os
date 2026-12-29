@@ -10,6 +10,8 @@ pub(super) struct Hello {
     pub ciphers: Vec<u16>,
     pub extensions: Vec<u16>,
     pub signatures: Vec<u16>,
+    /// Sent inside QUIC.
+    pub quic: bool,
 }
 
 /// GREASE values are random placeholders (RFC 8701) and never count.
@@ -28,7 +30,7 @@ fn short_hash(text: &str) -> String {
     sha256(text.as_bytes()).iter().take(6).map(|b| format!("{b:02x}")).collect()
 }
 
-/// For a ClientHello that came over TCP.
+/// For a ClientHello that came over TCP or QUIC.
 pub(super) fn fingerprint(h: &Hello) -> String {
     let version = match h.version {
         0x0304 => "13",
@@ -57,7 +59,8 @@ pub(super) fn fingerprint(h: &Hello) -> String {
         third = format!("{third}_{}", list(&signatures));
     }
     format!(
-        "t{version}{}{:02}{:02}{alpn}_{}_{}",
+        "{}{version}{}{:02}{:02}{alpn}_{}_{}",
+        if h.quic { 'q' } else { 't' },
         if h.sni { 'd' } else { 'i' },
         counts.0,
         counts.1,
@@ -78,7 +81,7 @@ const K: [u32; 64] = [
     0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
 ];
 
-fn sha256(data: &[u8]) -> [u8; 32] {
+pub(super) fn sha256(data: &[u8]) -> [u8; 32] {
     let mut h: [u32; 8] = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
     let mut message = data.to_vec();
     message.push(0x80);
@@ -151,6 +154,7 @@ mod tests {
                 0x000b, 0x000a, 0x0015,
             ],
             signatures: vec![0x0403, 0x0804, 0x0401, 0x0503, 0x0805, 0x0501, 0x0806, 0x0601],
+            quic: false,
         };
         assert_eq!(fingerprint(&hello), "t13d1516h2_8daaf6152771_e5627efa2ab1");
     }
