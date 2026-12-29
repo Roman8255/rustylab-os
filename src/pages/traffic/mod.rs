@@ -736,33 +736,27 @@ fn source_bar(ui: &mut Ui, st: &mut State) {
             }
             if t.source == Source::Agent {
                 agent_status(ui, t);
+            } else if button(ui, "Clear", false).clicked() {
+                let sample = t.source == Source::Sample;
+                t.reset();
+                if sample {
+                    // continue from now, do not bring the backlog back
+                    t.sample_until = Some(u64::MAX);
+                }
+                t.note = None;
             }
         });
-        ui.add_space(8.0);
-        hline(ui);
-        ui.add_space(8.0);
+        ui.add_space(6.0);
         match t.source {
             Source::Sample => {
                 muted(ui, "Invented traffic of the sample home. Nothing here comes from your network.");
-                ui.add_space(4.0);
                 keep_bar(ui, t);
-                ui.add_space(4.0);
-                if button(ui, "Clear", false).clicked() {
-                    t.reset();
-                    // continue from now, do not bring the backlog back
-                    t.sample_until = Some(u64::MAX);
-                    t.note = None;
-                }
             }
             Source::Agent => agent_bar(ui, t, &router_url, web),
             Source::File => {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().interact_size.y = CTRL_H;
                     file_row(ui, t, web);
-                    if button(ui, "Clear", false).clicked() {
-                        t.reset();
-                        t.note = None;
-                    }
                 });
             }
         }
@@ -842,7 +836,6 @@ fn agent_bar(ui: &mut Ui, t: &mut TrafficState, router_url: &str, web: bool) {
     }
     preset_bar(ui, t);
     keep_bar(ui, t);
-    ui.add_space(8.0);
     ui.horizontal_wrapped(|ui| {
         let on = t.link.remote.is_some();
         if t.link.running {
@@ -923,13 +916,15 @@ fn preset_bar(ui: &mut Ui, t: &mut TrafficState) {
         setting(ui, "What to capture", |ui| {
             seg(ui, &mut t.preset_kind, &PRESETS.map(|p| p.1), false);
             let hint = match PRESETS.get(t.preset_kind).map(|p| p.0) {
-                Some("device") => "IP or MAC address",
-                Some("port") => "Port number",
-                _ => return,
+                Some("device") => Some("IP or MAC address"),
+                Some("port") => Some("Port number"),
+                _ => None,
             };
-            ui.add(TextEdit::singleline(&mut t.preset_value).hint_text(tr(hint)).char_limit(45).desired_width(190.0).align(egui::Align2::LEFT_CENTER));
-        });
-        setting(ui, "Stop after", |ui| {
+            if let Some(hint) = hint {
+                ui.add(TextEdit::singleline(&mut t.preset_value).hint_text(tr(hint)).char_limit(45).desired_width(190.0).align(egui::Align2::LEFT_CENTER));
+            }
+            ui.add_space(8.0);
+            muted(ui, "Stop after");
             seg(ui, &mut t.capture_time, &CAPTURE_TIMES.map(|c| c.1), false);
         });
     });

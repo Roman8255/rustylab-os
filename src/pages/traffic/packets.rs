@@ -116,9 +116,9 @@ pub(super) fn packets(ui: &mut Ui, st: &mut State) {
             ui.ctx().request_repaint_after(TYPING_PAUSE);
         }
         t.arrow_keys(ui);
-        ui.add_space(10.0);
+        ui.add_space(8.0);
         counters(ui, t, p);
-        ui.add_space(10.0);
+        ui.add_space(4.0);
         ui.horizontal(|ui| {
             ui.spacing_mut().interact_size.y = 32.0;
             ui.add(TextEdit::singleline(&mut t.filter_text).hint_text(tr("Display filter, e.g. dns or port 443")).desired_width(f32::INFINITY).align(egui::Align2::LEFT_CENTER));
@@ -138,8 +138,7 @@ pub(super) fn packets(ui: &mut Ui, st: &mut State) {
                 t.mark = None;
                 t.jump = true;
             }
-        });
-        ui.horizontal_wrapped(|ui| {
+            ui.add_space(8.0);
             // the field as tall as the buttons beside it
             ui.spacing_mut().interact_size.y = CTRL_H;
             // a browser chooses itself where a download goes
@@ -205,18 +204,13 @@ fn counters(ui: &mut Ui, t: &TrafficState, p: &'static Pal) {
     if t.refused > 0 && t.source != Source::File {
         items.push(("Not taken in", t.refused.to_string(), p.bad));
     }
-    Frame::new().fill(p.surface).stroke(egui::Stroke::new(1.0, p.hairline)).corner_radius(egui::CornerRadius::same(crate::theme::r::PANEL)).inner_margin(Margin::symmetric(16, 10)).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.horizontal_wrapped(|ui| {
-            for (name, value, color) in items {
-                ui.allocate_ui_with_layout(vec2(130.0, 34.0), Layout::top_down(Align::Min), |ui| {
-                    ui.set_min_width(130.0);
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    ui.label(txt(tr(name), 11.0, p.ink3));
-                    ui.label(txt(value, 16.0, color).strong());
-                });
-            }
-        });
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        for (name, value, color) in items {
+            ui.label(txt(tr(name), 11.5, p.ink3));
+            ui.label(txt(value, 14.0, color).strong());
+            ui.add_space(14.0);
+        }
     });
 }
 
