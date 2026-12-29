@@ -206,7 +206,9 @@ pub(super) fn watch(sh: &Arc<Shared>) {
 fn bypassed(h: &Host) -> bool {
     let Ok(secs) = sections(h, "nikki") else { return false };
     let on = |id: &str, key: &str| secs.iter().any(|s| s.id == id && s.get(key) == "1");
-    on("config", "enabled") && on("proxy", "enabled") && (on("proxy", "ipv4_dns_hijack") || on("proxy", "ipv6_dns_hijack"))
+    let by_proxy = on("proxy", "enabled") && (on("proxy", "ipv4_dns_hijack") || on("proxy", "ipv6_dns_hijack"));
+    let by_tun = on("mixin", "tun_enabled") && on("mixin", "tun_dns_hijack");
+    on("config", "enabled") && (by_proxy || by_tun)
 }
 
 fn view(sh: &Shared) -> Value {
@@ -303,13 +305,14 @@ pub(super) fn post(sh: &Shared, path: &str, body: &Value, from: IpAddr) -> Optio
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use super::super::testing::post;
     use crate::server::testkit::{get as fetch, host};
     use crate::server::Runner;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// A router whose download gives `0`; counts how often dnsmasq is told to read again.
     #[derive(Clone, Default)]
-    struct Router(Arc<Mutex<String>>, Arc<AtomicUsize>, bool);
+    struct Router(Arc<Mutex<String>>, Arc<AtomicUsize>, bool, bool);
 
     impl Runner for Router {
         fn run(&self, cmd: &str, args: &[&str]) -> Result<String, String> {
@@ -320,6 +323,7 @@ mod tests {
                     let text = lock(&self.0).clone();
                     (!text.is_empty()).then_some(text).ok_or_else(|| "no line".into())
                 }
+                ("uci", Some("nikki")) if self.3 => Ok("nikki.config=config\nnikki.config.enabled='1'\nnikki.mixin=mixin\nnikki.mixin.tun_enabled='1'\nnikki.mixin.tun_dns_hijack='1'\n".into()),
                 ("killall", _) => {
                     self.1.fetch_add(1, Ordering::SeqCst);
                     Ok(String::new())
@@ -347,7 +351,7 @@ mod tests {
 
     #[test]
     fn on_allow_restart_and_off() {
-        let router = Router(Arc::new(Mutex::new(list())), Default::default(), false);
+        let router = Router(Arc::new(Mutex::new(list())), Default::default(), false, false);
         let (addr, sh) = start("adblock", router.clone());
         let hosts = sh.host.root.join(HOSTS);
         let read = || std::fs::read_to_string(&hosts).unwrap();
@@ -378,12 +382,19 @@ mod tests {
         tick(&sh);
         assert!(!hosts.exists() && view(&sh)["count"].is_null());
         assert!(fetch(addr, "/api/adblock").is_ok());
-        assert_eq!(super::super::testing::post(addr, "/api/adblock", json!({"action": "on", "list": "stevenblack"})).0, 400, "no yes, no change");
+        let mut on = json!({"action": "on", "list": "adaway"});
+        assert_eq!(post(addr, "/api/adblock", on.clone()).0, 400, "no yes, no change");
+        on["token"] = post(addr, "/api/confirm", json!({"op": "adblock", "target": "on|adaway|"})).1["token"].clone();
+        std::thread::sleep(Duration::from_millis(450));
+        assert_eq!(post(addr, "/api/adblock", on).0, 200);
+        assert_eq!(view(&sh)["list"], "adaway");
     }
 
     #[test]
     fn says_when_nikki_answers_dns_itself() {
-        let (_, sh) = start("adblock-nikki", Router(Default::default(), Default::default(), true));
+        let (_, sh) = start("adblock-nikki", Router(Default::default(), Default::default(), true, false));
+        assert_eq!(view(&sh)["bypassed"], true);
+        let (_, sh) = start("adblock-tun", Router(Default::default(), Default::default(), false, true));
         assert_eq!(view(&sh)["bypassed"], true);
     }
 }

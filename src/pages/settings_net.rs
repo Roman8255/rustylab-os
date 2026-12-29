@@ -21,7 +21,9 @@ use look::{chip, entry, facts, line, mono, pad, panel, tag};
 
 /// (place in the addresses of the settings page, name in the side list). Further sections of the
 /// settings join here.
-pub const SECTIONS: [(usize, &str); 12] = [(0, "General"), (1, "Security & zone firewall"), (2, "Broadband WAN"), (3, "LAN & DHCP"), (4, "Custom DNS"), (5, "Port forwarding"), (6, "Exposure & notifications"), (7, "VPN / Tailscale"), (8, "SQM traffic shaping"), (super::ops::CRON, "Scheduled tasks"), (super::ops::AI, "AI & API"), (super::ops::SYSTEM, "System & firmware")];
+pub const SECTIONS: [(usize, &str); 13] = [(0, "General"), (1, "Security & zone firewall"), (2, "Broadband WAN"), (3, "LAN & DHCP"), (4, "Custom DNS"), (ADBLOCK, "Ad blocker"), (5, "Port forwarding"), (6, "Exposure & notifications"), (7, "VPN / Tailscale"), (8, "SQM traffic shaping"), (super::ops::CRON, "Scheduled tasks"), (super::ops::AI, "AI & API"), (super::ops::SYSTEM, "System & firmware")];
+/// The section of the ad blocker.
+pub const ADBLOCK: usize = 12;
 const POSTS: [&str; 8] = ["/api/adblock", "/api/gateway/forwards", "/api/gateway/upnp", "/api/gateway/sqm", "/api/gateway/dns", "/api/gateway/notify", "/api/gateway/notify-test", "/api/action"];
 const EVERY: Duration = Duration::from_secs(10);
 const KINDS: [&str; 5] = ["All categories", "Static reservation", "Dynamic lease", "Seen only", "Conflict"];
@@ -48,7 +50,7 @@ pub struct View {
     domain: String,
     address: String,
     // ad blocker: the list chosen before it is on, and a name to let through
-    blocklist: usize,
+    blocklist: Option<usize>,
     allow: String,
     // SQM: what was typed, per queue
     queue: String,
@@ -162,6 +164,7 @@ pub fn show(ui: &mut Ui, st: &mut State, tab: usize) -> bool {
             2 => wan(ui, st),
             3 => lan(ui, st),
             4 => dns(ui, st),
+            ADBLOCK => adblock(ui, st),
             5 => forwards(ui, st),
             6 => {
                 exposure(ui, st);
@@ -515,7 +518,6 @@ fn dns(ui: &mut Ui, st: &mut State) {
         ]);
     });
     ui.add_space(16.0);
-    adblock(ui, st);
     panel(ui, "Local names", &count(names.len()), |_| {}, |ui| {
         if names.is_empty() {
             pad(ui, |ui| muted(ui, "No local names yet."));
@@ -568,7 +570,7 @@ fn dns(ui: &mut Ui, st: &mut State) {
 }
 
 fn adblock(ui: &mut Ui, st: &mut State) {
-    let Some(v) = read(ui, st, "/api/adblock") else { return };
+    let Some(v) = need(ui, st, "/api/adblock", Icon::Shield, "Ad blocker") else { return };
     let p = pal(ui);
     let on = v["enabled"] == true;
     let lists: Vec<(&str, &str)> = list(&v, "lists").iter().map(|l| (text(l, "id"), text(l, "name"))).collect();
@@ -583,8 +585,10 @@ fn adblock(ui: &mut Ui, st: &mut State) {
         ]);
     });
     ui.add_space(16.0);
-    panel(ui, "Block ads and trackers", "", |_| {}, |ui| {
-        pad(ui, |ui| {
+    panel(ui, "Settings", "", |_| {}, |ui| {
+        let said = v["bypassed"] == true || v["running"] == true || v["error"].is_string();
+        if said {
+            pad(ui, |ui| {
             if v["bypassed"] == true {
                 ui.label(raw(tr("Nikki answers DNS itself, so devices do not ask dnsmasq and nothing is blocked."), 12.5, p.bad));
             }
@@ -594,17 +598,27 @@ fn adblock(ui: &mut Ui, st: &mut State) {
             if v["running"] == true {
                 muted(ui, "Downloading the list…");
             }
+            });
+        }
+        let mut wanted = on;
+        let mut flipped = false;
+        entry(ui, 48.0, |ui| line(ui, rt("Block ads and trackers", 13.0, p.ink)), |ui| {
+            flipped = toggle(ui, &mut wanted, "Block ads and trackers").changed();
+        });
+        pad(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 let now = lists.iter().position(|l| l.0 == text(&v, "list")).unwrap_or(0);
                 if !on {
                     let names: Vec<&str> = lists.iter().map(|l| l.1).collect();
-                    st.net.blocklist = st.net.blocklist.min(names.len().saturating_sub(1));
-                    select(ui, "blocklist", &mut st.net.blocklist, &names, 180.0);
+                    let mut picked = st.net.blocklist.unwrap_or(now).min(names.len().saturating_sub(1));
+                    if select(ui, "blocklist", &mut picked, &names, 180.0) {
+                        st.net.blocklist = Some(picked);
+                    }
                 } else {
                     ui.label(raw(lists.get(now).map_or("", |l| l.1), 13.0, p.ink));
                 }
-                if button(ui, if on { "Turn off" } else { "Turn on" }, !on).clicked() {
-                    let id = lists.get(st.net.blocklist).map_or("", |l| l.0);
+                if flipped {
+                    let id = lists.get(st.net.blocklist.unwrap_or(now)).map_or("", |l| l.0);
                     let (action, id, title) = if on { ("off", "", "Turn off the ad blocker?") } else { ("on", id, "Turn on the ad blocker?") };
                     st.net.ask = Some(adblock_ask(action, id, "", tr(title), tr("It changes what names every device in the home can look up.")));
                 }
@@ -638,7 +652,6 @@ fn adblock(ui: &mut Ui, st: &mut State) {
             muted(ui, "For a site that breaks: the name and all names below it are not blocked.");
         });
     });
-    ui.add_space(16.0);
 }
 
 fn adblock_ask(action: &str, id: &str, domain: &str, title: String, text: String) -> Ask {

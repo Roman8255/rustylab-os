@@ -75,7 +75,7 @@ does not restart it. Messages: `logread -e rustylab`.
 
 ## Ad blocker
 
-**Gateway settings → Custom DNS → Ad blocker** blocks ad and tracker names for every device that asks the
+It is off until you turn it on. **Gateway settings → Ad blocker** (or search "ads" with Cmd/Ctrl+K) blocks ad and tracker names for every device that asks the
 router for them. It needs no further package: the agent downloads a public list (StevenBlack or AdAway), writes
 it to `/tmp/hosts/rustylab-adblock` and tells dnsmasq to read it. No setting of OpenWrt is changed; turning it
 off removes the file. The list is downloaded again once a day and after a restart, and only your choice and
