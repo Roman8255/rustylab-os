@@ -12,6 +12,12 @@ mkdir -p "$RUN_DIR"
 APP_BIN="$ROOT/target/release/rustylab-os"
 AGENT_BIN="$AGENT_DIR/agent/rustylab-os"
 
+# rustup puts cargo here, and not every shell has it in PATH
+if ! command -v cargo >/dev/null 2>&1 && [ -x "${CARGO_HOME:-$HOME/.cargo}/bin/cargo" ]; then
+  PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
+  export PATH
+fi
+
 need() {
   command -v "$1" >/dev/null 2>&1 || { echo "Missing tool: $1. $2" >&2; exit 1; }
 }
