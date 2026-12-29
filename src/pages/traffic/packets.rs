@@ -224,12 +224,13 @@ fn counters(ui: &mut Ui, t: &TrafficState, p: &'static Pal) {
 }
 
 /// What the display filter understands: an example and what it selects.
-const EXAMPLES: [(&str, &str); 6] = [
+const EXAMPLES: [(&str, &str); 7] = [
     ("dns or port 443", "A protocol or a port"),
     ("ip.src == 10.0.0.0/24", "An address or a network"),
     ("dns.name contains example", "Part of a name"),
     ("dns.rcode != 0", "A field that differs from a value"),
     ("tcp.flags.rst", "A flag that is set"),
+    ("retransmission or duplicate-ack", "Packets sent again or asked for again"),
     ("not arp and len > 500", "Terms joined with and, or, not and brackets"),
 ];
 
@@ -279,9 +280,17 @@ fn with_port(address: String, port: Option<u16>) -> String {
     }
 }
 
+/// The info line, with what the packets before it say about it in front.
+fn info_of(pk: &Packet) -> std::borrow::Cow<'_, str> {
+    match pk.d.mark {
+        Some(m) => format!("[{}] {}", tr(m.label()), pk.d.info).into(),
+        None => pk.d.info.as_str().into(),
+    }
+}
+
 /// Everything known about one packet, as text for the clipboard.
 fn as_text(pk: &Packet, layers: &[Layer]) -> String {
-    let mut out = format!("#{} {} -> {} {} {} B\n{}\n", pk.seq, pk.d.src(), pk.d.dst(), pk.d.proto.label(), pk.raw.orig_len, pk.d.info);
+    let mut out = format!("#{} {} -> {} {} {} B\n{}\n", pk.seq, pk.d.src(), pk.d.dst(), pk.d.proto.label(), pk.raw.orig_len, info_of(pk));
     for l in layers {
         out.push_str(&format!("\n{}\n", l.name));
         for f in &l.fields {
@@ -351,10 +360,11 @@ fn table(ui: &mut Ui, t: &mut TrafficState, gone: usize, height: f32, p: &'stati
             let color = proto_color(p, pk.d.proto);
             let pill = Rect::from_min_size(pos2(left, rect.top() + 2.0), vec2(widths[4] - 12.0, rect.height() - 4.0));
             ui.painter().rect_filled(pill, 8.0, color.gamma_multiply(0.13));
-            let info = if pk.d.problem { p.bad } else { p.ink2 };
+            let color_of_info = if pk.d.problem { p.bad } else if pk.d.mark.is_some() { p.warn } else { p.ink2 };
+            let info = info_of(pk);
             let time = format!("{:.6}", pk.raw.ts_us.saturating_sub(start) as f64 / 1e6);
             let (no, src, dst, len) = (pk.seq.to_string(), with_port(pk.d.src(), pk.d.src_port), with_port(pk.d.dst(), pk.d.dst_port), pk.raw.orig_len.to_string());
-            row_texts(ui, rect, [(&no, p.ink3), (&time, p.ink2), (&src, p.ink), (&dst, p.ink), (pk.d.proto.label(), proto_color(p, pk.d.proto)), (&len, p.ink2), (&pk.d.info, info)], 12.5);
+            row_texts(ui, rect, [(&no, p.ink3), (&time, p.ink2), (&src, p.ink), (&dst, p.ink), (pk.d.proto.label(), proto_color(p, pk.d.proto)), (&len, p.ink2), (&info, color_of_info)], 12.5);
             if resp.clicked() {
                 clicked = Some((on, pk.seq));
             }

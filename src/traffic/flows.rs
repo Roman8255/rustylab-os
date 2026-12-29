@@ -2,6 +2,7 @@
 use super::dissect::dissect;
 #[cfg(any(feature = "gui", test))]
 use super::insight::Insight;
+use super::tcp_marks::Marks;
 use super::streams::Heads;
 use super::{is_local, Decoded, Flow, Packet, Proto, RawPacket, Transport};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -136,6 +137,8 @@ pub struct Store {
     flow_names: Names<Key>,
     /// Starts of TCP streams whose server name is split over several segments.
     heads: Heads,
+    /// What each TCP direction sent so far.
+    marks: Marks,
     /// Public IPv6 /64s seen to be on the home link.
     home: HashSet<Prefix>,
     /// Aggregates over every packet taken in, kept or dropped. The agent serves none of it,
@@ -165,6 +168,7 @@ impl Store {
             names: Names::new(),
             flow_names: Names::new(),
             heads: Heads::default(),
+            marks: Marks::default(),
             home: HashSet::new(),
             #[cfg(any(feature = "gui", test))]
             insight: Insight::default(),
@@ -202,6 +206,9 @@ impl Store {
         {
             let (home, lan6) = (&self.home, &self.lan6);
             self.insight.observe(raw.ts_us, raw.orig_len, &d, |ip| is_home(ip, lan6) || prefix(ip).is_some_and(|p| home.contains(&p)));
+        }
+        if let (Some(seg), Some(a), Some(ap), Some(b), Some(bp)) = (d.tcp, d.src_ip, d.src_port, d.dst_ip, d.dst_port) {
+            d.mark = self.marks.push((a, ap), (b, bp), &seg);
         }
         if let (Some(seg), Some((key, from, to))) = (d.tcp, ends(&d, |ip| self.at_home(ip))) {
             let payload = raw.data.get(seg.data.0..seg.data.1).unwrap_or_default();
@@ -262,6 +269,7 @@ impl Store {
         self.names.clear();
         self.flow_names.clear();
         self.heads.clear();
+        self.marks.clear();
         self.home.clear();
         #[cfg(any(feature = "gui", test))]
         self.insight.clear();
