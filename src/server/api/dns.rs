@@ -137,7 +137,9 @@ fn view(h: &Host) -> Value {
         upstreams = resolv.lines().filter_map(|l| l.strip_prefix("nameserver ")).map(|s| s.trim().to_string()).collect();
     }
     let rewrites: Vec<Value> = names(&secs).into_iter().map(|(domain, ip)| json!({"domain": domain, "ip": ip})).collect();
-    let (logging, (queries, hit)) = match tail(h) {
+    // the file alone says nothing: it stays behind when logging is turned off
+    let on = dnsmasq(&secs).is_some_and(super::adblock_stats::logging);
+    let (logging, (queries, hit)) = match tail(h).filter(|_| on) {
         Some(t) => (true, log(&t)),
         None => (false, (Vec::new(), None)),
     };

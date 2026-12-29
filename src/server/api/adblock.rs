@@ -213,8 +213,9 @@ pub(super) fn watch(sh: &Arc<Shared>) {
 fn count(sh: &Shared) {
     let _writing = lock(&sh.api.adblock.writing);
     let s = settings(&sh.host);
+    // `own_log` without `counting`: switched off, but the change may not have been kept
     if s.counting || s.own_log {
-        stats::count(&sh.host, s.counting, s.own_log, now());
+        stats::count(&sh.host, true, s.own_log, now());
     }
 }
 
@@ -233,7 +234,7 @@ fn view(sh: &Shared) -> Value {
     }
     let s = settings(&sh.host);
     // what the router does now counts: a change that was not kept has been undone
-    let counting = s.counting && sections(&sh.host, "dhcp").is_ok_and(|all| all.iter().any(|x| x.kind == "dnsmasq" && stats::logging(x)));
+    let counting = (s.counting || s.own_log) && sections(&sh.host, "dhcp").is_ok_and(|all| all.iter().any(|x| x.kind == "dnsmasq" && stats::logging(x)));
     let (since, total, devices) = if counting { stats::summary(&sh.host) } else { (None, 0, Vec::new()) };
     let job = lock(&sh.api.adblock.job);
     let loaded = s.enabled && sh.host.root.join(HOSTS).exists();
@@ -306,13 +307,26 @@ fn change(sh: &Shared, body: &Value) -> Result<(), String> {
             let on = action == "count-on";
             let secs = sections(h, "dhcp")?;
             let main = secs.iter().find(|x| x.kind == "dnsmasq" && valid_id(&x.id)).ok_or("dnsmasq has no settings")?;
+            // what the router does now, not what was saved: an unkept change was undone
+            let counted = stats::logging(main) && (s.counting || s.own_log);
             let (commands, own) = stats::switch(main, on, s.own_log)?;
             if !commands.is_empty() {
                 let commands: Vec<(&str, &str)> = commands.iter().map(|(a, b)| (*a, b.as_str())).collect();
                 let edit = safety::stage_uci(h, "dhcp", &commands)?;
-                safety::apply(h, &[edit], &["dnsmasq"])?;
+                // saved first: a log turned on by us must never be left to grow without bound
+                let before = s.own_log;
+                s.own_log = own;
+                save(h, &s)?;
+                if let Err(e) = safety::apply(h, &[edit], &["dnsmasq"]) {
+                    s.own_log = before;
+                    save(h, &s)?;
+                    return Err(e.into());
+                }
+                if !on {
+                    stats::empty(h);
+                }
             }
-            if on && !s.counting {
+            if on && !counted {
                 stats::reset(h, now());
             }
             (s.counting, s.own_log) = (on, own);
@@ -438,6 +452,25 @@ mod tests {
         save(&sh.host, &Settings { counting: true, ..Settings::default() }).unwrap();
         let v = view(&sh);
         assert_eq!((v["counting"].as_bool(), v["blocked"].as_u64()), (Some(false), Some(0)));
+    }
+
+    /// A router whose query log goes to our file.
+    struct Logging;
+
+    impl Runner for Logging {
+        fn run(&self, cmd: &str, args: &[&str]) -> Result<String, String> {
+            match (cmd, args.last().copied()) {
+                ("uci", Some("dhcp")) => Ok("dhcp.cfg1=dnsmasq\ndhcp.cfg1.logqueries='1'\ndhcp.cfg1.logfacility='/tmp/dnsmasq-queries.log'\n".into()),
+                _ => Err("not found".into()),
+            }
+        }
+    }
+
+    #[test]
+    fn a_switch_off_that_was_not_kept_still_counts() {
+        let (_, sh) = crate::server::start(host("adblock-undone", Box::new(Logging), Default::default()), "pw".into(), "127.0.0.1:0").unwrap();
+        save(&sh.host, &Settings { own_log: true, ..Settings::default() }).unwrap();
+        assert_eq!(view(&sh)["counting"], true);
     }
 
     #[test]

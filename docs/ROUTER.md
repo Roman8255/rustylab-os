@@ -101,7 +101,8 @@ device. For this the agent turns on the query log of dnsmasq (`logqueries`, `log
 change of the router's settings: it is kept like every other one (press Keep), the router then writes down which
 names every device looks up, and dnsmasq's messages go to `/tmp/dnsmasq-queries.log` instead of the system log.
 The log is emptied above 2 MB, the counts live in `/tmp` and a restart of the router forgets them. If dnsmasq
-already logs in another way, the agent leaves it alone and says so.
+already logs in another way, the agent leaves it alone and says so. Turn the switch off before removing the agent:
+without it nothing keeps the log small.
 
 Not covered:
 

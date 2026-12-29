@@ -89,6 +89,11 @@ fn who(ip: &str, leases: &[crate::openwrt::Lease], neighbours: &str) -> (String,
     (mac.unwrap_or_else(|| ip.to_string()), name, address)
 }
 
+/// Empties the log in place: dnsmasq holds it open and only sees this one file.
+pub(super) fn empty(h: &Host) -> bool {
+    std::fs::OpenOptions::new().write(true).open(h.root.join(LOG)).and_then(|f| f.set_len(0)).is_ok()
+}
+
 /// Counts what is new in the log, and empties the log when it is ours and has grown large.
 pub(super) fn count(h: &Host, counting: bool, own: bool, now: u64) {
     let Ok(mut log) = std::fs::File::open(h.root.join(LOG)) else { return };
@@ -128,8 +133,7 @@ pub(super) fn count(h: &Host, counting: bool, own: bool, now: u64) {
             stats["devices"] = devices.into();
         }
     }
-    // never renamed or removed: dnsmasq holds it open and only sees this one file
-    if own && len > CAP && std::fs::OpenOptions::new().write(true).open(h.root.join(LOG)).and_then(|f| f.set_len(0)).is_ok() {
+    if own && len > CAP && empty(h) {
         offset = 0;
     }
     if stats.is_object() && stats["offset"].as_u64() != Some(offset) {
