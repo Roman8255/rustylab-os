@@ -1,5 +1,7 @@
 //! connected, its traffic, what can be done with it and what the router knows about it.
 use super::*;
+use crate::pages::topology_flow::{gateway_art, speeds};
+use crate::pages::topology_tube::{self as tube, Flow};
 use crate::widgets_controls::text_input;
 
 pub(super) fn show(ui: &mut Ui, sim: &mut Sim, st: &mut State, c: &Value, status: &Value) {
@@ -94,50 +96,84 @@ fn head(ui: &mut Ui, sim: &mut Sim, st: &mut State, c: &Value, status: &Value) {
     });
 }
 
-/// The way of the device out: the device, the router, the internet.
+/// The way from the internet to the device, drawn like the topology: the internet at the left,
+/// the same router, device pictures and links with dots.
 fn path(ui: &mut Ui, st: &State, c: &Value, ping: Option<&Value>) {
     let online = c["online"] == true;
     let access = match c["wifi"]["signal_dbm"].as_i64() {
         Some(dbm) => format!("{} · {dbm} dBm", band_text(c)),
         None => band_text(c),
     };
-    let answered = ping.and_then(|v| v["avg"].as_f64()).map(|v| format!("{v:.1} ms"));
+    let access = match ping.and_then(|v| v["avg"].as_f64()) {
+        Some(ms) => format!("{access} · {ms:.1} ms"),
+        None => access,
+    };
+    // no measurement and offline: no dots
+    let measured = rates(c).filter(|_| online);
+    let (name, ip) = (text(c, "name").to_string(), text(c, "ip").to_string());
     card(ui, |ui| {
         let p = pal(ui);
-        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 92.0), Sense::hover());
+        let dark = ui.visuals().dark_mode;
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 96.0), Sense::hover());
         let xs = [r.left() + r.width() * 0.12, r.center().x, r.right() - r.width() * 0.12];
-        let nodes = [(text(c, "name").to_string(), text(c, "ip").to_string(), online), (st.title().to_string(), tr("Router"), true), (tr("Internet"), String::new(), true)];
-        let y = r.top() + 24.0;
-        for (i, label) in [access, String::new()].into_iter().enumerate() {
-            let (a, b) = (xs[i] + 34.0, xs[i + 1] - 34.0);
-            let line = if i == 0 && !online { p.hairline } else { p.border_strong };
-            ui.painter().line_segment([pos2(a, y), pos2(b, y)], Stroke::new(1.5, line));
-            let label = match (&answered, i) { (Some(ms), 0) => format!("{label} · {ms}"), _ => label };
-            if !label.is_empty() {
-                let color = if online { p.ok } else { p.ink3 };
-                let galley = ui.painter().layout_no_wrap(label, egui::FontId::proportional(11.0), color);
-                let at = Rect::from_center_size(pos2((a + b) / 2.0, y), galley.size() + vec2(12.0, 4.0));
-                ui.painter().rect_filled(at, 4.0, p.surface);
-                ui.painter().galley(at.min + vec2(6.0, 2.0), galley, color);
+        let y = r.top() + 22.0;
+
+        let id = ui.id().with(("client-path", text(c, "mac")));
+        let before = ui.data(|d| d.get_temp::<Flow>(id));
+        // paused in the top bar: the dots stand still
+        let dt = if st.live { ui.input(|i| i.stable_dt).min(0.1) } else { 0.0 };
+        let flow = measured.map(|(u, d)| Flow::of(before, (Some(u), Some(d)), dt));
+        if let Some(f) = flow {
+            ui.data_mut(|d| d.insert_temp(id, f));
+        } else {
+            ui.data_mut(|d| d.remove::<Flow>(id));
+        }
+        let paths = [
+            tube::Path::new(pos2(xs[0] + 28.0, y), pos2(xs[1] - 50.0, y), false, None),
+            tube::Path::new(pos2(xs[1] + 50.0, y), pos2(xs[2] - 28.0, y), false, None),
+        ];
+        let mut mesh = egui::Mesh::default();
+        for (i, (line, count)) in paths.iter().zip(tube::counts(&paths)).enumerate() {
+            let faded = if i == 1 && !online { 0.4 } else { 1.0 };
+            tube::tube(ui.painter(), line, flow.map_or(0.0, |f| f.rate), p.blue, dark, faded);
+            if let Some(f) = flow {
+                let alpha = tube::dot_alpha(dark);
+                let pixel = 1.0 / ui.ctx().pixels_per_point().max(0.01);
+                tube::dots(&mut mesh, line, f, count, i as u64 + 1, p.up.gamma_multiply(alpha), p.down.gamma_multiply(alpha), pixel);
             }
         }
-        for (i, (name, under, up)) in nodes.into_iter().enumerate() {
-            let icon = Rect::from_center_size(pos2(xs[i], y), vec2(44.0, 44.0));
-            match i {
-                0 => icons::device_glyph(ui.painter(), icon, super::super::router::glyph_of(&name), ui.visuals().dark_mode),
-                1 => icons::device_glyph(ui.painter(), icon, icons::Kind::Ap, ui.visuals().dark_mode),
-                _ => {
-                    ui.painter().rect_filled(icon, 9.0, p.subtle);
-                    icons::draw(ui.painter(), Icon::Globe, icon.shrink(11.0), p.ink2);
-                }
+        let moving = !mesh.is_empty();
+        ui.painter().add(egui::Shape::mesh(mesh));
+        if moving && st.live {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
+        }
+        if !access.is_empty() {
+            let color = if online { p.ok } else { p.ink3 };
+            let galley = ui.painter().layout_no_wrap(access, egui::FontId::proportional(11.0), color);
+            let at = Rect::from_center_size(pos2((xs[1] + xs[2]) / 2.0 + 11.0, y), galley.size() + vec2(12.0, 4.0));
+            ui.painter().rect_filled(at, 4.0, p.surface);
+            ui.painter().galley(at.min + vec2(6.0, 2.0), galley, color);
+        }
+
+        let globe = Rect::from_center_size(pos2(xs[0], y), vec2(40.0, 40.0));
+        ui.painter().rect_filled(globe, 10.0, p.subtle);
+        icons::draw(ui.painter(), Icon::Globe, globe.shrink(7.0), p.ink2);
+        gateway_art(ui, pos2(xs[1], y), 1.0);
+        let device = Rect::from_center_size(pos2(xs[2], y), vec2(36.0, 36.0));
+        icons::device_glyph(ui.painter(), device, super::super::router::glyph_of(&name), dark);
+
+        let cell = r.width() * 0.22;
+        let nodes = [(tr("Internet"), String::new()), (st.title().to_string(), tr("Router")), (name, ip)];
+        for (i, (title, under)) in nodes.into_iter().enumerate() {
+            let title = fit(ui, &title, 12.0, cell - 16.0);
+            let shown = ui.painter().text(pos2(xs[i], y + 24.0), egui::Align2::CENTER_TOP, title, egui::FontId::proportional(12.0), p.ink);
+            if i == 2 {
+                ui.painter().circle_filled(pos2(shown.left() - 9.0, shown.center().y), 3.0, if online { p.ok } else { p.offline });
             }
-            let cell = r.width() * 0.22;
-            let name = fit(ui, &name, 13.0, cell - 16.0);
-            let shown = ui.painter().text(pos2(xs[i], y + 40.0), egui::Align2::CENTER_CENTER, name, egui::FontId::proportional(13.0), p.ink);
-            if i == 0 {
-                ui.painter().circle_filled(pos2(shown.left() - 9.0, shown.center().y), 3.0, if up { p.ok } else { p.offline });
-            }
-            ui.painter().text(pos2(xs[i], y + 58.0), egui::Align2::CENTER_CENTER, under, egui::FontId::proportional(11.0), p.ink3);
+            ui.painter().text(pos2(xs[i], y + 39.0), egui::Align2::CENTER_TOP, under, egui::FontId::proportional(11.0), p.ink3);
+        }
+        if let Some((u, d)) = measured {
+            speeds(ui, xs[2], y + 54.0, Some(u), Some(d), 1.0);
         }
     });
 }

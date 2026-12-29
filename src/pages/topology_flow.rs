@@ -446,16 +446,16 @@ fn links(ui: &Ui, nodes: &[Node], vertical: bool, lit: &[usize], flows: &mut Has
 }
 
 /// The two speeds, centred under a node.
-fn rates_line(ui: &mut Ui, n: &Node, top: f32, fade: f32) {
+pub(super) fn speeds(ui: &mut Ui, middle: f32, top: f32, up: Option<f32>, down: Option<f32>, fade: f32) {
     let p = pal(ui);
-    let w = rates_width(ui, n);
-    let line = Rect::from_min_size(pos2(n.anchor.x - w / 2.0, top), vec2(w, 15.0));
+    let w = text_width(ui, &rate(up), 11.0) + text_width(ui, &rate(down), 11.0) + 34.0;
+    let line = Rect::from_min_size(pos2(middle - w / 2.0, top), vec2(w, 15.0));
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(line).layout(egui::Layout::left_to_right(egui::Align::Center)));
     child.spacing_mut().item_spacing.x = 6.0;
     child.set_opacity(fade);
-    let idle = n.rates.0.unwrap_or(0.0) + n.rates.1.unwrap_or(0.0) <= 0.00005;
-    rl(&mut child, format!("↑ {}", rate(n.rates.0)), 11.0, if idle { p.ink3 } else { p.up });
-    rl(&mut child, format!("↓ {}", rate(n.rates.1)), 11.0, if idle { p.ink3 } else { p.down });
+    let idle = up.unwrap_or(0.0) + down.unwrap_or(0.0) <= 0.00005;
+    rl(&mut child, format!("↑ {}", rate(up)), 11.0, if idle { p.ink3 } else { p.up });
+    rl(&mut child, format!("↓ {}", rate(down)), 11.0, if idle { p.ink3 } else { p.down });
 }
 
 fn node_of(ui: &mut Ui, n: &Node, vertical: bool, lit: bool, fade: f32) {
@@ -476,7 +476,7 @@ fn node_of(ui: &mut Ui, n: &Node, vertical: bool, lit: bool, fade: f32) {
         ui.painter().rect_filled(chip, 9.0, f(p.subtle));
         ui.painter().text(chip.center(), Align2::CENTER_CENTER, count, FontId::proportional(11.0), f(p.ink2));
         if shows_rates(n) {
-            rates_line(ui, n, card.bottom() + 4.0, fade);
+            speeds(ui, n.anchor.x, card.bottom() + 4.0, n.rates.0, n.rates.1, fade);
         }
         return;
     }
@@ -507,7 +507,7 @@ fn node_of(ui: &mut Ui, n: &Node, vertical: bool, lit: bool, fade: f32) {
         y += 14.0;
     }
     if shows_rates(n) {
-        rates_line(ui, n, y, fade);
+        speeds(ui, n.anchor.x, y, n.rates.0, n.rates.1, fade);
     }
 }
 
@@ -517,7 +517,7 @@ const LID: Color32 = Color32::from_rgb(58, 62, 72);
 const SOCKET: Color32 = Color32::from_rgb(160, 166, 178);
 
 /// The gateway: a low wide box with a vented lid and a row of sockets.
-fn gateway_art(ui: &Ui, at: egui::Pos2, fade: f32) {
+pub(super) fn gateway_art(ui: &Ui, at: egui::Pos2, fade: f32) {
     let f = |c: Color32| c.gamma_multiply(fade);
     let body = Rect::from_center_size(at, vec2(CHASSIS, 34.0));
     ui.painter().rect_filled(body, 6.0, f(BODY));
