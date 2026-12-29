@@ -285,6 +285,8 @@ pub fn start(host: Host, password: String, listen: &str) -> Result<(SocketAddr, 
     background(move || api::autopilot::watch(&piloted))?;
     let devices = sh.clone();
     background(move || api::watch_devices(&devices))?;
+    let blocking = sh.clone();
+    background(move || api::watch_adblock(&blocking))?;
     let journal = sh.clone();
     background(move || api::journal::watch(&journal))?;
     let events = sh.clone();
