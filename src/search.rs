@@ -68,7 +68,7 @@ const SECTION_WORDS: &[(usize, &str)] = &[
     (9, "cron schedule jobs"),
     (10, "assistant mcp"),
     (11, "packages update services logs restart backup"),
-    (crate::pages::settings_net::ADBLOCK, "adblock ads advert tracker block dns reklama reklamy reklam werbung"),
+    (crate::pages::settings_net::ADBLOCK, "adblock ads advert tracker block dns statistics per device reklama reklamy reklam werbung statistika štatistika"),
     (13, "wizard router access point bridge wifi ssid dhcp sprievodca bod assistent einrichtung"),
 ];
 

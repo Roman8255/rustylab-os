@@ -1,17 +1,18 @@
 //! Ad and tracker blocking for the whole home: a public list of names becomes an extra hosts
 //! file of dnsmasq (`/tmp/hosts`), which it reads again on SIGHUP. No settings of the router are
-//! changed, and turning it off removes the file.
+//! changed, and turning it off removes the file. The one exception is counting per device
+//! (`adblock_stats.rs`), which turns on the query log of dnsmasq when asked to.
 //!
 //! * `GET /api/adblock`
-//! * `POST /api/adblock` `{"action": "on"|"off"|"update"|"allow"|"unallow", "list"?, "domain"?, "token"}`
+//! * `POST /api/adblock` `{"action": "on"|"off"|"update"|"allow"|"unallow"|"count-on"|"count-off", "list"?, "domain"?, "token"}`
 //!
 //! The list is downloaded again once a day and after a restart of the router (`/tmp` is empty
 //! then). Only what was chosen is kept on flash, never the list.
 
-use super::gateway::sections;
-use super::{lock, safety::confirmed, unavailable, Answer};
+use super::gateway::{sections, valid_id};
+use super::{adblock_stats as stats, lock, safety::confirmed, unavailable, Answer};
 use crate::server::http::Reply;
-use crate::server::{Host, Shared};
+use crate::server::{safety, Host, Shared};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::io::Write;
@@ -62,6 +63,9 @@ struct Settings {
     /// When the loaded list was downloaded (seconds since 1970) and how many names it has.
     updated: Option<u64>,
     count: Option<u64>,
+    /// Blocked requests are counted per device; `own_log`: the query log was turned on for it.
+    counting: bool,
+    own_log: bool,
 }
 
 fn now() -> u64 {
@@ -109,6 +113,8 @@ fn settings(h: &Host) -> Settings {
         allow: v["allow"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|d| valid_name(d)).take(MAX_ALLOWED).map(String::from).collect(),
         updated: v["updated"].as_u64(),
         count: v["count"].as_u64(),
+        counting: v["counting"] == true,
+        own_log: v["ownLog"] == true,
     }
 }
 
@@ -131,7 +137,7 @@ fn replace(h: &Host, temp: &str, file: &str, text: &str) -> std::io::Result<()> 
 }
 
 fn save(h: &Host, s: &Settings) -> Result<(), String> {
-    let v = json!({"enabled": s.enabled, "list": LISTS.get(s.list).map_or("", |l| l.0), "allow": s.allow, "updated": s.updated, "count": s.count});
+    let v = json!({"enabled": s.enabled, "list": LISTS.get(s.list).map_or("", |l| l.0), "allow": s.allow, "updated": s.updated, "count": s.count, "counting": s.counting, "ownLog": s.own_log});
     replace(h, &format!("{SETTINGS}.new"), SETTINGS, &v.to_string()).map_err(|_| "The settings of the ad blocker cannot be saved.".into())
 }
 
@@ -199,6 +205,16 @@ pub(super) fn watch(sh: &Arc<Shared>) {
     loop {
         std::thread::sleep(Duration::from_secs(5));
         tick(sh);
+        count(sh);
+    }
+}
+
+/// Reads what dnsmasq logged since the last time.
+fn count(sh: &Shared) {
+    let _writing = lock(&sh.api.adblock.writing);
+    let s = settings(&sh.host);
+    if s.counting || s.own_log {
+        stats::count(&sh.host, s.counting, s.own_log, now());
     }
 }
 
@@ -216,12 +232,16 @@ fn view(sh: &Shared) -> Value {
         return unavailable("The ad blocker needs dnsmasq on an OpenWrt router.");
     }
     let s = settings(&sh.host);
+    // what the router does now counts: a change that was not kept has been undone
+    let counting = s.counting && sections(&sh.host, "dhcp").is_ok_and(|all| all.iter().any(|x| x.kind == "dnsmasq" && stats::logging(x)));
+    let (since, total, devices) = if counting { stats::summary(&sh.host) } else { (None, 0, Vec::new()) };
     let job = lock(&sh.api.adblock.job);
     let loaded = s.enabled && sh.host.root.join(HOSTS).exists();
     let lists: Vec<Value> = LISTS.iter().map(|l| json!({"id": l.0, "name": l.1})).collect();
     json!({"available": true, "enabled": s.enabled, "list": LISTS.get(s.list).map_or("", |l| l.0), "lists": lists, "allow": s.allow,
         "count": s.count.filter(|_| loaded), "updated": s.updated.filter(|_| loaded), "running": job.running || job.wanted,
-        "error": job.error.filter(|_| s.enabled), "bypassed": bypassed(&sh.host)})
+        "error": job.error.filter(|_| s.enabled), "bypassed": bypassed(&sh.host),
+        "counting": counting, "since": since, "blocked": total, "devices": devices})
 }
 
 fn change(sh: &Shared, body: &Value) -> Result<(), String> {
@@ -281,6 +301,22 @@ fn change(sh: &Shared, body: &Value) -> Result<(), String> {
             }
             save(h, &s)?;
             download = s.enabled;
+        }
+        "count-on" | "count-off" => {
+            let on = action == "count-on";
+            let secs = sections(h, "dhcp")?;
+            let main = secs.iter().find(|x| x.kind == "dnsmasq" && valid_id(&x.id)).ok_or("dnsmasq has no settings")?;
+            let (commands, own) = stats::switch(main, on, s.own_log)?;
+            if !commands.is_empty() {
+                let commands: Vec<(&str, &str)> = commands.iter().map(|(a, b)| (*a, b.as_str())).collect();
+                let edit = safety::stage_uci(h, "dhcp", &commands)?;
+                safety::apply(h, &[edit], &["dnsmasq"])?;
+            }
+            if on && !s.counting {
+                stats::reset(h, now());
+            }
+            (s.counting, s.own_log) = (on, own);
+            save(h, &s)?;
         }
         _ => return Err("unknown request".into()),
     }
@@ -393,6 +429,15 @@ mod tests {
         std::thread::sleep(Duration::from_millis(450));
         assert_eq!(post(addr, "/api/adblock", on).0, 200);
         assert_eq!(view(&sh)["list"], "adaway");
+    }
+
+    #[test]
+    fn counting_shows_what_the_router_really_logs() {
+        let (_, sh) = start("adblock-count", Router::default());
+        // the query log is not on: nothing may look counted, whatever was saved
+        save(&sh.host, &Settings { counting: true, ..Settings::default() }).unwrap();
+        let v = view(&sh);
+        assert_eq!((v["counting"].as_bool(), v["blocked"].as_u64()), (Some(false), Some(0)));
     }
 
     #[test]

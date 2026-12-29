@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use std::io::{Read, Seek, SeekFrom};
 use std::net::IpAddr;
 
-const LOG: &str = "tmp/dnsmasq-queries.log";
+pub(super) const LOG: &str = "tmp/dnsmasq-queries.log";
 /// The end of the log that is read.
 const TAIL: u64 = 1 << 17;
 const QUERIES: usize = 100;

@@ -8,6 +8,7 @@
 //! fields, reasons are fixed texts. The one exception are a container's logs (`docker.rs`).
 
 mod adblock;
+mod adblock_stats;
 pub(super) mod ai;
 pub(super) mod autopilot;
 mod clients;

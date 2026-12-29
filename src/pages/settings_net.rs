@@ -647,6 +647,8 @@ fn adblock(ui: &mut Ui, st: &mut State) {
         });
     });
     ui.add_space(16.0);
+    adblock_devices(ui, st, &v);
+    ui.add_space(16.0);
     let allowed: Vec<&str> = list(&v, "allow").iter().filter_map(Value::as_str).collect();
     panel(ui, "Always allowed", &count(allowed.len()), |_| {}, |ui| {
         for domain in &allowed {
@@ -668,6 +670,63 @@ fn adblock(ui: &mut Ui, st: &mut State) {
             });
             muted(ui, "For a site that breaks: the name and all names below it are not blocked.");
         });
+    });
+}
+
+/// Who the ad blocker answered for, and how often.
+fn adblock_devices(ui: &mut Ui, st: &mut State, v: &Value) {
+    let p = pal(ui);
+    let counting = v["counting"] == true;
+    let devices = list(v, "devices");
+    let total = v["blocked"].as_u64().unwrap_or(0);
+    let note = if counting { trf("{} blocked requests", &[&total.to_string()]) } else { String::new() };
+    panel(ui, "Blocked per device", "", |ui| {
+        ui.label(raw(note, 12.0, p.ink3));
+    }, |ui| {
+        let mut wanted = counting;
+        entry(ui, 48.0, |ui| line(ui, rt("Count blocked requests", 13.0, p.ink)), |ui| {
+            if toggle(ui, &mut wanted, "Count blocked requests").changed() {
+                let (action, title, text) = if counting {
+                    ("count-off", "Stop counting?", "The router stops logging the names that devices look up, unless it did so before.")
+                } else {
+                    ("count-on", "Count blocked requests?", "The router will log which names every device looks up. The log stays in its memory and is gone after a restart.")
+                };
+                st.net.ask = Some(adblock_ask(action, "", "", tr(title), tr(text)));
+            }
+        });
+        if !counting {
+            return pad(ui, |ui| muted(ui, "Off: the router does not say which device asked for a blocked name."));
+        }
+        if devices.is_empty() {
+            pad(ui, |ui| muted(ui, "Nothing was blocked since counting began."));
+        }
+        let most = devices.first().and_then(|d| d["blocked"].as_u64()).unwrap_or(1).max(1);
+        for d in devices {
+            let (name, address) = (text(d, "name"), text(d, "address"));
+            let blocked = d["blocked"].as_u64().unwrap_or(0);
+            entry(ui, 44.0, |ui| {
+                ui.horizontal(|ui| {
+                    let shown = if name.is_empty() { address } else { name };
+                    line(ui, raw(shown, 13.0, p.ink));
+                    if !name.is_empty() {
+                        ui.label(mono(address, 11.5, p.ink3));
+                    }
+                });
+            }, |ui| {
+                // one width for every number, so that the bars stand in one column
+                ui.allocate_ui_with_layout(vec2(64.0, 20.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.set_min_width(64.0);
+                    ui.label(raw(blocked.to_string(), 13.0, p.ink).strong());
+                });
+                let (bar, _) = ui.allocate_exact_size(vec2(120.0, 4.0), Sense::hover());
+                ui.painter().rect_filled(bar, 2.0, p.track);
+                let part = egui::Rect::from_min_size(bar.min, vec2(bar.width() * blocked as f32 / most as f32, bar.height()));
+                ui.painter().rect_filled(part, 2.0, p.blue);
+            });
+        }
+        if v["since"].is_u64() {
+            pad(ui, |ui| muted(ui, &trf("Counting began {}.", &[&age(v["since"].as_u64())])));
+        }
     });
 }
 

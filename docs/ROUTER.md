@@ -96,6 +96,13 @@ it to `/tmp/hosts/rustylab-adblock` and tells dnsmasq to read it. No setting of 
 off removes the file. The list is downloaded again once a day and after a restart, and only your choice and
 allowed names are kept in `/etc/rustylab/adblock.json`.
 
+**Blocked per device** (a switch of its own, off too) counts how often a blocked name was asked for by each
+device. For this the agent turns on the query log of dnsmasq (`logqueries`, `logfacility`), which **is** a
+change of the router's settings: it is kept like every other one (press Keep), the router then writes down which
+names every device looks up, and dnsmasq's messages go to `/tmp/dnsmasq-queries.log` instead of the system log.
+The log is emptied above 2 MB, the counts live in `/tmp` and a restart of the router forgets them. If dnsmasq
+already logs in another way, the agent leaves it alone and says so.
+
 Not covered:
 
 - devices with their own DNS server, private DNS or DNS over HTTPS
