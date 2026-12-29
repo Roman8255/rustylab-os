@@ -342,6 +342,7 @@ Flow offloading is on: the router passes much traffic around the capture, so pac
 Packets waiting until you resume: {} => Pakety čekající na pokračování: {}
 Packets missing because the buffer was full: {} => Pakety chybějící kvůli plné vyrovnávací paměti: {}
 Everything => Vše
+Stop after => Zastavit po
 One device => Jedno zařízení
 DNS only => Jen DNS
 One port => Jeden port

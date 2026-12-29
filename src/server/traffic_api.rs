@@ -166,7 +166,7 @@ impl Shared {
 
     pub(super) fn traffic_action(&self, request: &Value) -> Result<(), String> {
         match request.get("action").and_then(Value::as_str).unwrap_or("") {
-            "start" => self.traffic.start(preset_of(request)?),
+            "start" => self.traffic.start_for(preset_of(request)?, time_of(request)?),
             "stop" => {
                 self.traffic.stop();
                 Ok(())
@@ -180,11 +180,19 @@ impl Shared {
     }
 }
 
+/// How long a start request wants to capture, if it says.
+fn time_of(request: &Value) -> Result<Option<std::time::Duration>, String> {
+    let Some(v) = request.get("minutes") else { return Ok(None) };
+    let minutes = v.as_u64().filter(|m| (1..=u64::from(capture::MAX_MINUTES)).contains(m));
+    let minutes = minutes.ok_or_else(|| format!("the capture time is 1 to {} minutes", capture::MAX_MINUTES))?;
+    Ok(Some(std::time::Duration::from_secs(minutes * 60)))
+}
+
 /// The preset of a start request. A field that is misspelt or of the wrong type is an
 /// error: it must never turn into "capture everything".
 fn preset_of(request: &Value) -> Result<capture::Preset, String> {
     let unknown = || "unknown capture preset".to_string();
-    if !request.as_object().is_some_and(|o| o.keys().all(|k| ["action", "preset", "value"].contains(&k.as_str()))) {
+    if !request.as_object().is_some_and(|o| o.keys().all(|k| ["action", "preset", "value", "minutes"].contains(&k.as_str()))) {
         return Err(unknown());
     }
     let word = |key, default| match request.get(key) {
@@ -192,4 +200,19 @@ fn preset_of(request: &Value) -> Result<capture::Preset, String> {
         Some(v) => v.as_str().ok_or_else(unknown),
     };
     capture::Preset::parse(word("preset", "all")?, word("value", "")?)
+}
+
+#[cfg(test)]
+mod time_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn the_capture_time_is_checked() {
+        assert_eq!(time_of(&json!({"action": "start"})), Ok(None));
+        assert_eq!(time_of(&json!({"minutes": 240})), Ok(Some(std::time::Duration::from_secs(14_400))));
+        for bad in [json!(0), json!(241), json!(-1), json!(1.5), json!("30"), json!(null)] {
+            assert!(time_of(&json!({"minutes": bad})).is_err(), "{bad}");
+        }
+    }
 }

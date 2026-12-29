@@ -40,7 +40,7 @@ nf_conntrack ──> conntrack::parse ──> Flow ──> Connections
 | Request | Answer |
 |---|---|
 | `GET /api/traffic/status` | `{"running","iface","preset":{"kind","value"},"home6":[..],"offload":true\|false\|null,"error","count","next_seq","dropped","kernel_dropped"}`; `kernel_dropped` is what `tcpdump` said when the latest run ended, `null` before that or if it did not say |
-| `POST /api/traffic` `{"action":"start"\|"stop"\|"clear"}`, with `start` optionally `"preset":"all"\|"device"\|"dns"\|"port"` and `"value"` | `{"ok"}` |
+| `POST /api/traffic` `{"action":"start"\|"stop"\|"clear"}`, with `start` optionally `"preset":"all"\|"device"\|"dns"\|"port"`, `"value"` and `"minutes"` (1 to 240) | `{"ok"}` |
 | `GET /api/traffic/packets?since=&filter=&limit=` | `{"next","packets":[{"seq","t_us","len","src","dst","src_name","dst_name","proto","info"}]}` |
 | `GET /api/traffic/packet?seq=` | `{"seq","layers":[{"name","range","fields":[{"name","value","range"}]}],"hex"}` |
 | `GET /api/traffic/pcap?since=&limit=` | pcap file; headers `X-Next-Seq` and `X-Missed` (dropped before this reader got them) |
@@ -76,7 +76,7 @@ source, but not with the kernel's connection table, which has no packets.
 ## Safety and limits
 
 * Capture is off until started by hand, lives only in memory, and stops by itself after
-  10 minutes.
+  10 minutes. 30 minutes, 1 hour or 4 hours can be chosen instead; the memory limits stay.
 * The window app and the browser console drop nothing unless asked. "Drop old packets" sets a
   number of packets, a size in MB or an age in minutes; it is remembered. An opened file is
   always kept whole. At 2 GB (768 MB in a browser) no more packets are taken in and the capture

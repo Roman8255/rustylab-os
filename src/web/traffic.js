@@ -7,8 +7,9 @@ let tab="packets",since=0,epoch=0,picked=null;
 const withName=(n,ip)=>n?n+" ("+ip+")":ip;
 function resetList(){epoch++;since=0;picked=null;$("plist").replaceChildren();$("detail").close()}
 const chosen=()=>$("tpreset").querySelector(":checked").value;
-function presetBody(){const preset=chosen();
-  return preset==="device"||preset==="port"?{action:"start",preset,value:$("tvalue").value.trim()}:{action:"start",preset}}
+function presetBody(){const preset=chosen(),minutes=Number($("tminutes").value);
+  const body=preset==="device"||preset==="port"?{action:"start",preset,value:$("tvalue").value.trim()}:{action:"start",preset};
+  if(minutes!==10)body.minutes=minutes;return body}
 const presetText=p=>!p||p.kind==="all"?"":p.kind==="dns"?" · only DNS":p.kind==="port"?" · only port "+p.value:" · only device "+p.value;
 function presetChanged(){const k=chosen(),v=$("tvalue");v.hidden=k!=="device"&&k!=="port";v.value="";
   v.placeholder=k==="port"?"Port number":"IP or MAC address"}
@@ -87,7 +88,7 @@ async function poll(){
   const s=await getJson("/api/traffic/status");
   setText($("tstate"),(s.running?"Capturing on "+s.iface:"Stopped")+presetText(s.preset)+" · "+s.count+" packets"+(s.dropped?" · "+s.dropped+" older ones discarded":"")+(s.kernel_dropped?" · "+s.kernel_dropped+" missed by the capture":""));
   $("tdot").className="dot"+(s.running?" on":"");$("pempty").hidden=s.count>0;
-  setText($("terr"),s.error||"");$("toffload").hidden=s.offload!==true;$("tstart").disabled=s.running;$("tstop").disabled=!s.running;$("tpreset").disabled=$("tvalue").disabled=s.running;
+  setText($("terr"),s.error||"");$("toffload").hidden=s.offload!==true;$("tstart").disabled=s.running;$("tstop").disabled=!s.running;$("tpreset").disabled=$("tvalue").disabled=$("tminutes").disabled=s.running;
   if(tab==="packets"){setText($("flowerr"),"");if(!s.count&&$("plist").childElementCount)resetList();return packets()}
   const j=await getJson("/api/traffic/flows");
   setText($("flowerr"),j.error?"The connections could not be read: "+j.error:"");if(tab==="connections")connections(j);else statistics(j);

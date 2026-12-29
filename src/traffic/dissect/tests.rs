@@ -376,3 +376,32 @@ fn http_fields_without_secrets() {
     assert_eq!(value(&f, "Content-Type"), "text/plain");
     assert_eq!(value(&f, "Cookie"), "present (not shown)");
 }
+
+#[test]
+fn tcp_options_are_read_and_bad_lengths_end_them() {
+    let frame = |options: &[u8]| {
+        let mut f = crate::traffic::streams::tests::frame(true, (50000, 80), 1, 0, 2, 1000, &[]);
+        f[17] += options.len() as u8;
+        f[46] = (((20 + options.len()) / 4) as u8) << 4;
+        f.extend_from_slice(options);
+        f
+    };
+    let fields = |f: &[u8]| {
+        let tcp = layers(f).into_iter().find(|l| l.name == "TCP").expect("TCP");
+        tcp.fields.into_iter().map(|f| (f.name, f.value)).collect::<Vec<_>>()
+    };
+    let has = |f: &[u8], name: &str, value: &str| fields(f).iter().any(|(n, v)| *n == name && v == value);
+    let all = frame(&[2, 4, 5, 0xb4, 4, 2, 8, 10, 0, 0, 0, 7, 0, 0, 0, 9, 1, 3, 3, 8]);
+    for (name, value) in [("Maximum segment size", "1460"), ("SACK permitted", "yes"), ("Timestamp value", "7"), ("Timestamp echo reply", "9"), ("Window scale", "8")] {
+        assert!(has(&all, name, value), "{name}: {:?}", fields(&all));
+    }
+    let sack = frame(&[1, 1, 5, 10, 0, 0, 0, 100, 0, 0, 0, 200]);
+    assert!(has(&sack, "SACK blocks", "100-200"));
+    for bad in [[2u8, 0, 5, 0], [2, 1, 5, 0], [3, 40, 1, 1], [1, 1, 1, 8], [0, 3, 3, 8]] {
+        let f = frame(&bad);
+        assert!(!fields(&f).iter().any(|(n, _)| matches!(*n, "Maximum segment size" | "Window scale" | "Timestamp value")), "{bad:?}");
+    }
+    for n in 0..all.len() {
+        layers(&all[..n]);
+    }
+}
