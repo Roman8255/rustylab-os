@@ -73,10 +73,18 @@ pub fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
 }
 
 /// Label on the left, value on the right.
+/// Rows of figures closer together than controls, for a long column of them.
+pub fn compact(ui: &mut Ui) {
+    let s = ui.spacing_mut();
+    s.interact_size.y = 20.0;
+    s.item_spacing.y = 4.0;
+}
+
 pub fn kv(ui: &mut Ui, label: &str, value: RichText) {
     let p = pal(ui);
     ui.horizontal(|ui| {
-        ui.set_min_height(24.0);
+        // a column with a smaller row height (`compact`) gets tighter rows
+        ui.set_min_height(ui.spacing().interact_size.y.min(24.0));
         ui.label(rt(label, 13.0, p.ink2));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.add(egui::Label::new(value).truncate());

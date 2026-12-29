@@ -471,6 +471,7 @@ fn dashboard(ui: &mut Ui, sim: &Sim, st: &mut State) {
     let (mut proxy_page, mut all_clients) = (false, false);
     let (mut drive_page, mut log_page) = (false, false);
     let mut left = |ui: &mut Ui, settings: &mut bool, speed_test: &mut bool, proxy_page: &mut bool| {
+        compact(ui);
         ui.add_space(14.0);
         // without any word on how devices are connected, the ports are unknown: draw none
         let sockets = snap.and_then(|s| s.hw.as_ref()).and_then(|h| h.ports.as_ref().ok()).filter(|p| !p.is_empty());
