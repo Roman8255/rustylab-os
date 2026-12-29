@@ -481,7 +481,9 @@ fn dashboard(ui: &mut Ui, sim: &Sim, st: &mut State) {
                 (1..=known).map(|n| list.iter().any(|c| c.link == format!("LAN{n}"))).collect()
             }
         };
-        super::overview::chassis(ui, t, &ports);
+        let radios = snap.and_then(|s| s.hw.as_ref()).and_then(|h| h.radios.as_ref().ok());
+        let points = radios.map_or(0, |all| all.iter().flat_map(|r| &r.networks).filter(|n| n.mode == "ap").count());
+        super::overview::chassis(ui, t, &ports, points);
         ui.vertical_centered(|ui| {
             ui.label(raw(s.model.clone().unwrap_or_else(|| crate::i18n::tr("Router")), 12.0, p.ink3));
         });
@@ -491,8 +493,6 @@ fn dashboard(ui: &mut Ui, sim: &Sim, st: &mut State) {
             if let Some(all) = sockets {
                 stats.push((format!("{}/{}", ports.iter().filter(|on| **on).count(), all.len()), "ports"));
             }
-            let radios = snap.and_then(|s| s.hw.as_ref()).and_then(|h| h.radios.as_ref().ok());
-            let points = radios.map_or(0, |all| all.iter().flat_map(|r| &r.networks).filter(|n| n.mode == "ap").count());
             if points > 0 {
                 stats.push((points.to_string(), "AP"));
             }
