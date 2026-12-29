@@ -247,6 +247,7 @@ fn change(sh: &Shared, body: &Value) -> Result<(), String> {
         "off" => {
             s.enabled = false;
             save(h, &s)?;
+            lock(&kept.job).wanted = false;
             if h.root.join(HOSTS).exists() {
                 std::fs::remove_file(h.root.join(HOSTS)).map_err(|_| "The list of blocked names cannot be removed.")?;
                 reread(h)?;
@@ -378,6 +379,10 @@ mod tests {
         assert!(read().contains(":: ads0.example.com"));
         assert_eq!(view(&sh)["error"], "What was downloaded is not a list of names.");
 
+        // on and off again before the watcher came round
+        change(&sh, &json!({"action": "on", "list": "stevenblack"})).unwrap();
+        change(&sh, &json!({"action": "off"})).unwrap();
+        assert_eq!(view(&sh)["running"], false);
         change(&sh, &json!({"action": "off"})).unwrap();
         tick(&sh);
         assert!(!hosts.exists() && view(&sh)["count"].is_null());
