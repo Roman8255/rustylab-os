@@ -879,10 +879,6 @@ impl App {
             focus_ring(ui, rect.shrink(1.0), f32::from(theme::r::SM), &resp);
             resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
         };
-        if row(ui, "rail_toggle", Icon::Menu, if open { "Collapse menu" } else { "Expand menu" }, false, None, y) {
-            st.rail_open = !st.rail_open;
-        }
-        y += 42.0;
         for (i, m) in Module::ALL.iter().enumerate() {
             if *m == Module::Settings { continue; }
             if i == 6 {
@@ -899,8 +895,12 @@ impl App {
             y += 38.0;
         }
         let on = st.module == Module::Settings;
-        if row(ui, "settings_btn", Icon::Gear, "Gateway settings", on, None, r.bottom() - 46.0) {
+        if row(ui, "settings_btn", Icon::Gear, "Gateway settings", on, None, r.bottom() - 84.0) {
             st.module = Module::Settings;
+        }
+        // at the very bottom: at the top it was hit instead of the first page
+        if row(ui, "rail_toggle", Icon::Menu, if open { "Collapse menu" } else { "Expand menu" }, false, None, r.bottom() - 46.0) {
+            st.rail_open = !st.rail_open;
         }
     }
 
