@@ -191,6 +191,7 @@ fn right(ui: &mut Ui, sim: &mut Sim, st: &mut State) {
         signals: on_band,
         wireless: sim.devices.iter().filter(|d| d.band != Band::Wired).count(),
         band: if st.ov_band == 0 { "5G".into() } else { "2.4G".into() },
+        missing: None,
     };
     let zones = view::Zones {
         metrics: vec![("Internal zone", "15".into(), false), ("IoT zone", "11".into(), true), ("Conntrack", "2,124".into(), false)],

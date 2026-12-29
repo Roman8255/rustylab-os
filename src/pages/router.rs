@@ -829,12 +829,13 @@ fn wireless_area(ui: &mut Ui, more: &super::overview_cards::Extra, snap: Option<
         let chosen = if bands.len() > 1 { band.checked_sub(1).and_then(|i| bands.get(i).copied()) } else { None };
         let stations = |of: Option<&str>| access.iter().filter(|(r, _)| of.is_none() || r.band == of).filter_map(|(_, n)| n.stations.as_ref().ok()).flatten().collect::<Vec<_>>();
         let on_band = stations(chosen);
+        let missing = access.iter().filter(|(r, _)| chosen.is_none() || r.band == chosen).find_map(|(_, n)| n.stations.as_ref().err().copied());
         let signals: Vec<(String, i32)> = on_band.iter().filter_map(|s| {
             let known = clients.iter().find(|c| c.mac.eq_ignore_ascii_case(&s.mac) && !c.name.is_empty());
             Some((known.map_or_else(|| s.mac.clone(), |c| c.name.clone()), s.signal?))
         }).collect();
         let shown_band = chosen.or_else(|| (bands.len() == 1).then(|| bands[0])).unwrap_or("Wi-Fi");
-        let wifi = view::Wifi { on_band: on_band.len(), wireless: stations(None).len(), signals, band: shown_band.to_string() };
+        let wifi = view::Wifi { on_band: on_band.len(), wireless: stations(None).len(), signals, band: shown_band.to_string(), missing };
         let mut open_radios = false;
         view::halves(ui, |ui| {
             open_radios = view::experience(ui, &wifi, band, &labels);

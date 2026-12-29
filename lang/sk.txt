@@ -1880,6 +1880,7 @@ Lease ended => Prenájom skončil
 New address => Nová adresa
 Measured for {} => Namerané: {}
 All events => Všetky udalosti
+No device is connected to {} right now. => Na {} práve nie je pripojené žiadne zariadenie.
 # --- Ad blocker ---
 Ad blocker => Blokovanie reklám
 Blocking => Blokovanie
