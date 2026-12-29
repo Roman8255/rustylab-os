@@ -17,7 +17,7 @@ pub const PAGES: [(&str, &[&str]); 13] = [
     ("docker", &["main"]),
     ("drive", &["usage", "files", "wake", "smart", "samba"]),
     ("console", &["main"]),
-    ("settings", &["main", "firewall", "wan", "lan", "dns", "portforward", "ddns", "vpn", "sqm", "crontab", "ai", "system"]),
+    ("settings", &["main", "firewall", "wan", "lan", "dns", "portforward", "ddns", "vpn", "sqm", "crontab", "ai", "system", "setup"]),
 ];
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

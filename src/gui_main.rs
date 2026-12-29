@@ -55,7 +55,7 @@ impl Module {
             Module::Drive => &["Overview & space", "File manager", "Sleep & wake", "SMART health", "Network shares"],
             Module::Console => &["Console"],
             // the further ones are in the page's own side list, the top bar shows one
-            Module::Settings => &["Gateway settings", "Firewall", "Broadband WAN", "LAN & DHCP", "Custom DNS", "Port forwarding", "Exposure & notifications", "VPN", "SQM traffic shaping", "Scheduled tasks", "AI & API", "System & firmware"],
+            Module::Settings => &["Gateway settings", "Firewall", "Broadband WAN", "LAN & DHCP", "Custom DNS", "Port forwarding", "Exposure & notifications", "VPN", "SQM traffic shaping", "Scheduled tasks", "AI & API", "System & firmware", "Easy setup"],
         }
     }
     pub fn icon(self) -> Icon {
@@ -993,6 +993,7 @@ impl eframe::App for App {
         self.overlays(ctx);
         pages::control::overlays(ctx, &mut self.sim, &mut self.st);
         if !sample {
+            pages::settings_net::follow_setup(ctx, &mut self.st);
             pages::safety::dialog(ctx, &mut self.st);
         }
         #[cfg(target_arch = "wasm32")]

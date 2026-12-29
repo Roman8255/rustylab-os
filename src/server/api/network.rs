@@ -18,7 +18,7 @@ const MAX_NETWORKS: usize = 32;
 
 #[derive(Default)]
 pub(super) struct State {
-    interfaces: Cache<Value>,
+    pub(super) interfaces: Cache<Value>,
     ports: Cache<Value>,
     /// Byte counters of the reading before, for the speed of each port.
     counted: Mutex<Option<(Instant, HashMap<String, Counters>)>>,

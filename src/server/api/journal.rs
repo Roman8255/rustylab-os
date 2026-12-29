@@ -87,6 +87,7 @@ fn told(path: &str, body: &Value) -> Option<(&'static str, &'static str)> {
         "/api/tokens" if word("action") == "revoke" => ("warn", "API token revoked"),
         "/api/tokens" if word("action") == "create" => ("notice", "API token created"),
         "/api/tokens" => ("notice", "MCP access switched"),
+        "/api/setup" => ("warn", "Router setup changed"),
         "/api/safety/keep" => ("notice", "Network change kept"),
         "/api/safety/revert" => ("warn", "Network change reverted"),
         "/api/traffic" | "/api/speedtest" | "/api/safety/dismiss" | "/api/updates" => return None,
