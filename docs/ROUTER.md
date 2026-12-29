@@ -73,6 +73,22 @@ After a change by hand: `/etc/init.d/rustylab-agent reload`. A reload restarts t
 that matters to it changed; a running packet capture would be lost by a restart. An internet line that drops and comes back
 does not restart it. Messages: `logread -e rustylab`.
 
+## Ad blocker
+
+**Gateway settings → Custom DNS → Ad blocker** blocks ad and tracker names for every device that asks the
+router for them. It needs no further package: the agent downloads a public list (StevenBlack or AdAway), writes
+it to `/tmp/hosts/rustylab-adblock` and tells dnsmasq to read it. No setting of OpenWrt is changed; turning it
+off removes the file. The list is downloaded again once a day and after a restart, and only your choice and
+allowed names are kept in `/etc/rustylab/adblock.json`.
+
+Not covered:
+
+- devices with their own DNS server, private DNS or DNS over HTTPS
+- ads that come from the same name as the content (most video sites)
+- a router where Nikki takes over DNS: the page says so
+
+A large list takes memory on the router (tens of MB). On a small one choose AdAway.
+
 ## Upgrade
 
 Install the newer file the same way. Settings and password stay. With the console, give both files in one
