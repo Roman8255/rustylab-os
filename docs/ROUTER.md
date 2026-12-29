@@ -25,7 +25,7 @@ It is optional, about 1.8 MB, and needs the agent of exactly the same version.
 From a computer with this repository (picks the fitting package; over SSH):
 
 ```sh
-scripts/package-openwrt.sh all                                 # or put the files of a release into dist/
+scripts/build-package.sh                                       # or put the files of a release into dist/
 scripts/deploy-router.sh root@192.168.1.1 'choose-a-password'
 ```
 
@@ -87,6 +87,22 @@ into your home network (for example WireGuard on the router). Do not forward por
 After a change by hand: `/etc/init.d/rustylab-agent reload`. A reload restarts the agent only when something
 that matters to it changed; a running packet capture would be lost by a restart. An internet line that drops and comes back
 does not restart it. Messages: `logread -e rustylab`.
+
+## Ad blocker
+
+It is off until you turn it on. **Gateway settings → Ad blocker** (or search "ads" with Cmd/Ctrl+K) blocks ad and tracker names for every device that asks the
+router for them. It needs no further package: the agent downloads a public list (StevenBlack or AdAway), writes
+it to `/tmp/hosts/rustylab-adblock` and tells dnsmasq to read it. No setting of OpenWrt is changed; turning it
+off removes the file. The list is downloaded again once a day and after a restart, and only your choice and
+allowed names are kept in `/etc/rustylab/adblock.json`.
+
+Not covered:
+
+- devices with their own DNS server, private DNS or DNS over HTTPS
+- ads that come from the same name as the content (most video sites)
+- a router where Nikki takes over DNS: the page says so
+
+A large list takes memory on the router (tens of MB). On a small one choose AdAway.
 
 ## Upgrade
 

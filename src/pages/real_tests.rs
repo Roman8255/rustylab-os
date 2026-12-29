@@ -592,6 +592,36 @@ fn measurements_are_shown_where_they_are_known() {
     assert!(!router::available(&sim, &st, Module::Timeline), "a history without one reading is none");
 }
 
+/// A coverage scale without a dot says why, each reason once.
+#[test]
+fn an_empty_coverage_scale_says_why() {
+    let nobody = "No device is connected to 5 GHz right now.";
+    let silent = "This router's Wi-Fi does not report signal strength.";
+    let package = "Connected devices and their signal need the package rpcd-mod-iwinfo on the router.";
+    let failed = "The router did not answer this question.";
+    let station = |signal| Station { mac: "02:00:00:00:00:0a".into(), signal, rx_link: None, tx_link: None, rx_bytes: None, tx_bytes: None, rx_mbps: None, tx_mbps: None };
+    let cases = [
+        (vec![Ok(vec![])], Some(nobody)),
+        (vec![Ok(vec![station(None)])], Some(silent)),
+        (vec![Err(Missing::NotInstalled)], Some(package)),
+        (vec![Err(Missing::Failed)], Some(failed)),
+        // one access point that did not answer: nobody can tell that there is no one
+        (vec![Ok(vec![]), Err(Missing::Failed)], Some(failed)),
+        (vec![Ok(vec![station(Some(-50))])], None),
+    ];
+    for (answers, wanted) in cases {
+        let (mut sim, mut st) = measured();
+        let radios = sim.real.as_mut().unwrap().snap.hw.as_mut().unwrap().radios.as_mut().unwrap();
+        let like = radios[0].networks[0].clone();
+        radios[0].networks = answers.into_iter().map(|stations| WifiNetwork { stations, ..like.clone() }).collect();
+        let shown = page(&mut sim, &mut st, Module::Overview, 0).shown();
+        for reason in [nobody, silent, package, failed] {
+            let times = shown.lines().filter(|l| l.trim() == reason).count();
+            assert_eq!(times, usize::from(wanted == Some(reason)), "'{reason}' in: {shown}");
+        }
+    }
+}
+
 /// The access point counts what it receives, which is what the device sends.
 #[test]
 fn what_the_access_point_receives_is_the_upload() {
@@ -643,6 +673,27 @@ fn dots_move_only_on_lines_with_a_known_speed() {
     let screen = page(&mut sim, &mut st, Module::Topology, 0);
     assert_eq!(dots(&screen), 0);
     assert!(!screen.shown().contains("31.0 Mbps"), "{}", screen.shown());
+}
+
+/// The drawn router has one antenna for every network it sends out, none for one it joins.
+#[test]
+fn the_router_has_an_antenna_per_access_point() {
+    fn count(s: &Shape) -> usize {
+        match s {
+            Shape::Rect(r) if r.fill == super::overview::ANTENNA => 1,
+            Shape::Vec(v) => v.iter().map(count).sum(),
+            _ => 0,
+        }
+    }
+    for modes in [vec![], vec!["sta"], vec!["ap"], vec!["ap", "ap", "sta"]] {
+        let (mut sim, mut st) = measured();
+        let radios = sim.real.as_mut().unwrap().snap.hw.as_mut().unwrap().radios.as_mut().unwrap();
+        let like = radios[0].networks[0].clone();
+        radios[0].networks = modes.iter().map(|mode| WifiNetwork { mode: mode.to_string(), ..like.clone() }).collect();
+        let screen = page(&mut sim, &mut st, Module::Overview, 0);
+        let drawn: usize = screen.shapes.iter().map(|c| count(&c.shape)).sum();
+        assert_eq!(drawn, modes.iter().filter(|m| **m == "ap").count(), "{modes:?}");
+    }
 }
 
 #[test]

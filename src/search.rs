@@ -54,6 +54,24 @@ pub const SETTINGS: &[(&str, &str, &str, usize)] = &[
     ("Data source", "About", "sample simulated", 5),
 ];
 
+/// (section of the settings, extra words). Every section is found by its name without a line
+/// here; the words are what else people type for it.
+const SECTION_WORDS: &[(usize, &str)] = &[
+    (1, "firewall zones rules"),
+    (2, "internet pppoe isp uplink"),
+    (3, "addresses leases reservation static ip"),
+    (4, "local names rewrites queries log upstream resolver"),
+    (5, "open port nat upnp redirect"),
+    (6, "upnp telegram webhook alerts"),
+    (7, "wireguard remote access"),
+    (8, "bufferbloat qos limit speed cake"),
+    (9, "cron schedule jobs"),
+    (10, "assistant mcp"),
+    (11, "packages update services logs restart backup"),
+    (crate::pages::settings_net::ADBLOCK, "adblock ads advert tracker block dns reklama reklamy reklam werbung"),
+    (13, "wizard router access point bridge wifi ssid dhcp sprievodca bod assistent einrichtung"),
+];
+
 impl Item {
     /// Title and second text as shown. Names of devices and containers are never translated.
     fn shown(&self) -> (String, String) {
@@ -82,6 +100,13 @@ pub fn items(sim: &Sim, st: &State) -> Vec<Item> {
     let there = |s: &&(&str, &str, &str, usize)| (st.sample || s.3 != 4) && !(st.web && (s.3 == 2 || s.0 == "Show sample data" || s.0 == "Data source"));
     for (t, sec, keys, card) in SETTINGS.iter().filter(there) {
         v.push(Item { group: "Settings", title: (*t).into(), sub: (*sec).into(), keys: (*keys).into(), icon: Icon::Gear, action: Action::Setting(*card) });
+    }
+    for (tab, name) in crate::pages::settings_net::SECTIONS {
+        // the general one is found by its single settings
+        if tab != 0 {
+            let keys = SECTION_WORDS.iter().find(|w| w.0 == tab).map_or("", |w| w.1);
+            v.push(Item { group: "Settings", title: name.into(), sub: "Gateway settings".into(), keys: keys.into(), icon: Icon::Gear, action: Action::Page(Module::Settings, tab) });
+        }
     }
     v.push(Item { group: "Actions", title: "Switch light / dark theme".into(), sub: String::new(), keys: "toggle appearance".into(), icon: Icon::Theme, action: Action::ToggleTheme });
     v.push(Item { group: "Actions", title: "Pause / resume live refresh".into(), sub: String::new(), keys: "realtime".into(), icon: Icon::Pause, action: Action::ToggleLive });
@@ -371,6 +396,17 @@ mod tests {
         assert!(titles("dark").contains(&"Theme".to_string()));
         assert!(titles("eth0").contains(&"WAN device".to_string()));
         assert!(titles("notify docker").contains(&"Container stops unexpectedly".to_string()));
+    }
+
+    #[test]
+    fn every_section_of_the_settings_is_found() {
+        for (tab, name) in crate::pages::settings_net::SECTIONS.into_iter().filter(|s| s.0 != 0) {
+            let found = results(&Sim::new(), &sample(), name);
+            assert!(found.iter().any(|i| i.action == Action::Page(Module::Settings, tab)), "{name}");
+        }
+        for typed in ["adblock", "ads", "reklamy"] {
+            assert!(titles(typed).contains(&"Ad blocker".to_string()), "{typed}");
+        }
     }
 
     #[test]

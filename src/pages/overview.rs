@@ -7,14 +7,36 @@ use crate::widgets::*;
 use crate::{Module, State};
 use egui::{pos2, vec2, Align, Color32, Layout, Rect, Sense, Stroke, Ui};
 
+pub(super) const ANTENNA: Color32 = Color32::from_rgb(0x3a, 0x3e, 0x48);
+
+/// Where the antennas stand, left to right of the middle: one at the right, more spread evenly
+/// from the left end to the right one.
+fn antenna_places(n: usize) -> Vec<f32> {
+    const END: f32 = 100.0;
+    match n {
+        0 => Vec::new(),
+        1 => vec![END],
+        _ => (0..n).map(|i| -END + 2.0 * END * i as f32 / (n - 1) as f32).collect(),
+    }
+}
+
 /// The drawn router. One slot per LAN port; a lit one has something plugged in and blinks.
-pub(super) fn chassis(ui: &mut Ui, t: f64, lit: &[bool]) {
+/// One antenna per Wi-Fi network the router sends out.
+pub(super) fn chassis(ui: &mut Ui, t: f64, lit: &[bool], antennas: usize) {
     let p = pal(ui);
     let w = ui.available_width();
-    let (r, _) = ui.allocate_exact_size(vec2(w, 150.0), Sense::hover());
-    let c = r.center();
+    // the antennas need room above the case
+    let above = if antennas > 0 { 24.0 } else { 0.0 };
+    let (r, _) = ui.allocate_exact_size(vec2(w, 150.0 + above), Sense::hover());
+    let c = r.center() + vec2(0.0, above / 2.0);
     let body = Rect::from_center_size(pos2(c.x, c.y - 4.0), vec2(250.0, 84.0));
     let pt = ui.painter();
+    // behind the case, so their feet are covered by it
+    for x in antenna_places(antennas) {
+        let rod = Rect::from_min_max(pos2(c.x + x - 3.0, body.top() - 44.0), pos2(c.x + x + 3.0, body.top() + 8.0));
+        pt.rect_filled(rod, 3.0, ANTENNA);
+        pt.rect_filled(Rect::from_min_max(pos2(rod.left() - 2.0, body.top() - 6.0), pos2(rod.right() + 2.0, body.top() + 8.0)), 2.0, Color32::from_rgb(0x4a, 0x4f, 0x5a));
+    }
     // soft shadow
     pt.rect_filled(body.translate(vec2(0.0, 12.0)).shrink2(vec2(8.0, 0.0)), 18.0, Color32::from_black_alpha(if ui.visuals().dark_mode { 70 } else { 22 }));
     pt.rect_filled(body, 12.0, Color32::from_rgb(0x1b, 0x1d, 0x22));
@@ -62,7 +84,7 @@ fn left(ui: &mut Ui, sim: &mut Sim, st: &mut State, extra: &Extra) {
     let p = pal(ui);
     let t = sim.time;
     ui.add_space(14.0);
-    chassis(ui, sim.time, &[true; 6]);
+    chassis(ui, sim.time, &[true; 6], 2);
     ui.vertical_centered(|ui| {
         match &sim.real {
             Some(r) => muted(ui, &format!("{} · up {}d {}h", r.snap.hostname, r.snap.uptime_s / 86400, (r.snap.uptime_s / 3600) % 24)),
@@ -191,6 +213,7 @@ fn right(ui: &mut Ui, sim: &mut Sim, st: &mut State) {
         signals: on_band,
         wireless: sim.devices.iter().filter(|d| d.band != Band::Wired).count(),
         band: if st.ov_band == 0 { "5G".into() } else { "2.4G".into() },
+        missing: None,
     };
     let zones = view::Zones {
         metrics: vec![("Internal zone", "15".into(), false), ("IoT zone", "11".into(), true), ("Conntrack", "2,124".into(), false)],
@@ -275,4 +298,20 @@ pub fn show(ui: &mut Ui, sim: &mut Sim, st: &mut State) {
             });
         });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::antenna_places;
+
+    #[test]
+    fn antennas_stand_right_then_at_both_ends_then_evenly_between() {
+        assert!(antenna_places(0).is_empty());
+        assert_eq!(antenna_places(1), [100.0]);
+        assert_eq!(antenna_places(2), [-100.0, 100.0]);
+        assert_eq!(antenna_places(3), [-100.0, 0.0, 100.0]);
+        let four = antenna_places(4);
+        assert_eq!((four[0], four[3]), (-100.0, 100.0));
+        assert!(four.windows(2).all(|w| (w[1] - w[0] - 200.0 / 3.0).abs() < 0.01), "{four:?}");
+    }
 }

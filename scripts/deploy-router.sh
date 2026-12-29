@@ -8,5 +8,5 @@
 HOST="${1:?router, e.g. root@192.168.1.1}"
 PASS="${2:-}"
 FILE="${3:-dist}"
-[ -e "$FILE" ] || { echo "No $FILE yet. Build it first: scripts/package-openwrt.sh" >&2; exit 1; }
+[ -e "$FILE" ] || { echo "No $FILE yet. Build it first: scripts/build-package.sh" >&2; exit 1; }
 exec "$ROOT/deploy/openwrt/install.sh" "$HOST" "$FILE" "$PASS"

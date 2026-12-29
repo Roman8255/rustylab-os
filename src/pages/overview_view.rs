@@ -3,6 +3,7 @@
 
 use crate::i18n::{tr, trf};
 use crate::icons::{self, Icon, Kind};
+use crate::openwrt::Missing;
 use crate::sim::fmt_rate;
 use crate::theme::pal;
 use crate::widgets::*;
@@ -72,6 +73,8 @@ pub(super) struct Wifi {
     pub on_band: usize,
     pub wireless: usize,
     pub band: String,
+    /// Why the list of connected devices of an access point on the chosen band is missing.
+    pub missing: Option<Missing>,
 }
 
 /// Counts, the bar and the line under it. True: open the radios.
@@ -125,9 +128,6 @@ pub(super) fn experience(ui: &mut Ui, wifi: &Wifi, sel: &mut usize, bands: &[&st
             }
         });
     });
-    if total == 0 && wifi.on_band > 0 {
-        muted(ui, "This router's Wi-Fi does not report signal strength.");
-    }
     radios
 }
 
@@ -251,7 +251,21 @@ pub(super) fn coverage(ui: &mut Ui, wifi: &Wifi, floor_plan: bool) -> bool {
     });
     ui.add_space(6.0);
     ruler(ui, &wifi.signals);
+    if wifi.signals.is_empty() {
+        muted(ui, &no_signals(wifi));
+    }
     open
+}
+
+/// Why there is not a single dot on the scale.
+fn no_signals(wifi: &Wifi) -> String {
+    if wifi.on_band > 0 {
+        tr("This router's Wi-Fi does not report signal strength.")
+    } else if let Some(m) = wifi.missing {
+        tr(super::router_hw::why(m, super::router_hw::NEEDS_IWINFO))
+    } else {
+        trf("No device is connected to {} right now.", &[&wifi.band])
+    }
 }
 
 /// Signal strengths on one scale from -90 to -30 dBm; dots close to each other are staggered.
