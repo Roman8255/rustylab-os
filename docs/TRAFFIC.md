@@ -133,6 +133,11 @@ the pcap download and that stopping leaves no process.
   `ip -6 addr`, ubus: `network.interface.lan status`) or a neighbor-discovery message from
   that network was captured. A pcap file has only the latter.
 * No TLS decryption (only the server name from the handshake is visible).
+* QUIC: only the client's Initial packets are decrypted (their keys follow from the packet,
+  RFC 9001), for QUIC version 1. That gives the server name and the ClientHello; version 2,
+  Encrypted Client Hello and everything after the handshake stay unreadable. A ClientHello
+  split over several packets gives the name to the connection and to the packet that completed
+  it, not to the earlier rows.
 * The packet list decodes each packet on its own: a header split over several packets is not
   decoded there. Only the server name and "Follow stream" put segments together.
 * Only traffic that crosses the router's LAN bridge is seen; device-to-device traffic

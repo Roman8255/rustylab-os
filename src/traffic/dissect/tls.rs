@@ -171,7 +171,7 @@ impl Parser<'_> {
         Some(())
     }
 
-    fn tls_handshake(&mut self, mut pos: usize, end: usize) -> Option<()> {
+    pub(super) fn tls_handshake(&mut self, mut pos: usize, end: usize) -> Option<()> {
         for _ in 0..8 {
             if pos >= end {
                 break;
@@ -236,7 +236,7 @@ impl Parser<'_> {
         let compression = ciphers + 2 + cipher_bytes;
         let extensions = compression + 1 + usize::from(self.u8(compression)?);
         let end = extensions + 2 + usize::from(self.u16(extensions)?);
-        let mut hello = ja4::Hello { version: legacy, ciphers: offered, ..Default::default() };
+        let mut hello = ja4::Hello { version: legacy, ciphers: offered, quic: self.over_quic, ..Default::default() };
         let mut pos = extensions + 2;
         while pos < end && hello.extensions.len() < 64 {
             let (Some(ext), Some(size)) = (self.u16(pos), self.u16(pos + 2).map(usize::from)) else { break };
