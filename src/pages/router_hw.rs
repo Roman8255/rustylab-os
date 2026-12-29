@@ -9,6 +9,8 @@ pub fn show(ui: &mut Ui, sim: &Sim, st: &mut State, tab: usize) {
     super::hardware::without_agent(ui, sim, st, tab);
 }
 
+pub const NEEDS_IWINFO: &str = "Connected devices and their signal need the package rpcd-mod-iwinfo on the router.";
+
 /// What to tell when a part could not be read.
 pub fn why(m: Missing, not_installed: &'static str) -> &'static str {
     match m {

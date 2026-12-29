@@ -1880,3 +1880,4 @@ Lease ended => Pronájem skončil
 New address => Nová adresa
 Measured for {} => Naměřeno: {}
 All events => Všechny události
+No device is connected to {} right now. => K {} právě není připojené žádné zařízení.

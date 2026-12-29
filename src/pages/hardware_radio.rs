@@ -18,7 +18,6 @@ use serde_json::Value;
 
 /// Below this a client is weak.
 const WEAK: i32 = -65;
-const NEEDS_IWINFO: &str = "Connected devices and their signal need the package rpcd-mod-iwinfo on the router.";
 
 #[derive(Default)]
 struct Radio {
@@ -314,7 +313,7 @@ fn notes(ui: &mut Ui, radios: &[Radio]) {
                 said.push(format!("{}: {}", r.name, tr("This radio is a client of that network.")));
             }
             if let Err(m) = &n.stations {
-                let why = tr(super::super::router_hw::why(*m, NEEDS_IWINFO));
+                let why = tr(super::super::router_hw::why(*m, super::super::router_hw::NEEDS_IWINFO));
                 if !said.contains(&why) {
                     said.push(why);
                 }

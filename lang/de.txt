@@ -1876,3 +1876,4 @@ Lease ended => Lease abgelaufen
 New address => Neue Adresse
 Measured for {} => Gemessen: {}
 All events => Alle Ereignisse
+No device is connected to {} right now. => An {} ist gerade kein Gerät verbunden.
