@@ -83,6 +83,7 @@ pub(super) fn mini_stats(ui: &mut Ui, items: &[(String, &str)]) {
 fn left(ui: &mut Ui, sim: &mut Sim, st: &mut State, extra: &Extra) {
     let p = pal(ui);
     let t = sim.time;
+    compact(ui);
     ui.add_space(14.0);
     chassis(ui, sim.time, &[true; 6], 2);
     ui.vertical_centered(|ui| {
