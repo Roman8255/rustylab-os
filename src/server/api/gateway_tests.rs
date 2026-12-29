@@ -110,6 +110,9 @@ fn ledger_dns_and_sqm() {
 
     let v = get_json(a, "/api/gateway/dns");
     assert_eq!((v["rewrites"][0]["domain"].as_str(), v["logging"].as_bool(), v["cacheHit"].as_u64()), (Some("*.nas.example"), Some(false), None));
+    // a log left behind by logging that is off says nothing
+    put(&sh, "tmp/dnsmasq-queries.log", "Dec 28 12:00:01 dnsmasq[1]: query[A] example.org from 192.168.1.5\n");
+    assert_eq!(get_json(a, "/api/gateway/dns")["logging"], false);
     assert_eq!(post(a, "/api/gateway/dns", json!({"action": "add", "domain": "x y", "ip": "192.168.1.5"})).0, 400);
     let mut add = json!({"action": "add", "domain": "tv.example", "ip": "192.168.1.9"});
     assert_eq!(post(a, "/api/gateway/dns", add.clone()).0, 400, "no yes, no change");

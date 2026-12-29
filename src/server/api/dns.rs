@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use std::io::{Read, Seek, SeekFrom};
 use std::net::IpAddr;
 
-const LOG: &str = "tmp/dnsmasq-queries.log";
+pub(super) const LOG: &str = "tmp/dnsmasq-queries.log";
 /// The end of the log that is read.
 const TAIL: u64 = 1 << 17;
 const QUERIES: usize = 100;
@@ -137,7 +137,9 @@ fn view(h: &Host) -> Value {
         upstreams = resolv.lines().filter_map(|l| l.strip_prefix("nameserver ")).map(|s| s.trim().to_string()).collect();
     }
     let rewrites: Vec<Value> = names(&secs).into_iter().map(|(domain, ip)| json!({"domain": domain, "ip": ip})).collect();
-    let (logging, (queries, hit)) = match tail(h) {
+    // the file alone says nothing: it stays behind when logging is turned off
+    let on = dnsmasq(&secs).is_some_and(super::adblock_stats::logging);
+    let (logging, (queries, hit)) = match tail(h).filter(|_| on) {
         Some(t) => (true, log(&t)),
         None => (false, (Vec::new(), None)),
     };
