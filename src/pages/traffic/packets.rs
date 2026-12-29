@@ -1,7 +1,7 @@
 //! The "Packets" tab: list, detail tree and hex view.
 use super::{follow, source_bar, txt, Selected, Source, TrafficState, BIG_STORE, ROW_H};
 use crate::i18n::{tr, trf};
-use crate::theme::{pal, Pal};
+use crate::theme::{pal, Pal, CTRL_H};
 use crate::traffic::filter::{narrowed, Filter};
 use crate::traffic::{dns_time, filter_fields};
 use crate::traffic::{Layer, Packet, Proto};
@@ -116,20 +116,12 @@ pub(super) fn packets(ui: &mut Ui, st: &mut State) {
             ui.ctx().request_repaint_after(TYPING_PAUSE);
         }
         t.arrow_keys(ui);
-        ui.add_space(4.0);
+        ui.add_space(8.0);
         counters(ui, t, p);
         ui.add_space(4.0);
-        ui.horizontal_wrapped(|ui| {
-            // fields as tall as the button beside them
+        ui.horizontal(|ui| {
             ui.spacing_mut().interact_size.y = 32.0;
-            ui.add(TextEdit::singleline(&mut t.filter_text).hint_text(tr("Display filter, e.g. dns or port 443")).desired_width((ui.available_width() - 40.0).clamp(220.0, 640.0)).align(egui::Align2::LEFT_CENTER));
-            // a browser chooses itself where a download goes
-            if !web {
-                ui.add(TextEdit::singleline(&mut t.save_path).hint_text(tr("Save to file, e.g. ~/capture.pcap")).desired_width(220.0).align(egui::Align2::LEFT_CENTER));
-            }
-            if button(ui, "Save as .pcap", false).clicked() {
-                t.save_file(false);
-            }
+            ui.add(TextEdit::singleline(&mut t.filter_text).hint_text(tr("Display filter, e.g. dns or port 443")).desired_width(f32::INFINITY).align(egui::Align2::LEFT_CENTER));
         });
         ui.horizontal_wrapped(|ui| {
             for (label, term) in CHIPS {
@@ -147,10 +139,11 @@ pub(super) fn packets(ui: &mut Ui, st: &mut State) {
                 t.jump = true;
             }
             ui.add_space(8.0);
-            ui.spacing_mut().interact_size.y = 32.0;
+            // the field as tall as the buttons beside it
+            ui.spacing_mut().interact_size.y = CTRL_H;
             // a browser chooses itself where a download goes
             if !web {
-                ui.add(TextEdit::singleline(&mut t.save_path).hint_text(tr("Save to file, e.g. ~/capture.pcap")).desired_width(240.0).align(egui::Align2::LEFT_CENTER));
+                ui.add(TextEdit::singleline(&mut t.save_path).hint_text(tr("Save to file, e.g. ~/capture.pcap")).desired_width(280.0).align(egui::Align2::LEFT_CENTER));
             }
             if button(ui, "Save as .pcap", false).clicked() {
                 t.save_file(false);
@@ -212,13 +205,11 @@ fn counters(ui: &mut Ui, t: &TrafficState, p: &'static Pal) {
         items.push(("Not taken in", t.refused.to_string(), p.bad));
     }
     ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
         for (name, value, color) in items {
-            Frame::new().fill(p.surface).stroke(egui::Stroke::new(1.0, p.hairline)).corner_radius(egui::CornerRadius::same(10)).inner_margin(Margin::symmetric(12, 6)).show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(txt(tr(name), 11.5, p.ink3));
-                    ui.label(txt(value, 14.0, color).strong());
-                });
-            });
+            ui.label(txt(tr(name), 11.5, p.ink3));
+            ui.label(txt(value, 14.0, color).strong());
+            ui.add_space(14.0);
         }
     });
 }
@@ -315,8 +306,8 @@ fn table(ui: &mut Ui, t: &mut TrafficState, gone: usize, height: f32, p: &'stati
     row_texts(ui, head, h, 12.0);
     hline(ui);
     if t.shown.is_empty() {
-        ui.add_space(10.0);
-        muted(ui, if t.store.packets().is_empty() { "No packets yet." } else { "No packet matches the filter." });
+        let why = if t.store.packets().is_empty() { "No packets yet." } else { "No packet matches the filter." };
+        crate::widgets_controls::empty_state(ui, crate::icons::Icon::Traffic, why, None);
         t.at_end = true;
         return;
     }

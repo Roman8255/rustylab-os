@@ -8,7 +8,7 @@ mod stats;
 use super::body;
 use crate::i18n::{tr, trf};
 use crate::sim::Sim;
-use crate::theme::pal;
+use crate::theme::{pal, CTRL_H};
 use crate::traffic::capture::Preset;
 use crate::traffic::filter::Filter;
 use crate::traffic::flows::{self, DeviceActivity, Limits, Store};
@@ -709,61 +709,76 @@ pub fn show(ui: &mut Ui, sim: &mut Sim, st: &mut State, mut tab: usize) {
     }
 }
 
+/// One card for where the packets come from and how they are taken.
 fn source_bar(ui: &mut Ui, st: &mut State) {
-    let p = pal(ui);
     let router_url = default_agent_url(&st.ow_url);
     let (live, sample, web) = (st.live, st.sample, st.web);
     let t = &mut st.traffic;
-    ui.horizontal_wrapped(|ui| {
-        let all = [(Source::Sample, "Sample"), (Source::Agent, "Router agent"), (Source::File, "pcap file")];
-        let offered: Vec<_> = all.iter().filter(|(s, _)| *s != if sample { Source::Agent } else { Source::Sample }).collect();
-        let labels: Vec<&str> = offered.iter().map(|x| x.1).collect();
-        let mut sel = offered.iter().position(|x| x.0 == t.source).unwrap_or(0);
-        if seg(ui, &mut sel, &labels, false) {
-            if let Some(x) = offered.get(sel) {
-                t.set_source(x.0);
+    card(ui, |ui| {
+        let p = pal(ui);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().interact_size.y = CTRL_H;
+            let all = [(Source::Sample, "Sample"), (Source::Agent, "Router agent"), (Source::File, "pcap file")];
+            let offered: Vec<_> = all.iter().filter(|(s, _)| *s != if sample { Source::Agent } else { Source::Sample }).collect();
+            let labels: Vec<&str> = offered.iter().map(|x| x.1).collect();
+            let mut sel = offered.iter().position(|x| x.0 == t.source).unwrap_or(0);
+            if seg(ui, &mut sel, &labels, false) {
+                if let Some(x) = offered.get(sel) {
+                    t.set_source(x.0);
+                }
             }
-        }
-        if t.source == Source::Sample {
-            badge(ui, "Sample data", p.warn, p.warn_soft);
-        }
-        if !live {
-            badge(ui, "Paused", p.warn, p.warn_soft);
-        }
-        if t.source != Source::Agent && button(ui, "Clear", false).clicked() {
-            t.reset();
+            ui.add_space(8.0);
             if t.source == Source::Sample {
-                // continue from now, do not bring the backlog back
-                t.sample_until = Some(u64::MAX);
+                badge(ui, "Sample data", p.warn, p.warn_soft);
             }
-            t.note = None;
+            if !live {
+                badge(ui, "Paused", p.warn, p.warn_soft);
+            }
+            if t.source == Source::Agent {
+                agent_status(ui, t);
+            } else if button(ui, "Clear", false).clicked() {
+                let sample = t.source == Source::Sample;
+                t.reset();
+                if sample {
+                    // continue from now, do not bring the backlog back
+                    t.sample_until = Some(u64::MAX);
+                }
+                t.note = None;
+            }
+        });
+        ui.add_space(6.0);
+        match t.source {
+            Source::Sample => {
+                muted(ui, "Invented traffic of the sample home. Nothing here comes from your network.");
+                keep_bar(ui, t);
+            }
+            Source::Agent => agent_bar(ui, t, &router_url, web),
+            Source::File => {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().interact_size.y = CTRL_H;
+                    file_row(ui, t, web);
+                });
+            }
         }
     });
-    ui.add_space(6.0);
-    if t.source != Source::File {
-        keep_bar(ui, t);
-    }
-    match t.source {
-        Source::Sample => muted(ui, "Invented traffic of the sample home. Nothing here comes from your network."),
-        Source::Agent => agent_bar(ui, t, &router_url, web),
-        Source::File if web => {
-            ui.horizontal_wrapped(|ui| {
-                if button(ui, "Choose a .pcap file", true).clicked() {
-                    choose_file(ui, t);
-                }
-                muted(ui, "Or drop it anywhere on this page.");
-            });
+}
+
+/// Opening a capture file.
+fn file_row(ui: &mut Ui, t: &mut TrafficState, web: bool) {
+    if web {
+        if button(ui, "Choose a .pcap file", true).clicked() {
+            choose_file(ui, t);
         }
-        Source::File => {
-            #[cfg(not(target_arch = "wasm32"))]
-            ui.horizontal_wrapped(|ui| {
-                let field = ui.add(TextEdit::singleline(&mut t.open_path).hint_text(tr("Path of a .pcap file, or drop it here")).desired_width(360.0).align(egui::Align2::LEFT_CENTER));
-                let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                if button(ui, "Open", true).clicked() || enter {
-                    let path = t.open_path.clone();
-                    t.open_file(&path);
-                }
-            });
+        muted(ui, "Or drop it anywhere on this page.");
+        return;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let field = ui.add(TextEdit::singleline(&mut t.open_path).hint_text(tr("Path of a .pcap file, or drop it here")).desired_width(360.0).align(egui::Align2::LEFT_CENTER));
+        let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        if button(ui, "Open", true).clicked() || enter {
+            let path = t.open_path.clone();
+            t.open_file(&path);
         }
     }
 }
@@ -780,20 +795,48 @@ fn choose_file(ui: &Ui, t: &mut TrafficState) {
     }
 }
 
+/// Whether the agent is there and what it is doing, beside the choice of source.
+fn agent_status(ui: &mut Ui, t: &TrafficState) {
+    let p = pal(ui);
+    let (color, text) = match (&t.link.remote, &t.link.error) {
+        (None, _) => (p.offline, tr("Not connected to the agent.")),
+        (_, Some(e)) => (p.bad, trf("Agent problem: {}", &[&tr(e)])),
+        (_, None) if !t.link.answered => (p.offline, tr("Connecting…")),
+        (_, None) if t.link.running => (p.ok, tr("Capturing on the router")),
+        _ => (p.offline, tr("Connected, capture is stopped")),
+    };
+    dot(ui, color);
+    ui.label(txt(text, 12.5, p.ink2));
+    let value = t.link.preset.value();
+    let narrowed = match t.link.preset {
+        Preset::All => None,
+        Preset::Dns => Some(tr("DNS only")),
+        Preset::Port(_) => Some(trf("port {}", &[&value])),
+        Preset::Ip(_) | Preset::Mac(_) => Some(trf("device {}", &[&value])),
+    };
+    if let Some(text) = narrowed.filter(|_| t.link.answered) {
+        badge(ui, &text, p.warn, p.warn_soft);
+    }
+}
+
 fn agent_bar(ui: &mut Ui, t: &mut TrafficState, router_url: &str, web: bool) {
     let p = pal(ui);
-    ui.horizontal_wrapped(|ui| {
-        if !web {
+    if !web {
+        setting(ui, "Router agent", |ui| {
             let mut url = t.url.clone().unwrap_or_else(|| router_url.to_string());
             if ui.add(TextEdit::singleline(&mut url).hint_text(tr("Agent address")).desired_width(210.0).align(egui::Align2::LEFT_CENTER)).changed() {
                 t.url = Some(url.clone());
-        }
+            }
             ui.add(TextEdit::singleline(&mut t.password).password(true).hint_text(tr("Agent password")).desired_width(130.0).align(egui::Align2::LEFT_CENTER));
             if button(ui, "Connect", t.link.remote.is_none()).clicked() {
                 t.reset();
                 t.connect(ui.ctx().clone(), url.trim().to_string());
-        }
-        }
+            }
+        });
+    }
+    preset_bar(ui, t);
+    keep_bar(ui, t);
+    ui.horizontal_wrapped(|ui| {
         let on = t.link.remote.is_some();
         if t.link.running {
             if button(ui, "Stop", false).clicked() {
@@ -806,28 +849,8 @@ fn agent_bar(ui: &mut Ui, t: &mut TrafficState, router_url: &str, web: bool) {
             t.command(RemoteCmd::Clear);
             t.reset();
         }
-    });
-    preset_bar(ui, t);
-    ui.horizontal_wrapped(|ui| {
-        let (color, text) = match (&t.link.remote, &t.link.error) {
-            (None, _) => (p.offline, tr("Not connected to the agent.")),
-            (_, Some(e)) => (p.bad, trf("Agent problem: {}", &[&tr(e)])),
-            (_, None) if !t.link.answered => (p.offline, tr("Connecting…")),
-            (_, None) if t.link.running => (p.ok, tr("Capturing on the router")),
-            _ => (p.offline, tr("Connected, capture is stopped")),
-        };
-        dot(ui, color);
-        ui.label(txt(text, 12.5, p.ink2));
-        let value = t.link.preset.value();
-        let narrowed = match t.link.preset {
-            Preset::All => None,
-            Preset::Dns => Some(tr("DNS only")),
-            Preset::Port(_) => Some(trf("port {}", &[&value])),
-            Preset::Ip(_) | Preset::Mac(_) => Some(trf("device {}", &[&value])),
-        };
-        if let Some(text) = narrowed.filter(|_| t.link.answered) {
-            badge(ui, &text, p.warn, p.warn_soft);
-        }
+        ui.add_space(8.0);
+        muted(ui, "Captures contain other people's traffic. Tell the people who use your network.");
     });
     if let Some(e) = &t.link.refused {
         ui.label(txt(tr(e), 12.5, p.bad));
@@ -838,16 +861,29 @@ fn agent_bar(ui: &mut Ui, t: &mut TrafficState, router_url: &str, web: bool) {
     if t.lost > 0 {
         ui.label(txt(trf("Packets missing because the buffer was full: {}", &[&t.lost.to_string()]), 12.5, p.warn));
     }
-    muted(ui, "Captures contain other people's traffic. Tell the people who use your network.");
+}
+
+/// Width of the names in front of the capture settings, so that the controls stand in one column.
+const NAME_W: f32 = 140.0;
+
+/// One capture setting: its name and the controls, which go on a further line when the window
+/// is narrow.
+fn setting(ui: &mut Ui, name: &str, add: impl FnOnce(&mut Ui)) {
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().interact_size.y = CTRL_H;
+        ui.allocate_ui_with_layout(vec2(NAME_W, CTRL_H), Layout::left_to_right(Align::Center), |ui| {
+            ui.set_min_size(vec2(NAME_W, CTRL_H));
+            let p = pal(ui);
+            ui.add(egui::Label::new(rt(name, 12.5, p.ink2)).truncate());
+        });
+        add(ui);
+    });
 }
 
 /// "When to drop old packets": a choice and its number.
 fn keep_bar(ui: &mut Ui, t: &mut TrafficState) {
     let p = pal(ui);
-    ui.horizontal_wrapped(|ui| {
-        // the label level with the choice beside it
-        ui.spacing_mut().interact_size.y = 34.0;
-        ui.label(txt(tr("Drop old packets"), 12.5, p.ink2));
+    setting(ui, "Drop old packets", |ui| {
         let before = t.keep_kind;
         seg(ui, &mut t.keep_kind, &KEEP.map(|k| k.1), false);
         if t.keep_kind != before {
@@ -877,17 +913,19 @@ fn keep_bar(ui: &mut Ui, t: &mut TrafficState) {
 
 fn preset_bar(ui: &mut Ui, t: &mut TrafficState) {
     ui.add_enabled_ui(!t.link.running, |ui| {
-        ui.horizontal_wrapped(|ui| {
-            let labels = PRESETS.map(|p| p.1);
-            seg(ui, &mut t.preset_kind, &labels, false);
+        setting(ui, "What to capture", |ui| {
+            seg(ui, &mut t.preset_kind, &PRESETS.map(|p| p.1), false);
+            let hint = match PRESETS.get(t.preset_kind).map(|p| p.0) {
+                Some("device") => Some("IP or MAC address"),
+                Some("port") => Some("Port number"),
+                _ => None,
+            };
+            if let Some(hint) = hint {
+                ui.add(TextEdit::singleline(&mut t.preset_value).hint_text(tr(hint)).char_limit(45).desired_width(190.0).align(egui::Align2::LEFT_CENTER));
+            }
+            ui.add_space(8.0);
             muted(ui, "Stop after");
             seg(ui, &mut t.capture_time, &CAPTURE_TIMES.map(|c| c.1), false);
-            let hint = match PRESETS.get(t.preset_kind).map(|p| p.0) {
-                Some("device") => "IP or MAC address",
-                Some("port") => "Port number",
-                _ => return,
-            };
-            ui.add(TextEdit::singleline(&mut t.preset_value).hint_text(tr(hint)).char_limit(45).desired_width(190.0).align(egui::Align2::LEFT_CENTER));
         });
     });
 }
