@@ -20,6 +20,9 @@ fn antenna_places(n: usize) -> Vec<f32> {
     }
 }
 
+/// Size of the drawn router's case before scaling.
+pub(super) const CASE: egui::Vec2 = vec2(250.0, 84.0);
+
 /// The drawn router. One slot per LAN port; a lit one has something plugged in and blinks.
 /// One antenna per Wi-Fi network the router sends out.
 pub(super) fn chassis(ui: &mut Ui, t: f64, lit: &[bool], antennas: usize) {
@@ -28,38 +31,58 @@ pub(super) fn chassis(ui: &mut Ui, t: f64, lit: &[bool], antennas: usize) {
     // the antennas need room above the case
     let above = if antennas > 0 { 24.0 } else { 0.0 };
     let (r, _) = ui.allocate_exact_size(vec2(w, 150.0 + above), Sense::hover());
-    let c = r.center() + vec2(0.0, above / 2.0);
-    let body = Rect::from_center_size(pos2(c.x, c.y - 4.0), vec2(250.0, 84.0));
-    let pt = ui.painter();
+    let at = r.center() + vec2(0.0, above / 2.0 - 4.0);
+    let slots = router_art(ui.painter(), at, 1.0, lit, antennas, Some(t), ui.visuals().dark_mode, 1.0);
+    // cables
+    let n = lit.len();
+    for (i, (on, from)) in lit.iter().zip(slots).enumerate() {
+        if *on {
+            let to = pos2(from.x + (i as f32 - (n as f32 - 1.0) / 2.0) * 3.0, r.bottom() - 14.0);
+            ui.painter().line_segment([from, to], Stroke::new(1.4, p.ink3.gamma_multiply(0.5)));
+        }
+    }
+}
+
+/// The router itself, the same picture on every page: `at` is the middle of its case, `s` its
+/// size beside the one of the overview. Without a time the port lights do not blink.
+/// Returns the foot of every slot.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn router_art(pt: &egui::Painter, at: egui::Pos2, s: f32, lit: &[bool], antennas: usize, t: Option<f64>, dark: bool, fade: f32) -> Vec<egui::Pos2> {
+    let f = |c: Color32| c.gamma_multiply(fade);
+    let body = Rect::from_center_size(at, CASE * s);
     // behind the case, so their feet are covered by it
     for x in antenna_places(antennas) {
-        let rod = Rect::from_min_max(pos2(c.x + x - 3.0, body.top() - 44.0), pos2(c.x + x + 3.0, body.top() + 8.0));
-        pt.rect_filled(rod, 3.0, ANTENNA);
-        pt.rect_filled(Rect::from_min_max(pos2(rod.left() - 2.0, body.top() - 6.0), pos2(rod.right() + 2.0, body.top() + 8.0)), 2.0, Color32::from_rgb(0x4a, 0x4f, 0x5a));
+        let x = at.x + x * s;
+        let rod = Rect::from_min_max(pos2(x - 3.0 * s, body.top() - 44.0 * s), pos2(x + 3.0 * s, body.top() + 8.0 * s));
+        pt.rect_filled(rod, 3.0 * s, f(ANTENNA));
+        pt.rect_filled(Rect::from_min_max(pos2(rod.left() - 2.0 * s, body.top() - 6.0 * s), pos2(rod.right() + 2.0 * s, body.top() + 8.0 * s)), 2.0 * s, f(Color32::from_rgb(0x4a, 0x4f, 0x5a)));
     }
     // soft shadow
-    pt.rect_filled(body.translate(vec2(0.0, 12.0)).shrink2(vec2(8.0, 0.0)), 18.0, Color32::from_black_alpha(if ui.visuals().dark_mode { 70 } else { 22 }));
-    pt.rect_filled(body, 12.0, Color32::from_rgb(0x1b, 0x1d, 0x22));
-    pt.rect_filled(Rect::from_min_max(body.min, pos2(body.max.x, body.min.y + 34.0)), 12.0, Color32::from_rgb(0x26, 0x29, 0x30));
+    pt.rect_filled(body.translate(vec2(0.0, 12.0 * s)).shrink2(vec2(8.0 * s, 0.0)), 18.0 * s, f(Color32::from_black_alpha(if dark { 70 } else { 22 })));
+    pt.rect_filled(body, 12.0 * s, f(Color32::from_rgb(0x1b, 0x1d, 0x22)));
+    pt.rect_filled(Rect::from_min_max(body.min, pos2(body.max.x, body.min.y + 34.0 * s)), 12.0 * s, f(Color32::from_rgb(0x26, 0x29, 0x30)));
     for i in 0..14 {
-        let x = body.left() + 24.0 + i as f32 * 15.0;
-        pt.line_segment([pos2(x, body.top() + 8.0), pos2(x, body.top() + 28.0)], Stroke::new(2.0, Color32::from_rgb(0x14, 0x15, 0x18)));
+        let x = body.left() + (24.0 + i as f32 * 15.0) * s;
+        pt.line_segment([pos2(x, body.top() + 8.0 * s), pos2(x, body.top() + 28.0 * s)], Stroke::new((2.0 * s).max(1.0), f(Color32::from_rgb(0x14, 0x15, 0x18))));
     }
     let n = lit.len();
+    let apart = (210.0 / n.max(1) as f32).min(30.0);
+    // many ports: narrower slots, so that they never touch
+    let slot = vec2(22.0f32.min(apart - 3.0), 15.0) * s;
+    let mut feet = Vec::with_capacity(n);
     for (i, on) in lit.iter().enumerate() {
         // centred as a group, closer together when there are many
-        let x = body.center().x + (i as f32 - (n as f32 - 1.0) / 2.0) * (210.0 / n.max(1) as f32).min(30.0);
-        let slot = Rect::from_center_size(pos2(x, body.bottom() - 22.0), vec2(22.0, 15.0));
-        pt.rect_filled(slot, 2.0, Color32::from_rgb(0xc9, 0xcd, 0xd6));
-        pt.rect_filled(slot.shrink(3.0), 1.0, Color32::from_rgb(0x2c, 0x2f, 0x36));
-        if !on {
-            continue;
+        let x = at.x + (i as f32 - (n as f32 - 1.0) / 2.0) * apart * s;
+        let port = Rect::from_center_size(pos2(x, body.bottom() - 22.0 * s), slot);
+        pt.rect_filled(port, 2.0 * s, f(Color32::from_rgb(0xc9, 0xcd, 0xd6)));
+        pt.rect_filled(port.shrink(3.0 * s), s, f(Color32::from_rgb(0x2c, 0x2f, 0x36)));
+        feet.push(pos2(x, port.bottom()));
+        if *on {
+            let blink = t.is_none_or(|t| hash((t * 2.0) as u64 + i as u64) > 0.35);
+            pt.circle_filled(pos2(x, body.bottom() - 8.0 * s), (1.8 * s).max(1.0), f(if blink { Color32::from_rgb(0x34, 0xd3, 0x99) } else { Color32::from_rgb(0x2a, 0x6a, 0x55) }));
         }
-        let blink = hash((t * 2.0) as u64 + i as u64) > 0.35;
-        pt.circle_filled(pos2(x, body.bottom() - 8.0), 1.8, if blink { Color32::from_rgb(0x34, 0xd3, 0x99) } else { Color32::from_rgb(0x2a, 0x6a, 0x55) });
-        // cables
-        pt.line_segment([pos2(x, slot.bottom()), pos2(x + (i as f32 - (n as f32 - 1.0) / 2.0) * 3.0, r.bottom() - 14.0)], Stroke::new(1.4, p.ink3.gamma_multiply(0.5)));
     }
+    feet
 }
 
 pub(super) fn mini_stats(ui: &mut Ui, items: &[(String, &str)]) {
