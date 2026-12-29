@@ -43,6 +43,9 @@ const ROWS: &[Row] = rows![
     "tcp.port" => "TCP"."Source port"; "tcp.port" => "TCP"."Destination port";
     "tcp.seq" => "TCP"."Sequence number"; "tcp.ack" => "TCP"."Acknowledgment number";
     "tcp.window" => "TCP"."Window"; "tcp.flags" => "TCP"."Flags";
+    "tcp.options.mss" => "TCP"."Maximum segment size"; "tcp.options.wscale" => "TCP"."Window scale";
+    "tcp.options.sack_perm" => "TCP"."SACK permitted"; "tcp.options.sack" => "TCP"."SACK blocks";
+    "tcp.options.tsval" => "TCP"."Timestamp value"; "tcp.options.tsecr" => "TCP"."Timestamp echo reply";
     "tcp.flags.syn" => "TCP"."Flags" has "SYN"; "tcp.flags.ack" => "TCP"."Flags" has "ACK";
     "tcp.flags.fin" => "TCP"."Flags" has "FIN"; "tcp.flags.rst" => "TCP"."Flags" has "RST";
     "tcp.flags.reset" => "TCP"."Flags" has "RST"; "tcp.flags.psh" => "TCP"."Flags" has "PSH";

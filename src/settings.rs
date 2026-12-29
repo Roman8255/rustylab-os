@@ -3,7 +3,7 @@
 //! Only what the user changed is written, one value at a time. Start options and `RUSTYLAB_*`
 //! variables therefore never end up in the file. Passwords are never written.
 use crate::clock::Instant;
-use crate::pages::traffic::KEEP;
+use crate::pages::traffic::{CAPTURE_TIMES, KEEP};
 use crate::{connect, i18n, State};
 use serde_json::{json, Map, Value};
 use std::ffi::OsString;
@@ -23,7 +23,7 @@ const WAIT: Duration = if cfg!(target_arch = "wasm32") { Duration::ZERO } else {
 #[cfg(target_arch = "wasm32")]
 pub const BROWSER_KEY: &str = "rustylab-settings";
 /// What means something in a browser. Nothing else is saved there or taken from there.
-const IN_A_BROWSER: [&str; 9] = ["traffic_keep", "traffic_keep_value", "theme", "language", "gateway_name", "menu_open", "notify_new_device", "notify_wan", "notify_container"];
+const IN_A_BROWSER: [&str; 10] = ["traffic_keep", "traffic_keep_value", "traffic_capture_minutes", "theme", "language", "gateway_name", "menu_open", "notify_new_device", "notify_wan", "notify_container"];
 const THEMES: [&str; 3] = ["system", "light", "dark"];
 const NOTIFY: [&str; 3] = ["new_device", "wan", "container"];
 
@@ -81,6 +81,7 @@ fn values(st: &State) -> Map<String, Value> {
     put("connect_at_start", json!(st.reconnect));
     put("traffic_keep", json!(KEEP[st.traffic.keep_kind.min(KEEP.len() - 1)].0));
     put("traffic_keep_value", json!(st.traffic.keep_value));
+    put("traffic_capture_minutes", json!(CAPTURE_TIMES[st.traffic.capture_time.min(CAPTURE_TIMES.len() - 1)].0));
     for (name, on) in NOTIFY.iter().zip(st.notify) { put(&format!("notify_{name}"), json!(on)); }
     if st.web { m.retain(|k, _| IN_A_BROWSER.contains(&k.as_str())); }
     m
@@ -109,6 +110,7 @@ fn apply(m: &Map<String, Value>, st: &mut State) {
     switch("connect_at_start", &mut st.reconnect);
     choice("traffic_keep", &|v| KEEP.iter().position(|k| k.0 == v), &mut st.traffic.keep_kind);
     if let Some(n) = m.get("traffic_keep_value").and_then(Value::as_u64) { st.traffic.keep_value = n; }
+    if let Some(i) = m.get("traffic_capture_minutes").and_then(Value::as_u64).and_then(|n| CAPTURE_TIMES.iter().position(|c| u64::from(c.0) == n)) { st.traffic.capture_time = i; }
     for (name, to) in NOTIFY.iter().zip(&mut st.notify) { switch(&format!("notify_{name}"), to); }
 }
 
@@ -245,9 +247,11 @@ mod tests {
             let mut st = State { web, ..State::default() };
             assert_eq!(st.traffic.keep_kind, 0, "nothing is dropped unless asked");
             (st.traffic.keep_kind, st.traffic.keep_value) = (2, 250);
+            st.traffic.capture_time = 2;
             let mut back = State { web, ..State::default() };
             apply(&values(&st), &mut back);
             assert_eq!((back.traffic.keep_kind, back.traffic.keep_value), (2, 250));
+            assert_eq!(back.traffic.capture_time, 2);
         }
     }
 

@@ -72,6 +72,9 @@ struct Link {
     offload: bool,
 }
 
+/// How long a capture may run: minutes and what the control calls it.
+pub(crate) const CAPTURE_TIMES: [(u32, &str); 4] = [(10, "10 min"), (30, "30 min"), (60, "1 h"), (240, "4 h")];
+
 /// Choice and value in the preset controls; the value is what was typed.
 const PRESETS: [(&str, &str); 4] = [("all", "Everything"), ("device", "One device"), ("dns", "DNS only"), ("port", "One port")];
 
@@ -105,6 +108,8 @@ pub struct TrafficState {
     /// Index into `PRESETS`.
     preset_kind: usize,
     preset_value: String,
+    /// Index into `CAPTURE_TIMES`.
+    pub(crate) capture_time: usize,
     open_path: String,
     save_path: String,
     /// A file the browser is reading: its name and bytes.
@@ -568,7 +573,10 @@ impl TrafficState {
         let kind = PRESETS.get(self.preset_kind).map_or("all", |p| p.0);
         let value = if matches!(kind, "device" | "port") { self.preset_value.trim() } else { "" };
         match Preset::parse(kind, value) {
-            Ok(p) => self.command(RemoteCmd::Start(p)),
+            Ok(p) => {
+                let minutes = CAPTURE_TIMES.get(self.capture_time).map_or(10, |t| t.0);
+                self.command(RemoteCmd::Start(p, minutes));
+            }
             Err(e) => self.link.refused = Some(e),
         }
     }
@@ -872,6 +880,8 @@ fn preset_bar(ui: &mut Ui, t: &mut TrafficState) {
         ui.horizontal_wrapped(|ui| {
             let labels = PRESETS.map(|p| p.1);
             seg(ui, &mut t.preset_kind, &labels, false);
+            muted(ui, "Stop after");
+            seg(ui, &mut t.capture_time, &CAPTURE_TIMES.map(|c| c.1), false);
             let hint = match PRESETS.get(t.preset_kind).map(|p| p.0) {
                 Some("device") => "IP or MAC address",
                 Some("port") => "Port number",

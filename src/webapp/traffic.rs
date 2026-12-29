@@ -67,7 +67,7 @@ async fn fetch(path: &str, post: Option<Value>, max: u64) -> Result<(u16, Option
 async fn command(cmd: RemoteCmd) -> Result<(), String> {
     let body = remote::command_body(cmd);
     // an agent without presets would ignore them and capture everything
-    if matches!(cmd, RemoteCmd::Start(p) if p != Preset::All) && ask("/api/traffic/status", None, MAX_JSON).await?.json()?["preset"].is_null() {
+    if matches!(cmd, RemoteCmd::Start(p, _) if p != Preset::All) && ask("/api/traffic/status", None, MAX_JSON).await?.json()?["preset"].is_null() {
         return Err(remote::TOO_OLD.into());
     }
     ask("/api/traffic", Some(body), MAX_JSON).await.map(|_| ())

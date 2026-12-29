@@ -90,11 +90,11 @@
 </div>
 <div class="page" id="traffic" hidden>
  <div class="bar"><button class="p" id="tstart" type="button">Start</button><button id="tstop" type="button">Stop</button><button id="tclear" type="button">Clear</button></div>
- <div class="bar"><fieldset class="seg" id="tpreset"><legend class="unseen">What to capture</legend><label><input type="radio" name="tpreset" value="all" checked><span>Everything</span></label><label><input type="radio" name="tpreset" value="device"><span>One device</span></label><label><input type="radio" name="tpreset" value="dns"><span>DNS only</span></label><label><input type="radio" name="tpreset" value="port"><span>One port</span></label></fieldset><input id="tvalue" maxlength="45" aria-label="Preset value" hidden></div>
+ <div class="bar"><fieldset class="seg" id="tpreset"><legend class="unseen">What to capture</legend><label><input type="radio" name="tpreset" value="all" checked><span>Everything</span></label><label><input type="radio" name="tpreset" value="device"><span>One device</span></label><label><input type="radio" name="tpreset" value="dns"><span>DNS only</span></label><label><input type="radio" name="tpreset" value="port"><span>One port</span></label></fieldset><input id="tvalue" maxlength="45" aria-label="Preset value" hidden><label>Stop after <select id="tminutes"><option value="10" selected>10 minutes</option><option value="30">30 minutes</option><option value="60">1 hour</option><option value="240">4 hours</option></select></label></div>
  <div class="soft"><span class="dot" id="tdot"></span><span id="tstate">—</span></div>
  <div class="err" id="terr" role="alert"></div>
  <div class="warn" id="toffload" hidden>Flow offloading is on: the router passes much traffic around the capture, so packets and byte counts are missing.</div>
- <p class="muted">Captures contain other people's traffic. Tell the people who use your network. A capture stops by itself after 10 minutes.</p>
+ <p class="muted">Captures contain other people's traffic. Tell the people who use your network. A capture stops by itself after the chosen time.</p>
  <div class="err" id="flowerr" role="alert"></div>
  <div id="tab-packets">
   <div class="bar"><input type="search" id="filter" placeholder="Display filter, e.g. dns or port 443" maxlength="200" aria-label="Display filter" autocomplete="off" autocapitalize="off" spellcheck="false"><a class="btn" href="/api/traffic/pcap" download="rustylab.pcap">Save as .pcap</a></div>

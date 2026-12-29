@@ -56,6 +56,7 @@ impl Parser<'_> {
         self.field("Window", window, at + 14, at + 16);
         self.field("Checksum", format!("0x{:04x}", self.u16(at + 16)?), at + 16, at + 18);
         self.bytes(at, header)?;
+        self.tcp_options(at + 20, at + header);
         let payload = self.rest(at + header);
         let wire = self.ip_end.unwrap_or(self.f.len()).saturating_sub(at + header);
         self.d.tcp = Some(TcpSeg { seq, ack, flags: bits, window, data: (at + header, self.f.len()), wire_len: u32::try_from(wire).unwrap_or(u32::MAX) });
@@ -82,6 +83,45 @@ impl Parser<'_> {
             .any(|m| payload.starts_with(m));
         if request || payload.starts_with(b"HTTP/1.") {
             self.http(at, request);
+        }
+        Some(())
+    }
+
+    /// The options between the fixed header and the data. A length that does not fit ends them.
+    fn tcp_options(&mut self, mut pos: usize, end: usize) -> Option<()> {
+        while pos < end {
+            let kind = self.u8(pos)?;
+            if kind == 0 {
+                break;
+            }
+            // no operation: one byte of padding
+            if kind == 1 {
+                pos += 1;
+                continue;
+            }
+            let length = usize::from(self.u8(pos + 1)?);
+            if length < 2 || pos + length > end {
+                break;
+            }
+            let value = pos + 2;
+            match (kind, length) {
+                (2, 4) => self.field("Maximum segment size", self.u16(value)?, pos, pos + length),
+                (3, 3) => self.field("Window scale", self.u8(value)?, pos, pos + length),
+                (4, 2) => self.field("SACK permitted", "yes", pos, pos + length),
+                (5, 10 | 18 | 26 | 34) => {
+                    let blocks: Vec<String> = (value..pos + length)
+                        .step_by(8)
+                        .map_while(|b| Some(format!("{}-{}", self.u32(b)?, self.u32(b + 4)?)))
+                        .collect();
+                    self.field("SACK blocks", blocks.join(", "), pos, pos + length);
+                }
+                (8, 10) => {
+                    self.field("Timestamp value", self.u32(value)?, pos + 2, pos + 6);
+                    self.field("Timestamp echo reply", self.u32(value + 4)?, pos + 6, pos + 10);
+                }
+                _ => {}
+            }
+            pos += length;
         }
         Some(())
     }

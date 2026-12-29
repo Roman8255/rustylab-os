@@ -1,6 +1,7 @@
 //! The window app's link to a router agent that captures for it. Plain HTTP, own thread; in a
 //! browser `fetch` to the agent the page came from (`webapp/traffic.rs`). What is asked and how
 //! the answers are read is the same, and here.
+use super::capture;
 use super::capture::Preset;
 use super::{pcap, RawPacket};
 use serde_json::{json, Value};
@@ -14,7 +15,8 @@ native! {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum RemoteCmd {
-    Start(Preset),
+    /// The second value is the capture time in minutes.
+    Start(Preset, u32),
     Stop,
     Clear,
 }
@@ -56,8 +58,17 @@ pub(crate) const BAD_ANSWER: &str = "bad answer from the agent";
 /// The body of `POST /api/traffic`.
 pub(crate) fn command_body(cmd: RemoteCmd) -> Value {
     match cmd {
-        RemoteCmd::Start(Preset::All) => json!({"action": "start"}),
-        RemoteCmd::Start(p) => json!({"action": "start", "preset": p.kind(), "value": p.value()}),
+        RemoteCmd::Start(p, minutes) => {
+            let mut body = json!({"action": "start"});
+            if p != Preset::All {
+                (body["preset"], body["value"]) = (json!(p.kind()), json!(p.value()));
+            }
+            // only said when it differs, so that an older agent still starts the usual capture
+            if u64::from(minutes) * 60 != capture::MAX_RUN.as_secs() {
+                body["minutes"] = json!(minutes);
+            }
+            body
+        }
         RemoteCmd::Stop => json!({"action": "stop"}),
         RemoteCmd::Clear => json!({"action": "clear"}),
     }
@@ -210,7 +221,7 @@ impl Link {
         let body = command_body(cmd);
         match cmd {
             // an agent without presets would ignore them and capture everything
-            RemoteCmd::Start(p) if p != Preset::All => {
+            RemoteCmd::Start(p, _) if p != Preset::All => {
                 if read_json(self.get("/api/traffic/status")?)?["preset"].is_null() {
                     return Err(TOO_OLD.into());
                 }
@@ -343,7 +354,7 @@ mod tests {
         let r = Remote::start(agent(), "pw".into(), move || {
             let _ = &held;
         });
-        r.send(RemoteCmd::Start(Preset::All));
+        r.send(RemoteCmd::Start(Preset::All, 10));
         let mut got = Vec::new();
         assert!(until(&r, |m| {
             match m {
@@ -369,9 +380,9 @@ mod tests {
     fn a_preset_is_sent_and_a_refusal_is_reported() {
         let addr = agent();
         let r = Remote::start(addr.clone(), "pw".into(), || {});
-        r.send(RemoteCmd::Start(Preset::Dns));
+        r.send(RemoteCmd::Start(Preset::Dns, 10));
         assert!(until(&r, |m| matches!(m, RemoteMsg::Status { running: true, preset: Some(Preset::Dns), .. })));
-        r.send(RemoteCmd::Start(Preset::Port(80)));
+        r.send(RemoteCmd::Start(Preset::Port(80), 10));
         assert!(until(&r, |m| matches!(m, RemoteMsg::Refused(e) if e.contains("stop it first"))));
     }
 

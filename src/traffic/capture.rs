@@ -1,6 +1,7 @@
 //! Live capture on the router: `tcpdump` writes pcap to a pipe, we keep the latest packets.
 //!
-//! Off until [`Capture::start`] is called, stops by itself after [`MAX_RUN`], and never
+//! Off until [`Capture::start`] is called, stops by itself after [`MAX_RUN`] or the time asked
+//! for, and never
 //! leaves a `tcpdump` behind: stop, the time limit and drop all end and reap it. It is asked
 //! politely first, because only then it says how many packets the kernel dropped.
 use super::flows::Store;
@@ -13,8 +14,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-/// A capture stops by itself after this long.
+/// A capture stops by itself after this long, unless another time is asked for.
 pub const MAX_RUN: Duration = Duration::from_secs(600);
+/// The longest time that can be asked for, in minutes.
+pub const MAX_MINUTES: u32 = 240;
 /// How much of `tcpdump`'s error output is kept.
 const STDERR_LIMIT: usize = 2048;
 /// How long `tcpdump` may take to end by itself before it is killed.
@@ -323,6 +326,11 @@ impl Capture {
 
     /// Starts capturing. Does nothing if it already runs with the same preset.
     pub fn start(&self, preset: Preset) -> Result<(), String> {
+        self.start_for(preset, None)
+    }
+
+    /// The same, but the run ends after `time`; `None` means the usual one.
+    pub fn start_for(&self, preset: Preset, time: Option<Duration>) -> Result<(), String> {
         let mut st = lock(&self.inner.state);
         if self.shutting_down.load(Ordering::Relaxed) || (st.running.is_some() && st.preset == preset) {
             return Ok(());
@@ -356,7 +364,7 @@ impl Capture {
         let (inner, store, out, proc) = (self.inner.clone(), self.store.clone(), session.out, session.proc);
         let reader = std::thread::Builder::new().spawn(move || read_loop(&inner, &store, gen, out, proc.as_ref()));
 
-        let (inner, max) = (self.inner.clone(), self.max_run);
+        let (inner, max) = (self.inner.clone(), time.unwrap_or(self.max_run));
         // Without the timer nothing would end the run, so both threads are needed.
         let timer = std::thread::Builder::new().spawn(move || {
             let st = lock(&inner.state);
@@ -807,4 +815,12 @@ while :; do sleep 0.05; done"#;
             }
         }
     }
+
+    #[test]
+    fn a_run_may_ask_for_its_own_time() {
+        let (c, _feed, _) = capture(header(), Duration::from_secs(600));
+        c.start_for(Preset::All, Some(Duration::from_millis(50))).unwrap();
+        assert!(wait_for(|| !c.running()));
+    }
+
 }
