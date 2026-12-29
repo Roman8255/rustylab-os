@@ -49,6 +49,7 @@ An address or a network => Adresa alebo sieť
 Part of a name => Časť názvu
 A field that differs from a value => Pole, ktoré sa líši od hodnoty
 A flag that is set => Nastavený príznak
+Packets sent again or asked for again => Pakety odoslané znova alebo znova vyžiadané
 Terms joined with and, or, not and brackets => Výrazy spojené cez and, or, not a zátvorky
 Right-click a field of a packet to filter by it. => Kliknutím pravým tlačidlom na pole paketu podľa neho filtrujete.
 # --- Prehľad ---

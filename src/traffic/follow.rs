@@ -4,6 +4,8 @@
 //! The bytes of TLS are marked as such and are never offered as text.
 use super::dissect::{layers, server_name};
 use super::streams::{End, ACK, FIN, RST, SYN};
+use super::tcp_marks::Track;
+pub use super::tcp_marks::Mark;
 use super::{Packet, TcpSeg};
 use std::collections::BTreeMap;
 
@@ -13,25 +15,6 @@ pub const FOLLOW_BYTES: usize = 256 * 1024;
 pub const MAX_MARKS: usize = 500;
 /// Ports that carry TLS from the first byte.
 const TLS_PORTS: [u16; 5] = [443, 465, 853, 993, 995];
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Mark {
-    Retransmission,
-    OutOfOrder,
-    DuplicateAck,
-    Reset,
-}
-
-impl Mark {
-    pub fn label(self) -> &'static str {
-        match self {
-            Mark::Retransmission => "Retransmission",
-            Mark::OutOfOrder => "Out of order",
-            Mark::DuplicateAck => "Duplicate ACK",
-            Mark::Reset => "Reset",
-        }
-    }
-}
 
 /// A packet that tells something about the connection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -161,33 +144,15 @@ struct Dir<'a> {
     base: u32,
     /// Stream bytes handed out so far.
     next: u64,
-    /// One past the highest byte seen on the wire.
-    high: u64,
-    seen: Vec<(u64, u64)>,
+    /// What was seen on the wire, judged as the packet list does.
+    track: Track,
     /// Waiting for a gap before them: captured bytes and their time.
     pending: BTreeMap<u64, (&'a [u8], u64)>,
-    /// Acknowledgment and window of the last segment from this side.
-    last_ack: Option<(u32, u16)>,
 }
 
 impl Dir<'_> {
     fn offset(&self, seq: u32) -> i64 {
         i64::from(seq.wrapping_sub(self.base) as i32)
-    }
-
-    /// Whether any of `a..b` was there before; then remembers it.
-    fn note(&mut self, a: u64, b: u64) -> bool {
-        let old = self.seen.iter().any(|&(x, y)| a < y && x < b);
-        let (mut from, mut to) = (a, b);
-        self.seen.retain(|&(x, y)| {
-            let touches = x <= to && from <= y;
-            if touches {
-                (from, to) = (from.min(x), to.max(y));
-            }
-            !touches
-        });
-        self.seen.push((from, to));
-        old
     }
 }
 
@@ -293,7 +258,7 @@ pub fn follow<'a>(packets: impl Iterator<Item = &'a Packet>, a: End, b: End, aro
             r.wrapping_add(low as u32)
         });
         start_missing |= syn.is_none() && mine().any(|i| i.2.wire_len > 0);
-        Dir { base, next: 0, high: 0, seen: Vec::new(), pending: BTreeMap::new(), last_ack: None }
+        Dir { base, next: 0, track: Track::new(base), pending: BTreeMap::new() }
     });
 
     let mut c = Conversation {
@@ -358,33 +323,21 @@ pub fn follow<'a>(packets: impl Iterator<Item = &'a Packet>, a: End, b: End, aro
 
         let data = payload(p, &t);
         if t.wire_len > 0 {
-            let seq = t.seq.wrapping_add(u32::from(t.flags & SYN != 0));
-            let offset = d.offset(seq);
-            let skip = usize::try_from(-offset).unwrap_or(0);
-            let off = u64::try_from(offset).unwrap_or(0);
-            let end = u64::try_from(offset.saturating_add(i64::from(t.wire_len))).unwrap_or(0);
-            let keep_alive = t.wire_len <= 1 && off.checked_add(1) == Some(d.high);
-            if end > off && !keep_alive {
-                let below = off < d.high;
-                if d.note(off, end) {
-                    mark = Some(Mark::Retransmission);
-                } else if below {
-                    mark = Some(Mark::OutOfOrder);
-                }
-                d.high = d.high.max(end);
-                let data = data.get(skip..).unwrap_or_default();
+            let seen = d.track.data(&t);
+            if seen.counts {
+                mark = seen.mark.or(mark);
+                let seq = t.seq.wrapping_add(u32::from(t.flags & SYN != 0));
+                let skip = usize::try_from(-d.offset(seq)).unwrap_or(0);
+                let (off, data) = (u64::try_from(seen.off).unwrap_or(0), data.get(skip..).unwrap_or_default());
                 if off + data.len() as u64 > d.next && d.pending.get(&off).is_none_or(|x| x.0.len() < data.len()) {
                     d.pending.insert(off, (data, ts));
                 }
                 out.drain(d, side == 0, 0);
             }
-        } else if t.flags & (SYN | FIN | RST | ACK) == ACK && d.last_ack == Some((t.ack, t.window)) {
-            // nothing new to say while the other side has sent more
-            if u64::try_from(peer.offset(t.ack)).is_ok_and(|a| a < peer.high) {
-                mark = Some(Mark::DuplicateAck);
-            }
+        } else if d.track.duplicate_ack(&t, Some(&peer.track)) {
+            mark = Some(Mark::DuplicateAck);
         }
-        d.last_ack = Some((t.ack, t.window));
+        d.track.acked(&t);
         if t.flags & FIN != 0 {
             if let Some(f) = c.finished.get_mut(side) {
                 *f = true;
@@ -418,10 +371,10 @@ pub fn follow<'a>(packets: impl Iterator<Item = &'a Packet>, a: End, b: End, aro
         }
     }
     for (missing, d) in c.missing_end.iter_mut().zip(&dirs) {
-        *missing = d.high.saturating_sub(d.next);
+        *missing = u64::try_from(d.track.high).unwrap_or(0).saturating_sub(d.next);
     }
     for (wire, d) in c.wire.iter_mut().zip(&dirs) {
-        *wire = d.high;
+        *wire = u64::try_from(d.track.high).unwrap_or(0);
     }
     c.cut = out.cut;
     c.chunks = out.chunks;

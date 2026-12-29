@@ -4,7 +4,7 @@
 //! server name split over several segments (a ClientHello with a post-quantum key share
 //! does not fit into one) is still found. It is small and bounded whatever arrives.
 use super::dissect::server_name;
-use super::TcpSeg;
+use super::{CryptoParts, TcpSeg};
 use std::collections::HashMap;
 use std::net::IpAddr;
 
@@ -21,6 +21,8 @@ pub const HEAD_BYTES: usize = 16 * 1024;
 pub const HEADS_BYTES: usize = 512 * 1024;
 /// Separate pieces one stream may wait with.
 const MAX_SPANS: usize = 16;
+/// The same for a QUIC handshake, which some clients cut up on purpose.
+const MAX_QUIC_SPANS: usize = 48;
 
 pub type End = (IpAddr, u16);
 
@@ -202,6 +204,36 @@ impl Heads {
         self.bytes = self.bytes.saturating_add(head.buf.capacity().saturating_sub(before));
         let found = match verdict(head.prefix()) {
             Verdict::More if head.have.len() <= MAX_SPANS && head.prefix().len() < HEAD_BYTES => {
+                self.shrink(&key);
+                return None;
+            }
+            Verdict::Name(name) => Some(name),
+            _ => None,
+        };
+        self.remove(&key);
+        found
+    }
+
+    /// Takes in the handshake pieces of one QUIC Initial packet; returns the server name
+    /// once it can be read.
+    pub fn push_crypto(&mut self, from: End, to: End, crypto: &CryptoParts) -> Option<String> {
+        let key = (from, to);
+        if self.map.get(&key).is_none_or(|h| h.base != crypto.connection) {
+            self.start(key, crypto.connection);
+        }
+        let head = self.map.get_mut(&key)?;
+        let before = head.buf.capacity();
+        crypto.parts.iter().for_each(|(at, data)| head.add(*at, data));
+        self.bytes = self.bytes.saturating_add(head.buf.capacity().saturating_sub(before));
+        let message = head.prefix();
+        let verdict = match (message.first(), u16::try_from(message.len())) {
+            (None, _) => Verdict::More,
+            // as one TLS record, which is what `hello` reads
+            (Some(1), Ok(n)) => hello(&[&[22, 3, 1][..], &n.to_be_bytes(), message].concat()),
+            _ => Verdict::Never,
+        };
+        let found = match verdict {
+            Verdict::More if head.have.len() <= MAX_QUIC_SPANS && message.len() < HEAD_BYTES => {
                 self.shrink(&key);
                 return None;
             }

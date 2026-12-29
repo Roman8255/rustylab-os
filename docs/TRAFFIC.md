@@ -73,6 +73,14 @@ source, but not with the kernel's connection table, which has no packets.
 * Limits, each stated on the page when reached: 256 KB of stream data, 5000 packets or 8 MB of
   frames, 500 marked packets, 100 requests.
 
+## Marks in the packet list
+
+A TCP packet that was sent again, came out of order or repeats an acknowledgment is marked in
+the list, and `retransmission`, `out-of-order` and `duplicate-ack` filter for them. They are
+judged as the packets arrive, by the same rules as in "Follow stream", for the last 2048
+directions of connections. A capture that starts in the middle of a connection cannot mark
+what repeats packets from before it.
+
 ## Safety and limits
 
 * Capture is off until started by hand, lives only in memory, and stops by itself after
@@ -133,6 +141,11 @@ the pcap download and that stopping leaves no process.
   `ip -6 addr`, ubus: `network.interface.lan status`) or a neighbor-discovery message from
   that network was captured. A pcap file has only the latter.
 * No TLS decryption (only the server name from the handshake is visible).
+* QUIC: only the client's Initial packets are decrypted (their keys follow from the packet,
+  RFC 9001), for QUIC version 1. That gives the server name and the ClientHello; version 2,
+  Encrypted Client Hello and everything after the handshake stay unreadable. A ClientHello
+  split over several packets gives the name to the connection and to the packet that completed
+  it, not to the earlier rows.
 * The packet list decodes each packet on its own: a header split over several packets is not
   decoded there. Only the server name and "Follow stream" put segments together.
 * Only traffic that crosses the router's LAN bridge is seen; device-to-device traffic

@@ -1,7 +1,7 @@
 //! Display filter, e.g. `dns or port 443 and not ip 10.0.0.10`.
 //!
 //! Terms: a protocol name, `ip`/`src`/`dst <address or network>`, `host <name part>`,
-//! `port <n>`, `mac <mac>`, `len > n`, `len < n`, a field of the detail tree
+//! `port <n>`, `mac <mac>`, `len > n`, `len < n`, `retransmission`, `out-of-order`, `duplicate-ack`, a field of the detail tree
 //! (`tls.sni == a.example.com`, `dns.name contains example`, `dns.rcode != 0`,
 //! `ip.src == 10.0.0.0/24`, `tcp.flags.syn`; the keys are in [`filter_fields`]), or any
 //! other word (searched in the addresses, the info line and the server name). `not` binds
@@ -13,6 +13,7 @@
 //!
 //! The text can come over HTTP and the router build aborts on panic, so length and
 //! nesting are bounded. Errors are fixed English sentences (translation keys).
+use super::tcp_marks::Mark;
 use super::{dissect, filter_fields, Layer, Packet, Proto, Transport};
 use std::cell::OnceCell;
 use std::net::IpAddr;
@@ -61,6 +62,8 @@ enum Expr {
     Word(String),
     /// A reset, an error answer or a refusal.
     Problem,
+    /// Sent again, out of order or a repeated acknowledgment.
+    Marked(Mark),
     /// A field of the detail tree on its own: it is there (a flag: it is set).
     Has(String),
     Compare(String, Op, String),
@@ -374,6 +377,9 @@ impl Parser {
             _ => match filter_fields::proto_word(&word) {
                 Some(proto) => Expr::Proto(proto),
                 None if word.eq_ignore_ascii_case("problem") => Expr::Problem,
+                None if word.eq_ignore_ascii_case("retransmission") => Expr::Marked(Mark::Retransmission),
+                None if word.eq_ignore_ascii_case("out-of-order") => Expr::Marked(Mark::OutOfOrder),
+                None if word.eq_ignore_ascii_case("duplicate-ack") => Expr::Marked(Mark::DuplicateAck),
                 None => Expr::Word(word),
             },
         })
@@ -403,6 +409,7 @@ impl Expr {
             Expr::Not(e) => !e.matches(p, tree),
             Expr::Proto(x) => d.proto == *x,
             Expr::Problem => d.problem,
+            Expr::Marked(m) => d.mark == Some(*m),
             Expr::Transport(x) => d.transport == *x,
             Expr::Ip(n) => n.contains(d.src_ip) || n.contains(d.dst_ip),
             Expr::Src(n) => n.contains(d.src_ip),

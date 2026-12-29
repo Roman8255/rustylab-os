@@ -25,6 +25,7 @@ pub mod pcap;
 pub mod remote;
 pub mod sample;
 pub mod streams;
+pub mod tcp_marks;
 
 use std::net::IpAddr;
 
@@ -107,6 +108,21 @@ pub struct Decoded {
     pub problem: bool,
     /// The TCP header, for stream reassembly (see [`streams`]).
     pub tcp: Option<TcpSeg>,
+    /// Sent again, late or a repeated acknowledgment; told by the store, which sees the
+    /// packets before.
+    pub mark: Option<tcp_marks::Mark>,
+    /// Pieces of a ClientHello that did not fit into one QUIC packet. Empty in a kept
+    /// packet: the store takes them.
+    pub quic: Option<Box<CryptoParts>>,
+}
+
+/// The CRYPTO frames of one QUIC Initial packet.
+#[derive(Clone, Debug)]
+pub struct CryptoParts {
+    /// Tells two connections between the same ports apart.
+    pub connection: u32,
+    /// Position in the handshake and the bytes there.
+    pub parts: Vec<(usize, Vec<u8>)>,
 }
 
 /// What stream reassembly needs from a TCP segment.
