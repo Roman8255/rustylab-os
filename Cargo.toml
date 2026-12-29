@@ -13,6 +13,8 @@ gui = ["dep:eframe", "dep:egui", "dep:image", "dep:security-framework", "dep:win
 
 [dependencies]
 serde_json = "1"
+# QUIC Initial packets are decrypted to read the server name; in every build, also the browser's.
+aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
 eframe = { version = "0.38.1", default-features = false, features = ["clipboard", "default_fonts", "glow", "x11", "wayland"], optional = true }
 egui = { version = "0.38.1", optional = true }
 
