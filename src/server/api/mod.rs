@@ -7,6 +7,7 @@
 //! or logged: Wi-Fi status and error texts can contain passwords. Answers are built from named
 //! fields, reasons are fixed texts. The one exception are a container's logs (`docker.rs`).
 
+mod adblock;
 pub(super) mod ai;
 pub(super) mod autopilot;
 mod clients;
@@ -58,6 +59,7 @@ const FRESH: Duration = Duration::from_secs(5);
 /// What these requests remember between two calls.
 #[derive(Default)]
 pub(super) struct State {
+    adblock: adblock::State,
     clients: clients::State,
     control: control::State,
     docker: docker::State,
@@ -107,6 +109,11 @@ pub(super) fn watch_devices(sh: &Arc<Shared>) {
     }
 }
 
+/// The list of the ad blocker, looked after for the life of the agent.
+pub(super) fn watch_adblock(sh: &Arc<Shared>) {
+    adblock::watch(sh)
+}
+
 /// Largest connection table sent to the window app. A part of one would give wrong sums.
 const TABLE_BYTES: u64 = 1 << 20;
 
@@ -119,7 +126,7 @@ pub(super) fn conntrack(sh: &Shared) -> Option<String> {
 }
 
 pub(super) fn get(sh: &Arc<Shared>, path: &str, query: &str) -> Option<Answer> {
-    if let Some(a) = gateway::get(sh, path).or_else(|| dns::get(sh, path)).or_else(|| events::get(sh, path)) {
+    if let Some(a) = gateway::get(sh, path).or_else(|| dns::get(sh, path)).or_else(|| adblock::get(sh, path)).or_else(|| events::get(sh, path)) {
         return Some(a);
     }
     #[cfg(unix)]
@@ -132,7 +139,7 @@ pub(super) fn get(sh: &Arc<Shared>, path: &str, query: &str) -> Option<Answer> {
 
 /// `from`: who asks, for `server::safety::Tokens::consume`.
 pub(super) fn post(sh: &Arc<Shared>, path: &str, body: &Value, from: std::net::IpAddr) -> Option<Result<(), String>> {
-    if let Some(r) = gateway::post(sh, path, body, from).or_else(|| dns::post(sh, path, body, from)).or_else(|| events::post(sh, path, body)) {
+    if let Some(r) = gateway::post(sh, path, body, from).or_else(|| dns::post(sh, path, body, from)).or_else(|| adblock::post(sh, path, body, from)).or_else(|| events::post(sh, path, body)) {
         return Some(r);
     }
     #[cfg(unix)]

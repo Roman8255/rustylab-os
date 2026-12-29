@@ -21,6 +21,8 @@ pub fn answer(path: &str) -> Value {
             "rewrites": [{"domain": "nas.example", "ip": "192.168.1.10"}, {"domain": "*.lab.example", "ip": "192.168.1.10"}],
             "queries": [{"time": "12:00:04", "type": "A", "domain": "updates.example.com", "client": "192.168.1.120"},
                 {"time": "12:00:01", "type": "AAAA", "domain": "video.example.net", "client": "192.168.1.101"}]}),
+        "/api/adblock" => json!({"available": true, "enabled": false, "list": "sample", "lists": [{"id": "sample", "name": "Sample list"}],
+            "count": null, "updated": null, "running": false, "error": null, "bypassed": false, "allow": ["shop.example"]}),
         "/api/gateway/forwards" => json!({"rules": [
                 {"id": "a1", "name": "web", "enabled": true, "proto": "tcp", "srcDport": "8443", "destIp": "192.168.1.10", "destPort": "8443"},
                 {"id": "a2", "name": "game", "enabled": false, "proto": "tcp udp", "srcDport": "27000-27010", "destIp": "192.168.1.120", "destPort": "27000-27010"}],

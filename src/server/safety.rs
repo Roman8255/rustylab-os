@@ -627,10 +627,10 @@ const TOKEN_TTL: Duration = Duration::from_secs(60);
 /// A token used sooner than this was not confirmed by a person.
 const TOKEN_MIN_AGE: Duration = Duration::from_millis(400);
 const TOKENS: usize = 16;
-const OPS: [&str; 20] = [
+const OPS: [&str; 21] = [
     "client.restrict", "client.clear", "zone.change",
     "docker.stop", "docker.restart", "capture.start", "storage.scan", "snapshot.restore", "dns.rewrite", "samba.write", "cron.write",
-    "port-forward", "reboot", "service-stop", "wan-reconnect", "nikki-op", "proxy-mode", "drive-delete", "config.apply", "upnp-revoke",
+    "port-forward", "reboot", "service-stop", "wan-reconnect", "nikki-op", "proxy-mode", "drive-delete", "config.apply", "upnp-revoke", "adblock",
 ];
 
 struct Token {

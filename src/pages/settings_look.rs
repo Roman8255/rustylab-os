@@ -125,6 +125,7 @@ pub fn section_icon(painter: &egui::Painter, at: usize, rect: Rect, color: Color
         2 => Icon::Globe,
         3 => Icon::Topology,
         4 => Icon::Menu,
+        12 => Icon::Shield,
         8 => Icon::Traffic,
         9 => Icon::Clock,
         11 => Icon::Disk,

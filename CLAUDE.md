@@ -62,4 +62,5 @@ Use a separate `--target-dir` for the agent build: both builds write `rustylab-o
 - No window types (`egui`, `eframe`) in `openwrt.rs`, `server/` or `speedtest.rs`: the agent build has to work without them.
 - Tests never use the internet: `speedtest::testing::server` stands in for the test server.
 - Sample data only: no real names, addresses or brands. Addresses come from documentation ranges.
+- Every setting and feature can be found with the search (Cmd/Ctrl+K): a section in `settings_net::SECTIONS` is listed by itself, give it its words in `search::SECTION_WORDS`; anything else gets an entry in `search.rs`. What changes the router is off until someone turns it on.
 - Add a test for new behaviour. Pages must keep drawing without panics (`every_page_draws`).
