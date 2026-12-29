@@ -645,6 +645,27 @@ fn dots_move_only_on_lines_with_a_known_speed() {
     assert!(!screen.shown().contains("31.0 Mbps"), "{}", screen.shown());
 }
 
+/// The drawn router has one antenna for every network it sends out, none for one it joins.
+#[test]
+fn the_router_has_an_antenna_per_access_point() {
+    fn count(s: &Shape) -> usize {
+        match s {
+            Shape::Rect(r) if r.fill == super::overview::ANTENNA => 1,
+            Shape::Vec(v) => v.iter().map(count).sum(),
+            _ => 0,
+        }
+    }
+    for modes in [vec![], vec!["sta"], vec!["ap"], vec!["ap", "ap", "sta"]] {
+        let (mut sim, mut st) = measured();
+        let radios = sim.real.as_mut().unwrap().snap.hw.as_mut().unwrap().radios.as_mut().unwrap();
+        let like = radios[0].networks[0].clone();
+        radios[0].networks = modes.iter().map(|mode| WifiNetwork { mode: mode.to_string(), ..like.clone() }).collect();
+        let screen = page(&mut sim, &mut st, Module::Overview, 0);
+        let drawn: usize = screen.shapes.iter().map(|c| count(&c.shape)).sum();
+        assert_eq!(drawn, modes.iter().filter(|m| **m == "ap").count(), "{modes:?}");
+    }
+}
+
 #[test]
 fn topology_labels_stay_in_their_boxes() {
     fn boxes(s: &Shape, out: &mut Vec<Rect>) {
