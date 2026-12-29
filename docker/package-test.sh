@@ -178,6 +178,51 @@ uci -q delete network.lan.ipaddr; uci set network.lan.ipaddr=192.168.77.1; uci s
 until_true "does not follow a new LAN address" answers 192.168.77.1:4181
 ok "follows a new LAN address"
 
+# ---- easy setup moves the router: kept, or taken back ----
+basic="$(ucode -e 'print(b64enc(ARGV[0]))' "admin:$PW" 2>/dev/null)"
+[ -n "$basic" ] || basic="$(ucode -D "t=admin:$PW" -e 'print(b64enc(t))')"
+# api <address> <method> <path> [json] : the body of the answer
+api() {
+  body="${4:-}"
+  { printf '%s %s HTTP/1.1\r\nHost: x\r\nAuthorization: Basic %s\r\nContent-Type: application/json\r\nContent-Length: %s\r\nConnection: close\r\n\r\n%s' \
+      "$2" "$3" "$basic" "${#body}" "$body"; sleep 3; } | nc "$1" 4181 | sed '1,/^.$/d'
+}
+# move <from> <to>
+move() {
+  token="$(api "$1" POST /api/confirm '{"op":"config.apply","target":"setup"}' | jsonfilter -e '@.token')"
+  [ -n "$token" ] || fail "no confirmation token"
+  sleep 1
+  # not waited for: the answer may never arrive, the address it was asked at goes away
+  api "$1" POST /api/setup "{\"mode\":\"router\",\"lan\":{\"ip\":\"$2\"},\"token\":\"$token\"}" > /tmp/moved 2>&1 &
+  until_true "no console at the new address $2" answers "$2:4181"
+  [ "$(api "$2" GET /api/safety | jsonfilter -e '@.pending')" = true ] || fail "nothing waits to be kept at $2"
+}
+keep() {
+  id="$(api "$1" GET /api/safety | jsonfilter -e '@.id')"
+  api "$1" POST /api/safety/keep "{\"id\":\"$id\"}" > "$LOG"
+  grep -q '"ok":true' "$LOG" || fail "keep at $1"
+}
+# the addresses dnsmasq gives out have to be those of the network the router is in now
+pool_in() { cat /var/etc/dnsmasq.conf.* | grep -q "^dhcp-range=.*$1\.100,$1\.249"; }
+
+until_true "dnsmasq has no range before the change" pool_in 192.168.77
+move 192.168.77.1 192.168.78.1
+until_true "dnsmasq keeps the old range after a new address" pool_in 192.168.78
+sleep 190
+until_true "not kept, but the old address does not come back" answers 192.168.77.1:4181
+[ "$(uci get network.lan.ipaddr)" = 192.168.77.1 ] || fail "not kept, but the settings stayed: $(uci get network.lan.ipaddr)"
+until_true "dnsmasq keeps the new range after going back" pool_in 192.168.77
+ok "easy setup: an address that is not kept is taken back, with console and DHCP"
+
+move 192.168.77.1 192.168.78.1
+keep 192.168.78.1
+[ "$(api 192.168.78.1 GET /api/safety | jsonfilter -e '@.pending')" = false ] || fail "still pending after keep"
+until_true "dnsmasq keeps the old range" pool_in 192.168.78
+move 192.168.78.1 192.168.77.1
+keep 192.168.77.1
+[ "$(uci get network.lan.ipaddr)" = 192.168.77.1 ] || fail "the kept address is not in the settings"
+ok "easy setup: a kept address stays"
+
 # ---- upgrade, reinstall, backup ----
 uci set firewall.rustylab_pause_024CAB00000A=rule; uci commit firewall
 p="$(pid)"

@@ -3,6 +3,8 @@
 
 #[path = "settings_net_sample.rs"]
 mod sample;
+#[path = "settings_setup.rs"]
+mod setup;
 #[path = "settings_look.rs"]
 pub(super) mod look;
 
@@ -21,7 +23,9 @@ use look::{chip, entry, facts, line, mono, pad, panel, tag};
 
 /// (place in the addresses of the settings page, name in the side list). Further sections of the
 /// settings join here.
-pub const SECTIONS: [(usize, &str); 13] = [(0, "General"), (1, "Security & zone firewall"), (2, "Broadband WAN"), (3, "LAN & DHCP"), (4, "Custom DNS"), (ADBLOCK, "Ad blocker"), (5, "Port forwarding"), (6, "Exposure & notifications"), (7, "VPN / Tailscale"), (8, "SQM traffic shaping"), (super::ops::CRON, "Scheduled tasks"), (super::ops::AI, "AI & API"), (super::ops::SYSTEM, "System & firmware")];
+pub const SECTIONS: [(usize, &str); 14] = [(SETUP, "Easy setup"), (0, "General"), (1, "Security & zone firewall"), (2, "Broadband WAN"), (3, "LAN & DHCP"), (4, "Custom DNS"), (ADBLOCK, "Ad blocker"), (5, "Port forwarding"), (6, "Exposure & notifications"), (7, "VPN / Tailscale"), (8, "SQM traffic shaping"), (super::ops::CRON, "Scheduled tasks"), (super::ops::AI, "AI & API"), (super::ops::SYSTEM, "System & firmware")];
+/// The section of the easy setup.
+const SETUP: usize = 13;
 /// The section of the ad blocker.
 pub const ADBLOCK: usize = 12;
 const POSTS: [&str; 8] = ["/api/adblock", "/api/gateway/forwards", "/api/gateway/upnp", "/api/gateway/sqm", "/api/gateway/dns", "/api/gateway/notify", "/api/gateway/notify-test", "/api/action"];
@@ -35,6 +39,7 @@ const PREVIEW: usize = 12;
 /// What the sections remember between two frames.
 #[derive(Default)]
 pub struct View {
+    setup: setup::View,
     kind: usize,
     find: String,
     all: bool,
@@ -153,7 +158,8 @@ pub fn show(ui: &mut Ui, st: &mut State, tab: usize) -> bool {
         }
     }
     super::body(ui, |ui| {
-        ui.set_max_width(look::WIDTH);
+        // never wider than the window: that would cut off the right edge
+        ui.set_max_width(look::WIDTH.min(ui.available_width()));
         let p = pal(ui);
         if let Some(e) = &st.net.error {
             ui.label(raw(tr(e), 12.5, p.bad));
@@ -172,11 +178,22 @@ pub fn show(ui: &mut Ui, st: &mut State, tab: usize) -> bool {
                 notify(ui, st, now);
             }
             7 => vpn(ui, st),
+            SETUP => setup::show(ui, st),
             _ => sqm(ui, st),
         }
     });
     dialog(ui.ctx(), st, now);
     true
+}
+
+/// A change of the easy setup is looked after on every page.
+pub fn follow_setup(ctx: &egui::Context, st: &mut State) {
+    setup::follow(ctx, st);
+}
+
+/// Where the router went with it.
+pub fn setup_hint(st: &State) -> Option<String> {
+    setup::hint(&st.net.setup)
 }
 
 fn dialog(ctx: &egui::Context, st: &mut State, now: f64) {

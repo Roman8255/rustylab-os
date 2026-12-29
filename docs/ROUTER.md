@@ -53,6 +53,21 @@ and not in the process list. The page in LuCI can set it but never shows it.
 
 Then open `http://192.168.1.1:4180/` (the address of your router). User: anything, password: the one you chose.
 
+## Easy setup
+
+**Gateway settings → Easy setup** asks what the router shall be and writes only what you changed:
+
+| Mode | What it does |
+|---|---|
+| Router | Internet connection (left as it is, DHCP, PPPoE, fixed), home address, DHCP range, Wi-Fi name and password |
+| Access point | Puts the internet port into the home bridge, switches DHCP off, gives the router an address in the other network, Wi-Fi on |
+| Bridge | The same with the Wi-Fi off |
+
+Everything is applied in one go and has to be kept within 3 minutes with **Keep**, otherwise the router goes
+back. After a new address the window app looks for the router there; in the browser open the new address.
+Passwords (Wi-Fi, PPPoE) are typed in the window app only. A network with VLAN filtering or without a LAN
+bridge cannot change its mode here. Repeater, mesh and guest networks are not covered.
+
 ## On a phone
 
 Join the home Wi-Fi, open the same address in the browser and add the page to the home screen. Away from home use a VPN

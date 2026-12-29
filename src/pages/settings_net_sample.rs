@@ -5,6 +5,12 @@ use serde_json::{json, Value};
 pub fn answer(path: &str) -> Value {
     let now = super::unix_seconds();
     match path {
+        "/api/setup" => json!({"available": true, "mode": "router", "cannotSwitch": null,
+            "wan": {"proto": "pppoe", "user": "home@example.net", "hasPassword": true},
+            "lan": {"ip": "192.168.1.1", "netmask": "255.255.255.0", "gateway": "", "dns": ""},
+            "dhcp": {"on": true, "start": "100", "limit": "150", "leasetime": "12h"}, "upstream": null,
+            "wifi": {"available": true, "radios": [{"id": "radio0", "band": "2.4 GHz", "ssid": "Home", "country": "SK", "on": true, "hasKey": true},
+                {"id": "radio1", "band": "5 GHz", "ssid": "Home", "country": "SK", "on": true, "hasKey": true}]}}),
         "/api/network" => json!({"available": true, "interfaces": [{"name": "wan", "proto": "pppoe", "up": true, "uptime_s": 352_800,
             "ipv4": ["203.0.113.24/32"], "ipv6": ["2001:db8:40::1/60"], "gateway": "203.0.113.1", "dns": ["192.0.2.53"]}]}),
         "/api/gateway/wan-events" => json!({"events": [{"t": now - 7_200, "kind": "ipv4", "detail": "203.0.113.24"},

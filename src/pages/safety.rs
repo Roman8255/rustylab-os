@@ -21,6 +21,13 @@ pub struct SafetyState {
     hidden: Option<String>,
 }
 
+impl SafetyState {
+    /// A change is known to wait.
+    pub(super) fn heard(&self) -> bool {
+        self.pending.is_some()
+    }
+}
+
 pub fn dialog(ctx: &egui::Context, st: &mut State) {
     let every = Duration::from_secs(if st.safety.pending.is_some() { 1 } else { 5 });
     let mut reachable = true;
@@ -48,6 +55,7 @@ pub fn dialog(ctx: &egui::Context, st: &mut State) {
     let left = change["remaining"].as_u64().unwrap_or(0).saturating_sub(heard.elapsed().as_secs());
     let p = theme::pal_for(ctx.global_style().visuals.dark_mode);
     let mut ask = None;
+    let moved = super::settings_net::setup_hint(st).filter(|_| !flag("manual"));
     let (_, close) = modal(ctx, egui::Id::unique("safety"), 420.0, "Keep these network settings?", |ui| {
         let text = if !reachable {
             "The router cannot be reached. It goes back to the old settings by itself.".to_string()
@@ -59,6 +67,9 @@ pub fn dialog(ctx: &egui::Context, st: &mut State) {
             trf("The router goes back to the old settings in {} s unless you keep them.", &[&left.to_string()])
         };
         ui.label(rt(text, fs::BASE, p.ink2));
+        if let Some(hint) = &moved {
+            ui.label(crate::widgets::raw(hint.as_str(), fs::SM, p.ink3));
+        }
         if let Some(e) = &st.safety.error {
             ui.label(rt(super::messages::error(e), fs::BASE, p.bad));
         }

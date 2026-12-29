@@ -120,6 +120,7 @@ pub fn facts(ui: &mut Ui, items: &[(&str, RichText)]) {
 /// The picture of a section in the side list, `at` its place in the addresses.
 pub fn section_icon(painter: &egui::Painter, at: usize, rect: Rect, color: Color32) {
     let ready = match at {
+        13 => Icon::Home,
         0 => Icon::Gear,
         1 => Icon::Shield,
         2 => Icon::Globe,

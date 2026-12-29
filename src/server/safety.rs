@@ -43,6 +43,8 @@ use std::time::{Duration, Instant};
 
 /// Time to keep a change, in seconds.
 pub const WINDOW: u64 = 30;
+/// Longest time a change may ask for.
+const WINDOW_MAX: u64 = 600;
 /// Reloads tried while rolling back, and the waits after the first two.
 const ATTEMPTS: u64 = 3;
 const DELAYS: [u64; 3] = [30, 120, 0];
@@ -133,6 +135,8 @@ struct Journal {
     id: String,
     boot: String,
     deadline: u64,
+    /// Seconds this change may wait to be kept.
+    window: u64,
     files: Vec<Saved>,
     services: Vec<String>,
     /// All files are written. Before that, a dead applier means: take it back at once.
@@ -147,7 +151,7 @@ struct Journal {
 impl Journal {
     fn json(&self) -> Value {
         let files: Vec<Value> = self.files.iter().map(|f| json!({"name": f.name, "old": f.old, "new": f.new, "mode": f.mode})).collect();
-        json!({"id": self.id, "boot": self.boot, "deadline": self.deadline, "files": files, "services": self.services,
+        json!({"id": self.id, "boot": self.boot, "deadline": self.deadline, "window": self.window, "files": files, "services": self.services,
             "ready": self.ready, "restoring": self.restoring, "drift": self.drift, "attempts": self.attempts,
             "retry_boot": self.retry_boot, "retry_after": self.retry_after})
     }
@@ -167,6 +171,11 @@ impl Journal {
             id: s(&v["id"]).filter(|i| i.len() == 32)?,
             boot: s(&v["boot"])?,
             deadline: v["deadline"].as_u64()?,
+            // a record written before there was one
+            window: match &v["window"] {
+                Value::Null => WINDOW,
+                w => w.as_u64().filter(|w| (1..=WINDOW_MAX).contains(w))?,
+            },
             files: files.collect::<Option<Vec<_>>>().filter(|f| !f.is_empty())?,
             services: services.collect::<Option<Vec<_>>>()?,
             ready: v["ready"].as_bool()?,
@@ -182,7 +191,7 @@ impl Journal {
         if self.restoring || clock.boot.is_empty() || self.boot != clock.boot || clock.now == 0 {
             return 0;
         }
-        self.deadline.checked_sub(clock.now).filter(|left| *left <= WINDOW).unwrap_or(0)
+        self.deadline.checked_sub(clock.now).filter(|left| *left <= self.window).unwrap_or(0)
     }
 
     fn pending(&self, clock: &Clock) -> Pending {
@@ -408,6 +417,13 @@ fn spawn_guard(host: &Host) -> Result<(), Error> {
 /// Backs up, writes and reloads. On success the change waits [`WINDOW`] seconds for [`keep`];
 /// on any failure the old files are put back before this returns.
 pub fn apply(host: &Host, edits: &[Edit], services: &[&str]) -> Result<Pending, Error> {
+    apply_within(host, edits, services, WINDOW)
+}
+
+/// [`apply`] with more time to keep the change, for one after which the user has to find the
+/// router again (another address, another Wi-Fi).
+pub fn apply_within(host: &Host, edits: &[Edit], services: &[&str], window: u64) -> Result<Pending, Error> {
+    let window = window.clamp(1, WINDOW_MAX);
     let bad = |what: String| Err(Error::Other(what));
     if edits.is_empty() {
         return bad("nothing to change".into());
@@ -445,7 +461,8 @@ pub fn apply(host: &Host, edits: &[Edit], services: &[&str]) -> Result<Pending, 
     let mut j = Journal {
         id: random_id()?,
         boot: now.boot,
-        deadline: now.now + WINDOW,
+        deadline: now.now + window,
+        window,
         files,
         services: services.iter().map(|s| s.to_string()).collect(),
         ready: false,
@@ -477,10 +494,10 @@ fn change(host: &Host, j: &mut Journal) -> Result<(), Error> {
     // before the reload: a new address of the router restarts the agent in the middle of it,
     // and the change must still be there to be kept
     j.ready = true;
-    j.deadline = clock(host).now + WINDOW;
+    j.deadline = clock(host).now + j.window;
     save(host, j)?;
     reload(host, &j.services)?;
-    j.deadline = clock(host).now + WINDOW;
+    j.deadline = clock(host).now + j.window;
     save(host, j)
 }
 
