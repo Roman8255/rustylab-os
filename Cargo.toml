@@ -26,7 +26,7 @@ aes = "0.8"
 cbc = { version = "0.1", features = ["alloc"] }
 md-5 = "0.10"
 base64 = "0.22"
-num-bigint = "0.4"
+num-bigint = "0.5"
 getrandom = "0.4"
 # tokens are stored as hashes only
 sha2 = "0.10"
