@@ -24,7 +24,7 @@ ureq = { version = "3.6.0", default-features = false, features = ["json"] }
 image = { version = "0.25", default-features = false, features = ["png"], optional = true }
 aes = "0.8"
 cbc = { version = "0.1", features = ["alloc"] }
-md-5 = "0.10"
+md-5 = "0.11"
 base64 = "0.22"
 num-bigint = "0.4"
 getrandom = "0.4"
