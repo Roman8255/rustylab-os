@@ -22,7 +22,7 @@ egui = { version = "0.38.1", optional = true }
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 ureq = { version = "3.6.0", default-features = false, features = ["json"] }
 image = { version = "0.25", default-features = false, features = ["png"], optional = true }
-aes = "0.8"
+aes = "0.9"
 cbc = { version = "0.1", features = ["alloc"] }
 md-5 = "0.10"
 base64 = "0.22"
